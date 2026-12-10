@@ -21,11 +21,14 @@ class RetainedNativeCompareTests(unittest.TestCase):
         proto=C.CFUNCTYPE(C.c_int32,C.c_void_p,C.c_void_p,C.c_void_p,C.c_void_p)
         def native(this,left,right,out):
             state['rawCalls']+=1
-            self.assertEqual(left,right)
-            C.cast(out,C.POINTER(C.c_int32))[0]=state['rawBool']
+            if 'matrixPair' in state:
+                hr,bits=state['matrixPair'](left,right)
+            else:
+                self.assertEqual(left,right);hr,bits=state['rawHr'],state['rawBool']
+            C.cast(out,C.POINTER(C.c_int32))[0]=bits
             callback=state.get('afterRaw')
             if callback:callback()
-            return state['rawHr']
+            return hr
         callback=proto(native);slot=sdk.slots['compare']
         table=(C.c_void_p*(slot+1))();table[slot]=C.cast(callback,C.c_void_p).value
         obj=(C.c_void_p*1)(C.cast(table,C.c_void_p).value)
@@ -37,6 +40,7 @@ class RetainedNativeCompareTests(unittest.TestCase):
             __com_interface__=spec['element_interface']
             def __init__(self,key):
                 C.c_void_p.__init__(self,4096+16*(b.wrapper_count+1));original_node.__init__(self,key)
+                state.setdefault('nodeRoles',{})[self.value]=key
         b.Node=Node
         high=b.compare
         def compare(left,right):
@@ -82,6 +86,7 @@ class RetainedNativeCompareTests(unittest.TestCase):
         try:observer=importlib.import_module('native_menu_self_compare_observer')
         except ModuleNotFoundError:pass
         saved={}
+        collecting_patch=None
         if observer is not None:
             original=observer.collect
             def collecting(probe,left,right):
@@ -96,17 +101,22 @@ class RetainedNativeCompareTests(unittest.TestCase):
                 try:value=original(probe,left,right)
                 finally:
                     if callable(cleanup):cleanup()
-                for n,(present,old) in saved['attrs'].items():
-                    self.assertEqual(n in vars(probe),present)
-                    if present:self.assertIs(vars(probe)[n],old)
-                self.assertEqual(probe.interop.get('lastCall'),saved['lastCall'])
-                self.assertEqual(probe.interop.get('lastRoleComparisons'),saved['roleRows'])
-                for k,old in saved['interop'].items():self.assertIs(probe.interop[k],old)
+                try:
+                    for n,(present,old) in saved['attrs'].items():
+                        self.assertEqual(n in vars(probe),present)
+                        if present:self.assertIs(vars(probe)[n],old)
+                    self.assertEqual(probe.interop.get('lastCall'),saved['lastCall'])
+                    self.assertEqual(probe.interop.get('lastRoleComparisons'),saved['roleRows'])
+                    for k,old in saved['interop'].items():self.assertIs(probe.interop[k],old)
+                except AssertionError as error:saved['observerValidationError']=error
                 return value
-            self.enterContext(patch.object(observer,'collect',collecting))
+            collecting_patch=patch.object(observer,'collect',collecting);collecting_patch.start()
         caught=None
         try:m.click_native_menu_action(api,process,11,record,'save',probe=b.probe,clock=clock)
         except BaseException as error:caught=error
+        finally:
+            if collecting_patch is not None:collecting_patch.stop()
+        if 'observerValidationError' in saved:raise saved['observerValidationError']
         self.assertIs(type(caught),AssertionError)
         self.assertEqual(caught.args,('Retained native menu self comparison failed',))
         if saved:
@@ -217,5 +227,133 @@ class RetainedNativeCompareTests(unittest.TestCase):
         observation,state,action=self.run_failure(self.fixture(),no_initialization)
         self.assertEqual(state['rawCalls'],1)
         self.assertEqual(observation['statusCode'],1)
+
+    def matrix_fixture(self, *, damage=None, pair_bits=(0,1,0), pair_hr=0, mutation=None, mutate_pair=1):
+        fixture=self.fixture(raw_bool=1)
+        m,api,process,record,clock,b,state=fixture
+        original_collect=importlib.import_module('native_menu_self_compare_observer').collect
+        state['matrixReads']=[];state['matrixPairs']=[]
+        def prepare(unused):
+            probe=b.probe;scope=probe._identity_scope;binding=scope['binding']
+            probe._native_point_profile_version=4
+            selected=object();probe.source_selection=probe._source_bound_selection=selected
+            probe._source_generation_binding=dict(binding,shellPid=scope['shellPid'],
+                shellCreationTime=scope['shellCreationTime'],engineCreationTime=scope['officeCreationTime'],
+                shellHandleValue=probe._point_source['shellHandle'],engineHandleValue=probe._point_source['engineHandle'])
+            roles=['file','bar','peer','contrast-edit']
+            proof=dict(scope=copy.deepcopy(scope),roles=roles,positive={r:True for r in roles},
+                negative=[[a,z,False]for i,a in enumerate(roles)for z in roles[i+1:]])
+            snap=dict(binding=dict(binding),identityProof=proof,
+                control=dict(pid=binding['officePid'],controlType='MenuItem',rectangle=[20,20,80,40]))
+            receipt=dict(target='file',chosenPhysicalPoint=[50,30],snapshots=[copy.deepcopy(snap)for _ in range(3)],
+                inputCallAttempts=1,requestedInputs=2,insertedInputs=2,clickCompleted=True)
+            probe._source_input_receipt=receipt;probe._source_input_use_code=3
+            old=probe._identity_refs['file'];old_value=old.value
+            calls=0
+            def pair(left,right):
+                nonlocal calls
+                calls+=1
+                if calls==1:return state['rawHr'],state['rawBool']
+                state['matrixPairs'].append((left==old_value,state['nodeRoles'].get(left),state['nodeRoles'].get(right)))
+                if damage=='late-pair':clock.now=6.
+                if damage=='generation-pair':probe._source_generation_binding['engineCreationTime']+=1
+                if mutation and len(state['matrixPairs'])==mutate_pair:
+                    if mutation=='context':probe._observed_call=dict(probe._observed_call)
+                    elif mutation=='timeout-object':probe._observed_call['providerBudget']=dict(probe._observed_call['providerBudget'])
+                    elif mutation=='timeout-content':probe._observed_call['providerBudget']['setupComplete']=True
+                    elif mutation=='timeout-key':probe._observed_call['providerBudget']['syntheticExtra']=1
+                    else:probe.provider_timeout_verified=False
+                return pair_hr,pair_bits[len(state['matrixPairs'])-1]
+            state['matrixPair']=pair
+            original_point=probe.provider_client.ElementFromPoint
+            def point(value):
+                state['matrixReads'].append('point')
+                if damage=='query-error':raise RuntimeError('SYNTHETIC PRIVATE source')
+                if damage=='late-query':clock.now=6.
+                node=original_point(value)
+                if damage=='foreign-pid':
+                    class Foreign(type(node)):
+                        @property
+                        def CurrentProcessId(self):return 999
+                    node=Foreign('file')
+                if damage=='role':node=b.Node('bar')
+                if damage=='reentrant':
+                    nested=original_collect(probe,old,old)
+                    state.setdefault('nested',[]).append(nested)
+                return node
+            probe.provider_client.ElementFromPoint=point
+            original_root=probe.provider_client.ElementFromHandle
+            def root(hwnd):
+                state['matrixReads'].append('root');return original_root(hwnd)
+            probe.provider_client.ElementFromHandle=root
+            if damage=='receipt-target':receipt['target']='save'
+            elif damage=='receipt-count':receipt['insertedInputs']=1
+            elif damage=='receipt-scope':receipt['snapshots'][0]['identityProof']['scope']['deadline']-=.1
+            elif damage=='generation':probe._source_generation_binding['engineCreationTime']+=1
+            elif damage=='point':receipt['chosenPhysicalPoint']=[400,400]
+            elif damage=='old-hr':state['rawHr']=-2147467259
+            for name in ('_role','_chrome','_fresh_proof','_fresh_proof_with_refs','discover_file','_ensure_provider'):
+                setattr(probe,name,lambda *a,**k:(_ for _ in ()).throw(AssertionError('Recursive or creating helper forbidden')))
+        return fixture,prepare
+
+    def test_matrix_uses_actual_primitives_and_typed_three_pairs_without_rebasing(self):
+        fixture,prepare=self.matrix_fixture()
+        observation,state,action=self.run_failure(fixture,prepare)
+        matrix=observation.get('freshMatrix')
+        self.assertIsInstance(matrix,dict,'Missing bounded fresh identity triage')
+        self.assertEqual((matrix['statusCode'],matrix['pairAttemptMask'],matrix['pairHresultMask'],
+            matrix['pairBoolMask'],matrix['pairEqualMask']),(1,7,7,7,2))
+        self.assertEqual((state['rawCalls'],state['matrixReads']),(4,['point','point','root']))
+        self.assertEqual(state['matrixPairs'],[(True,'file','file'),(False,'file','file'),(False,'file','peer')])
+        self.assertEqual(matrix['acceptanceEligible'],0)
+        self.assertLess(len(__import__('json').dumps(observation)),4096)
+        self.assertIs(action['success'],False)
+
+    def test_invalid_receipt_source_or_point_never_starts_fresh_uia(self):
+        for damage in ('receipt-target','receipt-count','receipt-scope','generation','point','old-hr'):
+            with self.subTest(damage=damage):
+                fixture,prepare=self.matrix_fixture(damage=damage)
+                observation,state,_=self.run_failure(fixture,prepare)
+                self.assertEqual(state['matrixReads'],[])
+                self.assertEqual(state['rawCalls'],1)
+                self.assertNotEqual(observation['freshMatrix']['statusCode'],1)
+
+    def test_matrix_error_expiry_and_foreign_metadata_preserve_unknown_prefix(self):
+        for damage in ('query-error','late-query','foreign-pid','role','late-pair','generation-pair'):
+            with self.subTest(damage=damage):
+                fixture,prepare=self.matrix_fixture(damage=damage)
+                observation,state,_=self.run_failure(fixture,prepare)
+                self.assertNotEqual(observation['freshMatrix']['statusCode'],1)
+                self.assertLessEqual(state['rawCalls'],2)
+                self.assertEqual(observation['freshMatrix']['pairBoolMask'],0)
+
+    def test_matrix_hresult_and_relationships_are_numeric_not_acceptance(self):
+        for hr,bits in ((-2147467259,(1,1,1)),(0,(1,0,1))):
+            with self.subTest(hr=hr):
+                fixture,prepare=self.matrix_fixture(pair_hr=hr,pair_bits=bits)
+                observation,state,_=self.run_failure(fixture,prepare)
+                matrix=observation['freshMatrix']
+                self.assertEqual(matrix['acceptanceEligible'],0)
+                self.assertTrue(all(type(v)is int for v in matrix.values()))
+                if hr:self.assertEqual((matrix['pairBoolMask'],len(state['matrixPairs'])),(0,1))
+                else:self.assertEqual((matrix['statusCode'],matrix['pairEqualMask']),(1,5))
+
+    def test_matrix_reentrant_observation_cannot_issue_nested_provider_calls(self):
+        fixture,prepare=self.matrix_fixture(damage='reentrant')
+        observation,state,_=self.run_failure(fixture,prepare)
+        self.assertEqual(observation['freshMatrix']['statusCode'],1)
+        self.assertEqual(len(state['nested']),2)
+        self.assertTrue(all(row['nativeAttempted']==0 and row['observedMask']==0 for row in state['nested']))
+
+    def test_every_pair_rejects_changed_context_and_timeout_witness_before_bool(self):
+        for ordinal in (1,2,3):
+            for mutation in ('context','timeout-object','timeout-content','timeout-key','verified'):
+                with self.subTest(ordinal=ordinal,mutation=mutation):
+                    fixture,prepare=self.matrix_fixture(mutation=mutation,mutate_pair=ordinal)
+                    observation,state,_=self.run_failure(fixture,prepare)
+                    matrix=observation['freshMatrix']
+                    self.assertEqual((matrix['statusCode'],len(state['matrixPairs'])),(2,ordinal))
+                    self.assertEqual(matrix['pairBoolMask'],(1<<(ordinal-1))-1)
+                    self.assertEqual(matrix['knownMask']&8,0)
 
 if __name__=='__main__':unittest.main()

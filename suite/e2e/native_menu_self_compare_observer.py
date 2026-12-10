@@ -9,6 +9,10 @@ def collect(probe,left,right):
     value=dict(schemaVersion=1,diagnosticOnly=1,acceptanceEligible=0,statusCode=0,
         phaseCode=0,observedMask=0,nativeAttempted=0,nativeReturned=0,
         hresultBits=0,outBoolBits=0)
+    matrix=dict(schemaVersion=1,diagnosticOnly=1,acceptanceEligible=0,statusCode=0,
+        phaseCode=0,knownMask=0,acquiredMask=0,pairAttemptMask=0,pairHresultMask=0,
+        pairBoolMask=0,pairEqualMask=0,hresult0=0,hresult1=0,hresult2=0)
+    value['freshMatrix']=matrix
     missing=object();saved=None
     class Halt(Exception):pass
     def require(condition):
@@ -126,6 +130,105 @@ def collect(probe,left,right):
         probe._call(native)
         value['phaseCode']=4;require(owner()==before);budget()
         value['observedMask']|=16;value.update(statusCode=1,phaseCode=5)
+        # This prefix is deliberately separate from the original observation.
+        # No query follows a failed native HRESULT, and no result permits input.
+        if value['observedMask']&8:
+            try:
+                from owned_native_menu import _comparison_proof
+                from suite_window_activation import Point
+                matrix['phaseCode']=1
+                selection=getattr(probe,'source_selection',None)
+                generation=getattr(probe,'_source_generation_binding',None)
+                receipt=getattr(probe,'_source_input_receipt',None)
+                require(probe._native_point_profile_version==4 and selection is not None
+                    and probe._source_bound_selection is selection and type(generation) is dict
+                    and generation==dict(binding,shellPid=scope['shellPid'],
+                        shellCreationTime=scope['shellCreationTime'],engineCreationTime=scope['officeCreationTime'],
+                        shellHandleValue=handles['shellHandle'],engineHandleValue=handles['engineHandle'])
+                    and all(type(n)is int for n in generation.values())
+                    and type(receipt) is dict and type(probe._source_input_use_code)is int
+                    and probe._source_input_use_code==3)
+                generation_anchor=dict(generation);scope_anchor=dict(scope,binding=dict(binding))
+                def receipt_signature():
+                    require(receipt['target']=='file' and receipt['clickCompleted'] is True
+                        and all(type(receipt[k])is int for k in ('inputCallAttempts','requestedInputs','insertedInputs'))
+                        and (receipt['inputCallAttempts'],receipt['requestedInputs'],receipt['insertedInputs'])==(1,2,2))
+                    point=receipt['chosenPhysicalPoint'];snapshots=receipt['snapshots']
+                    require(type(point)is list and len(point)==2
+                        and all(type(n)is int and -(1<<31)<=n<1<<31 for n in point)
+                        and type(snapshots)is list and len(snapshots)==3)
+                    result=[]
+                    for snapshot in snapshots:
+                        require(type(snapshot)is dict and snapshot['binding']==binding)
+                        proof=snapshot['identityProof']
+                        anchor=_comparison_proof(proof,binding,scope['shellPid'],'file')
+                        require(proof['scope']==scope_anchor)
+                        control=snapshot['control'];rect=control['rectangle']
+                        require(type(control['pid'])is int and control['pid']==binding['officePid']
+                            and control['controlType']=='MenuItem' and type(rect)is list and len(rect)==4
+                            and all(type(n)is int for n in rect)
+                            and rect[0]<=point[0]<rect[2] and rect[1]<=point[1]<rect[3])
+                        result.append((anchor,tuple(rect)))
+                    return (tuple(point),tuple(result))
+                receipt_anchor=receipt_signature();point=receipt_anchor[0]
+                def source_budget():
+                    now=budget()
+                    require(probe.source_selection is selection and probe._source_bound_selection is selection
+                        and probe._source_generation_binding is generation and generation==generation_anchor
+                        and probe._identity_scope is scope and scope==scope_anchor
+                        and probe._source_input_receipt is receipt and probe._source_input_use_code==3
+                        and receipt_signature()==receipt_anchor)
+                    return now
+                def read(code,operation,*args):
+                    source_budget();previous=probe._observed_call
+                    probe._observed_call=probe._call_record(code)
+                    try:result=probe._call(operation,*args)
+                    finally:probe._observed_call=previous
+                    source_budget();return result
+                source_budget();require(owner()==before);source_budget();matrix['knownMask']|=1
+                require(read(0,probe.user.WindowFromPhysicalPoint,Point(*point))==binding['child'])
+                matrix['knownMask']|=2;matrix['phaseCode']=2
+                first=read(4,client.ElementFromPoint,probe._point_type(*point));matrix['acquiredMask']|=1
+                second=read(4,client.ElementFromPoint,probe._point_type(*point));matrix['acquiredMask']|=2
+                root=read(1,client.ElementFromHandle,binding['child']);matrix['acquiredMask']|=4
+                for element,expected_kind in ((first,(50011,)),(second,(50011,)),(root,(50032,50033))):
+                    kind=type(element);interface=getattr(kind,'__com_interface__',None)
+                    require(issubclass(kind,C.c_void_p) and isinstance(interface,type)
+                        and any(_iid(base,'element')for base in interface.__mro__)
+                        and bool(C.cast(element,C.c_void_p).value))
+                    pid=read(8,lambda:element.CurrentProcessId);control=read(9,lambda:element.CurrentControlType)
+                    require(type(pid)is type(control)is int and pid==binding['officePid'] and control in expected_kind)
+                hwnd=read(7,lambda:root.CurrentNativeWindowHandle)
+                require(type(hwnd)is int and -(1<<31)<=hwnd<1<<32
+                    and (hwnd&0xffffffff if hwnd<0 else hwnd)==binding['child'])
+                matrix['knownMask']|=4;matrix['phaseCode']=3
+                for index,(first_arg,second_arg) in enumerate(((left,first),(first,second),(first,root))):
+                    def compare_pair():
+                        now=source_budget();observed=probe._observed_call;timeout=observed.get('providerBudget')
+                        require(type(observed)is dict and observed.get('apiCode')==5
+                            and observed.get('phaseCode')==2 and observed.get('calleeEntered') is True
+                            and type(timeout)is dict and timeout.get('setupComplete')==1
+                            and timeout.get('observedMask')==15 and timeout.get('verifiedMask')==3
+                            and type(timeout.get('requestedMs'))is int and 1<=timeout['requestedMs']<=1250
+                            and timeout.get('connectionReadbackMs')==timeout['requestedMs']==timeout.get('transactionReadbackMs')
+                            and 2*timeout['requestedMs']<(deadline-now)*1000 and probe.provider_timeout_verified is True)
+                        timeout_anchor=dict(timeout)
+                        out=C.c_int32();matrix['pairAttemptMask']|=1<<index
+                        hr=sdk.call('compare',client,first_arg,second_arg,C.byref(out))
+                        require(type(hr)is int and -(1<<31)<=hr<1<<31)
+                        matrix['pairHresultMask']|=1<<index;matrix['hresult'+str(index)]=hr&0xffffffff
+                        source_budget()
+                        require(probe._observed_call is observed and observed.get('apiCode')==5
+                            and observed.get('phaseCode')==2 and observed.get('calleeEntered') is True
+                            and observed.get('providerBudget') is timeout and timeout.keys()==timeout_anchor.keys()
+                            and all(type(timeout[k])is type(saved) and timeout[k]==saved for k,saved in timeout_anchor.items())
+                            and probe.provider_timeout_verified is True and hr==0)
+                        matrix['pairBoolMask']|=1<<index
+                        if out.value:matrix['pairEqualMask']|=1<<index
+                    read(5,compare_pair)
+                matrix['phaseCode']=4;require(owner()==before);source_budget()
+                matrix['knownMask']|=8;matrix.update(statusCode=1,phaseCode=5)
+            except BaseException:matrix['statusCode']=2
     except BaseException:
         value['statusCode']=2
     finally:
