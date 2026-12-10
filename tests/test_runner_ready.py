@@ -1389,6 +1389,160 @@ class InitialHeldDiagnosticTests(unittest.TestCase):
         self.assertCountEqual(fixture.closed, [11, 22])
 
 
+class StartupWindowIdentityDiagnosticTests(unittest.TestCase):
+    ERROR = 'WSL HWND/PID/TID/class가 변경됐습니다'
+    EMPTY = {'schemaVersion': 1, 'diagnosticOnly': 1, 'acceptanceEligible': 0,
+             'knownMask': 0, 'successMask': 0, 'apiKnownMask': 0, 'apiSuccessMask': 0,
+             'heldExitCodeKnown': 0, 'heldExitCode': 0}
+
+    def fixture(self, change=None):
+        fixture = StartupFixture(module(), expires=1, change=change)
+        if change == 'title':
+            original = fixture.user.GetWindowTextW
+            def title(hwnd, buffer, count):
+                returned = original(hwnd, buffer, count)
+                if fixture.clock and hwnd == 12: buffer.value = 'Changed synthetic title'
+                return returned
+            fixture.user.GetWindowTextW = ApiCall(title)
+        return fixture
+
+    def rejected(self, change):
+        fixture = self.fixture(change)
+        with self.assertRaisesRegex(ValueError, self.ERROR): fixture.run()
+        result = fixture.probe.last_focus_probe_result
+        self.assertEqual(result['firstFailure'], {'errorType': 'ValueError', 'failureCode': None})
+        self.assertTrue(result['ownedWindowRemoved']); self.assertIsNone(result['cleanupFailure'])
+        self.assertEqual(fixture.calls, []); self.assertEqual(fixture.shows, [])
+        self.assertFalse(fixture.probe_exists); self.assertEqual(fixture.closed, [11])
+        trace = result['startupWait']
+        self.assertEqual(trace['stage'], 'windowIdentity')
+        self.assertFalse(trace['naturalProcessExitObserved']); self.assertEqual(len(trace['samples']), 1)
+        self.assertIn('windowIdentityObservation', trace, 'The rejecting comparison needs a numeric prefix')
+        observed = trace['windowIdentityObservation']
+        self.assertEqual(set(observed), set(self.EMPTY))
+        self.assertTrue(all(type(number) is int for number in observed.values()))
+        self.assertLess(len(json.dumps(observed).encode()), 256)
+        return observed
+
+    def test_pid_mismatch_retains_only_the_original_comparison_prefix(self):
+        self.assertEqual(self.rejected('pid'), {**self.EMPTY, 'knownMask': 1,
+                         'apiKnownMask': 3, 'apiSuccessMask': 3,
+                         'heldExitCodeKnown': 1, 'heldExitCode': 259})
+
+    def test_thread_mismatch_retains_only_the_original_comparison_prefix(self):
+        self.assertEqual(self.rejected('thread'), {**self.EMPTY, 'knownMask': 3, 'successMask': 1,
+                         'apiKnownMask': 3, 'apiSuccessMask': 3,
+                         'heldExitCodeKnown': 1, 'heldExitCode': 259})
+
+    def test_title_mismatch_retains_only_the_original_comparison_prefix(self):
+        self.assertEqual(self.rejected('title'), {**self.EMPTY, 'knownMask': 7, 'successMask': 3,
+                         'apiKnownMask': 3, 'apiSuccessMask': 3,
+                         'heldExitCodeKnown': 1, 'heldExitCode': 259})
+
+    def test_class_mismatch_retains_only_the_original_comparison_prefix(self):
+        self.assertEqual(self.rejected('class'), {**self.EMPTY, 'knownMask': 15, 'successMask': 7,
+                         'apiKnownMask': 3, 'apiSuccessMask': 3,
+                         'heldExitCodeKnown': 1, 'heldExitCode': 259})
+
+    def test_matching_window_records_all_checks_and_retirement_resets_prefix(self):
+        fixture = self.fixture(); snapshots = []; original_sleep = fixture.sleep
+        def sleep(seconds):
+            trace = fixture.probe.last_focus_probe_result['startupWait']
+            snapshots.append(copy.deepcopy(trace.get('windowIdentityObservation')))
+            return original_sleep(seconds)
+        fixture.sleep = sleep
+        result = fixture.run(); trace = result['startupWait']
+        self.assertEqual(snapshots, [{**self.EMPTY, 'knownMask': 15, 'successMask': 15,
+                         'apiKnownMask': 3, 'apiSuccessMask': 3,
+                         'heldExitCodeKnown': 1, 'heldExitCode': 259}] * 4)
+        self.assertEqual(trace.get('windowIdentityObservation'), {**self.EMPTY, 'heldExitCodeKnown': 1})
+        self.assertTrue(trace['naturalProcessExitObserved']); self.assertTrue(result['ownedWindowRemoved'])
+        self.assertEqual(fixture.calls, [('SetForegroundWindow', 500, 1)])
+
+    def test_new_iteration_clears_prefix_before_the_next_original_native_query(self):
+        fixture = self.fixture(); original = fixture.probe.startup_process_state; queries = []
+        failure = ValueError('synthetic held query rejection')
+        def state(*args, **kwargs):
+            queries.append(1)
+            if len(queries) == 3: raise failure
+            return original(*args, **kwargs)
+        fixture.probe.startup_process_state = state
+        with self.assertRaises(ValueError) as raised: fixture.run()
+        self.assertIs(raised.exception, failure)
+        result = fixture.probe.last_focus_probe_result
+        self.assertEqual(result['startupWait'].get('windowIdentityObservation'), self.EMPTY)
+        self.assertEqual(result['startupWait']['stage'], 'heldIdentity')
+        self.assertEqual(fixture.calls, []); self.assertEqual(fixture.shows, [])
+        self.assertTrue(result['ownedWindowRemoved']); self.assertEqual(fixture.closed, [11])
+
+    def test_native_read_return_status_does_not_change_the_original_guard(self):
+        fixture = self.fixture(); snapshots = []; original_sleep = fixture.sleep
+        for name in ('GetWindowTextW', 'GetClassNameW'):
+            original = getattr(fixture.user, name)
+            def read(*args, original=original):
+                returned = original(*args)
+                return 0 if fixture.clock and args[0] == 12 else returned
+            setattr(fixture.user, name, ApiCall(read))
+        def sleep(seconds):
+            snapshots.append(copy.deepcopy(fixture.probe.last_focus_probe_result['startupWait'].get('windowIdentityObservation')))
+            return original_sleep(seconds)
+        fixture.sleep = sleep
+        result = fixture.run()
+        self.assertEqual(snapshots[1:], [{**self.EMPTY, 'knownMask': 15, 'successMask': 15,
+                         'apiKnownMask': 3, 'heldExitCodeKnown': 1, 'heldExitCode': 259}] * 3)
+        self.assertTrue(result['startupWait']['naturalProcessExitObserved'])
+        self.assertTrue(result['ownedWindowRemoved']); self.assertEqual(len(fixture.calls), 1)
+
+    def test_native_read_exception_retains_only_returned_api_prefix_and_primary_failure(self):
+        for api, known in (('GetWindowTextW', 0), ('GetClassNameW', 1)):
+            with self.subTest(api=api):
+                fixture = self.fixture(); original = getattr(fixture.user, api)
+                failure = OSError('synthetic native read rejection')
+                def read(*args):
+                    if fixture.clock and args[0] == 12: raise failure
+                    return original(*args)
+                setattr(fixture.user, api, ApiCall(read))
+                with self.assertRaises(OSError) as raised: fixture.run()
+                self.assertIs(raised.exception, failure)
+                result = fixture.probe.last_focus_probe_result
+                self.assertEqual(result['startupWait'].get('windowIdentityObservation'), {
+                    **self.EMPTY, 'apiKnownMask': known, 'apiSuccessMask': known,
+                    'heldExitCodeKnown': 1, 'heldExitCode': 259})
+                self.assertEqual(result['firstFailure'], {'errorType': 'OSError', 'failureCode': None})
+                self.assertIsNone(result['cleanupFailure']); self.assertTrue(result['ownedWindowRemoved'])
+                self.assertEqual(fixture.calls, []); self.assertEqual(fixture.shows, [])
+                self.assertEqual(fixture.closed, [11])
+
+    def test_diagnostic_write_or_allocation_rejection_preserves_the_primary_failure(self):
+        native_dict = dict
+        class RefusingDict(dict):
+            def __setitem__(self, key, value): raise RuntimeError('synthetic diagnostic write rejection')
+            def update(self, *args, **kwargs): raise RuntimeError('synthetic diagnostic write rejection')
+        for rejected in ('write', 'allocation'):
+            with self.subTest(rejected=rejected):
+                fixture = self.fixture('class')
+                def diagnostic(*args, **kwargs):
+                    if 'heldExitCodeKnown' in kwargs:
+                        if rejected == 'allocation': raise RuntimeError('synthetic diagnostic allocation rejection')
+                        return RefusingDict(**kwargs)
+                    return native_dict(*args, **kwargs)
+                factory = patch.object(fixture.value, 'dict', diagnostic, create=True)
+                original_image = fixture.probe.bound_image
+                def image(*args, **kwargs):
+                    observed = original_image(*args, **kwargs)
+                    factory.start()
+                    return observed
+                fixture.probe.bound_image = image
+                try:
+                    with self.assertRaisesRegex(ValueError, self.ERROR): fixture.run()
+                finally: factory.stop()
+                result = fixture.probe.last_focus_probe_result
+                self.assertEqual(result['firstFailure'], {'errorType': 'ValueError', 'failureCode': None})
+                self.assertIsNone(result['cleanupFailure']); self.assertTrue(result['ownedWindowRemoved'])
+                self.assertEqual(fixture.calls, []); self.assertEqual(fixture.shows, [])
+                self.assertEqual(fixture.closed, [11]); self.assertFalse(fixture.probe_exists)
+
+
 class InitialRetirementRaceTests(unittest.TestCase):
     def fixture(self, *, exit_code=1, baseline=False, change=None):
         fixture = MaskedStartupFixture(module(), baseline=True, expires=1, change=change) if baseline \

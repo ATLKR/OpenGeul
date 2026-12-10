@@ -1371,9 +1371,36 @@ class WindowsProbe:
             require(trace[image_key]['bytes'] == process['imageBytes']
                 and trace[image_key]['sha256'] == process['imageSha256']
                 and trace[image_key]['signature'] == process['signature'], 'WSL process와 실제 PE/파일/서명이 다릅니다')
+            # Cached comparison prefix only: 1=PID, 2=TID, 4=title, 8=class.
+            # API masks: 1=title read, 2=class read; counts and text are never copied.
+            def window_match(bit, matched):
+                try:
+                    window_identity['knownMask'] |= bit
+                    if matched: window_identity['successMask'] |= bit
+                except BaseException: pass
+                return matched
+            def window_read(bit, returned):
+                try:
+                    if type(returned) is int:
+                        window_identity['apiKnownMask'] |= bit
+                        if returned > 0: window_identity['apiSuccessMask'] |= bit
+                except BaseException: pass
             while True:
+                window_identity = None
+                try:
+                    # Reset before the next source query, including a query that raises.
+                    trace.pop('windowIdentityObservation', None)
+                    window_identity = dict(schemaVersion=1, diagnosticOnly=1, acceptanceEligible=0,
+                        knownMask=0, successMask=0, apiKnownMask=0, apiSuccessMask=0,
+                        heldExitCodeKnown=0, heldExitCode=0)
+                    trace['windowIdentityObservation'] = window_identity
+                except BaseException: pass
                 trace['stage'] = 'heldIdentity'
                 state = self.startup_process_state(handle, process['processId'])
+                try:
+                    if type(state['exitCode']) is int and 0 <= state['exitCode'] < 2**32:
+                        window_identity.update(heldExitCodeKnown=1, heldExitCode=state['exitCode'])
+                except BaseException: pass
                 require(state['createdFileTime'] == process['createdFileTime'] and state['processMachine'] == 0
                     and state['nativeMachine'] == 0xAA64 and state['sessionId'] == process['sessionId'] == self.session_id(),
                     'WSL held 생성시각/native/session이 다릅니다')
@@ -1385,9 +1412,10 @@ class WindowsProbe:
                 if exists:
                     trace['stage'] = 'windowIdentity'
                     title = ctypes.create_unicode_buffer(257); cls = ctypes.create_unicode_buffer(257)
-                    self.user.GetWindowTextW(foreground['hwnd'], title, 257); self.user.GetClassNameW(foreground['hwnd'], cls, 257)
-                    require(owner.value == process['processId'] and thread == foreground['threadId']
-                        and title.value == foreground['title'] and cls.value == foreground['className'], 'WSL HWND/PID/TID/class가 변경됐습니다')
+                    title_return = self.user.GetWindowTextW(foreground['hwnd'], title, 257); window_read(1, title_return)
+                    class_return = self.user.GetClassNameW(foreground['hwnd'], cls, 257); window_read(2, class_return)
+                    require(window_match(1, owner.value == process['processId']) and window_match(2, thread == foreground['threadId'])
+                        and window_match(4, title.value == foreground['title']) and window_match(8, cls.value == foreground['className']), 'WSL HWND/PID/TID/class가 변경됐습니다')
                 sample = {'elapsedMs': round((time.monotonic() - started) * 1000), 'windowExists': exists,
                           'foregroundHwnd': current_foreground, 'heldExitCode': state['exitCode']}
                 trace['samples'].append(sample)
