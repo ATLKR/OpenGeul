@@ -22,6 +22,10 @@ class SourceFocusAncestryTests(unittest.TestCase):
         cls.prepared=cls.source.prepared();cls.selection=cls.source.selected(cls.prepared)
 
     def fixture(self,mode=None):
+        # This ancestry unit uses non-COM Nodes; test_native_menu_compare owns
+        # the actual inherited SDK/vtable comparison contract.
+        self.enterContext(patch('native_menu_compare.compare',
+            lambda probe,left,right,observation:probe.uia.iuia.CompareElements(left,right)))
         owner=old.OwnedNativeMenuTests('runTest');self.addCleanup(owner.doCleanups)
         m,api,process,record,clock,b=owner.real_chrome_fixture()
         p=b.probe;root=self.prepared.admission.suite_root
