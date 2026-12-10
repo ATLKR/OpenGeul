@@ -178,6 +178,62 @@ def focus_owner_input_observation(owned, expected_pid, expected_tid, deadline, *
     return record
 
 
+class _FocusLastInputInfo(ctypes.Structure):
+    _fields_ = [('cbSize', ctypes.c_uint32), ('dwTime', ctypes.c_uint32)]
+
+
+def foreground_policy_observation_empty():
+    return dict(schemaVersion=1, timeoutMs=-1, inputDeltaMsMod32=-1, knownMask=0,
+        errorCode=2, generationQualified=0, policyQualified=0, observationAtomic=False)
+
+
+def foreground_policy_observation(deadline, *, clock=None):
+    """Read session metadata only; neither atomic nor foreground permission proof."""
+    record = foreground_policy_observation_empty()
+    class BudgetExpired(Exception): pass
+    try:
+        clock = time.monotonic if clock is None else clock
+        end = min(deadline, clock() + 5)
+        def call(function, *args):
+            if clock() >= end: raise BudgetExpired()
+            value = function(*args)
+            if clock() >= end: raise BudgetExpired()
+            return value
+        if clock() >= end: raise BudgetExpired()
+        if (ctypes.sizeof(_FocusLastInputInfo) != 8
+                or _FocusLastInputInfo.dwTime.offset != 4):
+            return record
+        user = ctypes.WinDLL('user32', use_last_error=True)
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        user.SystemParametersInfoW.argtypes = [ctypes.c_uint32, ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32]
+        user.SystemParametersInfoW.restype = ctypes.c_int32
+        user.GetLastInputInfo.argtypes = [ctypes.POINTER(_FocusLastInputInfo)]
+        user.GetLastInputInfo.restype = ctypes.c_int32
+        kernel.GetTickCount64.argtypes = []; kernel.GetTickCount64.restype = ctypes.c_uint64
+        record['errorCode'] = 3
+        timeout = ctypes.c_uint32()
+        result = call(user.SystemParametersInfoW, 0x2000, 0, ctypes.byref(timeout), 0)
+        if type(result) is not int or result == 0: return record
+        record['timeoutMs'] = int(timeout.value); record['knownMask'] |= 1
+        record['errorCode'] = 4
+        last_input = _FocusLastInputInfo(cbSize=8)
+        result = call(user.GetLastInputInfo, ctypes.byref(last_input))
+        if type(result) is not int or result == 0: return record
+        record['errorCode'] = 5
+        tick = call(kernel.GetTickCount64)
+        if type(tick) is not int or not 0 <= tick < 2**64: return record
+        # dwTime is not guaranteed monotonic. Export only this modulo-32
+        # difference, never absolute ticks, input events or an eligibility claim.
+        record['inputDeltaMsMod32'] = ((tick & 0xffffffff) - last_input.dwTime) & 0xffffffff
+        record['knownMask'] |= 2; record['errorCode'] = 0
+    except BudgetExpired:
+        record['errorCode'] = 1
+    except Exception:
+        pass  # Optional metadata cannot replace the original focus result.
+    return record
+
+
 def integer(value, minimum=1):
     require(type(value) is int and minimum <= value < 2**64, '관찰 정수 형식이 다릅니다')
 
@@ -1343,12 +1399,14 @@ class WindowsProbe:
             result['foregroundAtActivation'] = int(self.startup_native_call(self.user.GetForegroundWindow, deadline=deadline) or 0)
             result['foregroundObservation'] = focus_observation_empty()
             result['focusOwnerObservation'] = focus_owner_observation_empty()
+            result['foregroundPolicyObservation'] = foreground_policy_observation_empty()
             try:
                 baseline = self._startup_activation_guard['baseline']
                 observation_end = min(deadline, time.monotonic() + 5)
                 result['foregroundObservation'] = focus_visibility_observation(hwnd, result['foregroundAtActivation'],
                     baseline[0]['hwnd'] if baseline is not None else None, observation_end)
                 result['focusOwnerObservation'] = focus_owner_input_observation(hwnd, pid, original_tid, observation_end)
+                result['foregroundPolicyObservation'] = foreground_policy_observation(observation_end)
             except Exception:
                 pass
             self.startup_activation_guard(hwnd)
