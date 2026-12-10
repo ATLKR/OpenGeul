@@ -13,6 +13,10 @@ def _source_qualified_action_context(owner,admission,selection,*,started_at=1.,c
     """Actual source policy with fresh SDK work at each synthetic native boundary."""
     import native_menu_msaa_hit as helper
     import test_native_menu_msaa_hit as metadata
+    # This source-policy unit uses non-COM Nodes. Keep its comparison port
+    # explicit; test_native_menu_compare covers the actual typed SDK/vtable ABI.
+    owner.enterContext(patch('native_menu_compare.compare',
+        lambda probe,left,right,observation:probe.uia.iuia.CompareElements(left,right)))
     policy=boundaries.OwnedNativeMenuTests(methodName='runTest');owner.addCleanup(policy.doCleanups)
     module,api,process,record,clock,boundary=policy.real_chrome_fixture()
     root=admission.suite_root;probe=boundary.probe;clock.now=started_at;probe.deadline=started_at+5

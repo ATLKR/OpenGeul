@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace as NS
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 for directory in (ROOT, ROOT/'suite/tests', ROOT/'suite/e2e'):
@@ -182,6 +183,10 @@ class FocusBoundaryDiagnosticTests(unittest.TestCase):
         return m, probe, boundary, clock, binding, attachment, native
 
     def source_fixture(self):
+        # The boundary-fault unit uses non-COM Nodes; SDK/vtable behavior has
+        # its own typed tests in test_native_menu_compare.
+        self.enterContext(patch('native_menu_compare.compare',
+            lambda probe,left,right,observation:probe.uia.iuia.CompareElements(left,right)))
         values = self.fixture()
         m, p, b, clock, binding, attachment, native = values
         p.source_selection = p._source_bound_selection = object()

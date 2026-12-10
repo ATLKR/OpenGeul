@@ -1158,7 +1158,10 @@ class NativeMenuProbe(NativeControlProbe):
         observation=dict(callReturned=False,returnTypeCode=0,areSameObserved=False)
         sink=getattr(self,'_diagnostic_sink',None)
         (sink if isinstance(sink,dict) else self.interop)['lastComparison']=observation
-        raw=self._uia_call(5,self.uia.iuia.CompareElements,left,right)
+        if getattr(self,'_native_point_profile_version',1)==4:
+            from native_menu_compare import compare
+            raw=self._uia_call(5,compare,self,left,right,observation)
+        else:raw=self._uia_call(5,self.uia.iuia.CompareElements,left,right)
         observation.update(callReturned=True,returnTypeCode=1 if type(raw) is bool else 2 if type(raw) is int else 3 if raw is None else 4)
         assert type(raw) is bool or type(raw) is int and -(2**31)<=raw<2**31, 'Native UIA comparison returned an invalid BOOL'
         observation.update(areSameObserved=True,areSame=bool(raw))
