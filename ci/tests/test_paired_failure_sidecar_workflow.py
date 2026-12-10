@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'ci'))
 from policy import load_workflow
 from native_tsf_workflow import without_tsf_addendum
+from paired_live_workflow import without_live_prefix_addendum
 from test_paired_print_workflow import SCOPE
 
 BASELINE_WORKFLOW_SHA256 = '319c7b2044f501184a515441237773cfb0bb1bda2997c40077c63cbd2b8525a2'
@@ -20,7 +21,7 @@ FAILURE = 'always() && !cancelled() && ' + SCOPE + " && steps.paired-print.outco
 
 class FailureSidecarWorkflowTests(unittest.TestCase):
     def setUp(self):
-        self.workflow = load_workflow(ROOT / '.github/workflows/msix.yml')
+        self.workflow = without_live_prefix_addendum(load_workflow(ROOT / '.github/workflows/msix.yml'))
         self.steps = self.workflow['jobs']['virtual-print']['steps']
         self.byid = {s['id']: s for s in self.steps if 'id' in s}
 

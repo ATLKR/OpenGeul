@@ -1,11 +1,12 @@
 from pathlib import Path
 import unittest,yaml
+from paired_live_workflow import without_live_prefix_addendum
 ROOT=Path(__file__).resolve().parents[2]
 class WiringTests(unittest.TestCase):
     def load(self):
         data=yaml.safe_load((ROOT/'.github/workflows/msix.yml').read_text())
         if True in data:data['on']=data.pop(True)
-        return data
+        return without_live_prefix_addendum(data)
     def test_windows_producers_run_alongside_browsers_and_package_joins_both(self):
         jobs=self.load()['jobs'];self.assertIn('preflight',jobs)
         self.assertEqual(set(jobs['build']['needs']),{'preflight','wasm','windows-editor','windows-cli'})

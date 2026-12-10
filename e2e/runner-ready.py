@@ -1015,8 +1015,9 @@ class WindowsProbe:
             '시작 창 실제 경로·native·생성시각·session·Microsoft 서명이 다릅니다')
         return process
 
-    def startup_baseline_state(self, window, process, handle):
-        state = self.startup_process_state(handle, process['processId'])
+    def startup_baseline_state(self, window, process, handle, *, observation=None):
+        state = (self.startup_process_state(handle, process['processId']) if observation is None else
+                 self.startup_process_state(handle, process['processId'], observation=observation))
         require(state['createdFileTime'] == process['createdFileTime'] and state['processMachine'] == 0
             and state['nativeMachine'] == 0xAA64 and state['sessionId'] == process['sessionId'] == self.session_id()
             and state['exitCode'] == 259, 'Progman held 생성시각/native/session/live 상태가 다릅니다')
@@ -1143,44 +1144,121 @@ class WindowsProbe:
             raise ValueError('WSL 시작 후보의 별도 전체 관찰이 완료되지 않았습니다') from None
 
     def startup_no_candidate_foreground(self, windows, owned_hwnd, *, deadline, selection):
-        foreground = windows['foregroundHwnd']
-        call = lambda function, *arguments: self.startup_native_call(function, *arguments, deadline=deadline)
-        require(int(call(self.user.GetForegroundWindow) or 0) == foreground, '후보 없는 시작 foreground가 변경됐습니다')
-        if foreground == 0:
-            self._startup_activation_guard = {'deadline': deadline, 'allowed': (0, owned_hwnd), 'baseline': None, 'retired': None}
-            return
-        window = next((row for row in windows['windows'] if row['hwnd'] == foreground), None)
-        require(window is not None, '후보 없는 시작 foreground HWND를 읽을 수 없습니다')
-        if foreground == owned_hwnd:
-            pid = int(call(self.kernel.GetCurrentProcessId))
-            require(window['processId'] == pid and window['className'] == f'OpenGeulRunnerReadyOwnedProbe_{pid}'
-                and window['title'] == 'OpenGeul CI owned focus probe'
-                and self.startup_same_window(window, self.startup_window(foreground, deadline=deadline)),
-                '후보 없는 helper foreground 소유권이 다릅니다')
-            self._startup_activation_guard = {'deadline': deadline, 'allowed': (0, owned_hwnd), 'baseline': None, 'retired': None}
-            return
-        require(window['className'] == 'Progman' and window['title'] == 'Program Manager'
-                and window['visible'] and window['enabled'], '후보 없는 시작 foreground가 검증된 Progman이 아닙니다')
-        path = ntpath.join(self.windows_directory(), 'explorer.exe')
-        process = self.startup_bound_process(window, path, deadline=deadline)
-        require(time.monotonic() < deadline, '후보 없는 Progman handle 시간이 초과했습니다')
-        handle = self.kernel.OpenProcess(0x1000, False, process['processId'])
-        handed_off = False
+        # Fixed source sites, not traceback locations or acceptance witnesses.
+        # Caller phase1 is wait_startup_foreground's no-candidate selection.
+        # 1=fresh FG, 2=eligibility, 3=system path, 4=process bind, 5=held open,
+        # 6=baseline1, 7=image, 8=image equality, 9=baseline2, 10=final FG, 11=handoff.
+        observation = dict(schemaVersion=1, diagnosticOnly=1, acceptanceEligible=0,
+            callerPhaseCode=1, sourceCallsiteCode=0, enteredMask=0, completedMask=0,
+            firstFailureKnown=0, firstFailureCallsiteCode=0, handedOff=0,
+            baseline1KnownMask=0, baseline1SuccessMask=0, baseline1ExceptionMask=0,
+            baseline2KnownMask=0, baseline2SuccessMask=0, baseline2ExceptionMask=0,
+            cleanupEntered=0, cleanupCallReturned=-1, cleanupRaised=-1)
+        try: selection['noCandidateObservation'] = observation
+        except BaseException: pass
+        def note(**values):
+            try: observation.update(values)
+            except BaseException: pass
+        def site(code, *, returned=False):
+            try:
+                if returned: observation['completedMask'] |= 1 << (code-1)
+                else:
+                    observation['sourceCallsiteCode'] = code
+                    observation['enteredMask'] |= 1 << (code-1)
+            except BaseException: pass
+        def failed():
+            try:
+                code = observation['sourceCallsiteCode']
+                if not observation['firstFailureKnown'] and 1 <= code <= 11:
+                    note(firstFailureKnown=1, firstFailureCallsiteCode=code)
+            except BaseException: pass
+        def baseline(slot, window, process, handle):
+            held = {}
+            try:
+                return call(lambda: self.startup_baseline_state(window, process, handle, observation=held))
+            finally:
+                try:
+                    names = ('GetProcessTimes', 'IsWow64Process2', 'GetExitCodeProcess', 'ProcessIdToSessionId')
+                    known = succeeded = exceptions = 0
+                    for row in held.get('apiCalls', []):
+                        bit = 1 << names.index(row['api'])
+                        if type(row['succeeded']) is bool:
+                            known |= bit
+                            if row['succeeded']: succeeded |= bit
+                        if row.get('callException') is True: exceptions |= bit
+                    prefix = 'baseline' + str(slot)
+                    note(**{prefix+'KnownMask': known, prefix+'SuccessMask': succeeded,
+                            prefix+'ExceptionMask': exceptions})
+                except BaseException: pass
         try:
-            require(time.monotonic() < deadline and handle, '후보 없는 Progman held handle을 열지 못했습니다')
-            call(self.startup_baseline_state, window, process, handle)
-            image = self.bound_image(path, deadline=deadline)
-            require(image['bytes'] == process['imageBytes'] and image['sha256'] == process['imageSha256']
-                    and image['signature'] == process['signature'], '후보 없는 Progman PE/파일/서명이 다릅니다')
-            call(self.startup_baseline_state, window, process, handle)
+            foreground = windows['foregroundHwnd']
+            call = lambda function, *arguments: self.startup_native_call(function, *arguments, deadline=deadline)
+            site(1)
             require(int(call(self.user.GetForegroundWindow) or 0) == foreground,
-                    '후보 없는 Progman foreground가 검증 중 변경됐습니다')
-            selection['noCandidateBaseline'] = {'window': window, 'process': process, 'liveImage': image}
-            self._startup_activation_guard = {'deadline': deadline, 'allowed': (0, owned_hwnd, foreground),
-                'baseline': (window, process, handle), 'retired': None}
-            handed_off = True
-        finally:
-            if handle and not handed_off: self.kernel.CloseHandle(handle)
+                    '후보 없는 시작 foreground가 변경됐습니다')
+            site(1, returned=True); site(2)
+            if foreground == 0:
+                site(2, returned=True); site(11)
+                self._startup_activation_guard = {'deadline': deadline, 'allowed': (0, owned_hwnd), 'baseline': None, 'retired': None}
+                note(handedOff=1); site(11, returned=True)
+                return
+            window = next((row for row in windows['windows'] if row['hwnd'] == foreground), None)
+            require(window is not None, '후보 없는 시작 foreground HWND를 읽을 수 없습니다')
+            if foreground == owned_hwnd:
+                pid = int(call(self.kernel.GetCurrentProcessId))
+                require(window['processId'] == pid and window['className'] == f'OpenGeulRunnerReadyOwnedProbe_{pid}'
+                    and window['title'] == 'OpenGeul CI owned focus probe'
+                    and self.startup_same_window(window, self.startup_window(foreground, deadline=deadline)),
+                    '후보 없는 helper foreground 소유권이 다릅니다')
+                site(2, returned=True); site(11)
+                self._startup_activation_guard = {'deadline': deadline, 'allowed': (0, owned_hwnd), 'baseline': None, 'retired': None}
+                note(handedOff=1); site(11, returned=True)
+                return
+            require(window['className'] == 'Progman' and window['title'] == 'Program Manager'
+                    and window['visible'] and window['enabled'], '후보 없는 시작 foreground가 검증된 Progman이 아닙니다')
+            site(2, returned=True); site(3)
+            path = ntpath.join(self.windows_directory(), 'explorer.exe')
+            site(3, returned=True); site(4)
+            process = self.startup_bound_process(window, path, deadline=deadline)
+            site(4, returned=True); site(5)
+            require(time.monotonic() < deadline, '후보 없는 Progman handle 시간이 초과했습니다')
+            handle = self.kernel.OpenProcess(0x1000, False, process['processId'])
+            handed_off = False
+            try:
+                require(time.monotonic() < deadline and handle, '후보 없는 Progman held handle을 열지 못했습니다')
+                site(5, returned=True); site(6)
+                baseline(1, window, process, handle)
+                site(6, returned=True); site(7)
+                image = self.bound_image(path, deadline=deadline)
+                site(7, returned=True); site(8)
+                require(image['bytes'] == process['imageBytes'] and image['sha256'] == process['imageSha256']
+                        and image['signature'] == process['signature'], '후보 없는 Progman PE/파일/서명이 다릅니다')
+                site(8, returned=True); site(9)
+                baseline(2, window, process, handle)
+                site(9, returned=True); site(10)
+                require(int(call(self.user.GetForegroundWindow) or 0) == foreground,
+                        '후보 없는 Progman foreground가 검증 중 변경됐습니다')
+                site(10, returned=True); site(11)
+                selection['noCandidateBaseline'] = {'window': window, 'process': process, 'liveImage': image}
+                self._startup_activation_guard = {'deadline': deadline, 'allowed': (0, owned_hwnd, foreground),
+                    'baseline': (window, process, handle), 'retired': None}
+                handed_off = True
+                note(handedOff=1); site(11, returned=True)
+            except BaseException:
+                failed()
+                raise
+            finally:
+                if handle and not handed_off:
+                    note(cleanupEntered=1)
+                    try:
+                        self.kernel.CloseHandle(handle)
+                        note(cleanupCallReturned=1, cleanupRaised=0)
+                    except BaseException:
+                        note(cleanupCallReturned=0, cleanupRaised=1)
+                        raise
+        except BaseException:
+            failed()
+            raise
 
     def startup_activation_guard(self, owned_hwnd):
         guard = self._startup_activation_guard; deadline = guard['deadline']

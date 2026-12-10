@@ -152,8 +152,79 @@ guard expands from all retained PIDs; its unexpected count is separate from the
 rows whose snapshot parent chain reaches the root PID. That chain is neither
 current ownership nor process-generation proof. The record is diagnostic only,
 never acceptance eligible, and absent/invalid observation remains unknown while
-the original rejection and cleanup priority are retained. No new process query,
-handle, late adoption, input or collector permission is introduced.
+the original rejection and cleanup priority are retained. This cached projection
+does not make a new process query or open a handle. Its schema and original
+single-file failure artifact remain unchanged by the separate live prefix below.
 
-Actual Windows execution, legacy transport, CI submission, installation and
-publication remain unperformed until the owning task integrates this candidate.
+## Separate failure-only live prefix
+
+For an original `Rejected(15)` live-root census with exactly one unexpected,
+root-reachable PID and a retained known parent, the real Windows caller supplies
+a one-shot observer. It runs only in the constructor or live exit rejection,
+before the existing retained-handle cleanup. Retirement makes no observer call;
+its original starting point and ten-second deadline remain unchanged. The new
+prefix never adds a PID to the cohort or changes the original exception, print
+result, cleanup priority or ownership decision.
+
+The caller-owned context creates one absolute two-second query deadline and
+passes it to the observer. Each query is checked before and after execution;
+expired results are unknown and no later query starts. Newly acquired process
+and snapshot handles are owned before a possibly expired post-call check and
+closed in `finally`, including after expiry. **Synchronous Win32 calls and handle
+cleanup cannot be preempted, so this is not a hard two-second wall-clock cap.**
+The schema records `budgetMs=2000`, `wallClockHardBounded=0` and `nonAtomic=1`.
+It is a separate failure diagnostic budget, not time borrowed from retirement.
+
+The observer reuses the original root and known-parent retained handles. It opens
+only the selected unexpected PID, once, with query-limited and synchronize
+rights. While those handles remain held, it checks PID, creation time, live
+status, architecture and session, obtains two new complete PID/PPID snapshots,
+then rechecks all three generations. Snapshot executable-name buffers are never
+read. No image path, command line, environment or document data is queried.
+This phase deliberately leaves both image equality fields unknown (`-1`) and
+`loadedCodeIntegrityProved=0`; it does not claim executable-file or loaded-memory
+integrity.
+
+Even a complete prefix proves only the currently observed generation and its
+same known parent in the two fresh snapshots. The original failed census was
+sampled before that process handle was acquired. The prefix therefore keeps
+`originalCensusGenerationProved=0`, `generationQualified=0`, `lateAdoption=0` and
+`acceptanceEligible=0`. It cannot retroactively bind the old PID observation to
+the newly observed generation or establish when an unexpected child was born.
+
+The separate fixed file `paired-print-live-prefix.numeric.json` contains at most
+4096 bytes of canonical closed numeric JSON. It records source words, run,
+attempt, role, case, phase, original root and selected parent/target identities,
+bounded query stage/error enums, known flags and cleanup results. It contains no
+handle values, names, paths, exception text, arguments or tracebacks. Partial,
+denied, expired and cleanup-failed observations preserve the original rejection
+and are not admitted for upload.
+
+The dedicated validator command is:
+
+```text
+python e2e/paired_print_live_prefix.py --expected-source <exact-checkout-SHA>
+  --expected-run <run> --expected-attempt <attempt>
+```
+
+It reads only the two fixed numeric files with the existing regular-file guards.
+It requires a complete fresh observation and a matching original failure sidecar
+for source/run/attempt, role/case, phase and original root. A complete record must
+reach the producer's final stage 9 with no API or Win32 error, preserve
+`rootBirth <= parentBirth <= targetBirth`, and give equal root/parent creation
+times when their PID is the same. Missing, stale, mixed or denied observations
+fail admission. This phase admits transport only when the preserved original
+primary itself is `Rejected(15)` with the matching validated census. An exit
+prefix attached to another original primary, such as an ink mismatch, can remain
+local but is not admitted for upload. The original primary is never rewritten
+to error 15 to obtain transport. The workflow adds a separate one-file
+QA artifact only after the original failure sidecar and this validator succeed,
+under the same windows-2025 draft-PR/branch and paired-failure scope. The old
+failure artifact and complete PDF/PNG pair admission are unchanged; an incomplete
+print pair is still rejected.
+
+Portable tests exercise synthetic ports, the actual validator CLI and exact
+outer inverses that restore the original frozen AST/hash contracts. They are
+not actual Windows API, printing, installation or RC qualification evidence.
+Actual Windows execution of this live-prefix addition remains unverified until
+the owning task runs the necessary existing Windows validation.

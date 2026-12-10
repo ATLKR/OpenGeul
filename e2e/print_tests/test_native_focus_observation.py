@@ -106,6 +106,9 @@ def exercise(sequence, *, helper_failure=False, writer_failure=False):
     mouse = types.SimpleNamespace(click=lambda **unused: calls.append('click'))
     driver = types.ModuleType('driver');driver.until = until
     pywinauto = types.ModuleType('pywinauto');pywinauto.mouse = mouse
+    native_focus = types.ModuleType('native_focus_snapshot')
+    native_focus.snapshot = lambda window, deadline: None
+    native_focus.failure_observation = lambda before, after, attempt, complete: None
     namespace = {'double_checked_action': policy.double_checked_action, 'require_focus_map': guarded}
     exec(compile(ast.Module(body=[method], type_ignores=[]), '<synthetic-prepare>', 'exec'), namespace)
     error = result = None
@@ -119,7 +122,7 @@ def exercise(sequence, *, helper_failure=False, writer_failure=False):
         return original_helper(*args)
 
     output = io.StringIO()
-    with mock.patch.object(os, 'environ', EnvironmentSentinel()), mock.patch.dict(sys.modules, {'driver': driver, 'pywinauto': pywinauto, 'native_document_policy': policy}), mock.patch.object(policy, 'focus_map_failure_observation', observed, create=True), contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+    with mock.patch.object(os, 'environ', EnvironmentSentinel()), mock.patch.dict(sys.modules, {'driver': driver, 'pywinauto': pywinauto, 'native_document_policy': policy, 'native_focus_snapshot': native_focus}), mock.patch.object(policy, 'focus_map_failure_observation', observed, create=True), contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
         try:
             result = namespace['prepare'](bound)
         except BaseException as caught:
@@ -195,6 +198,21 @@ class FocusEntryTests(unittest.TestCase):
         self.assertIs(result.seen_rows[0], first)
         self.assertIs(result.seen_rows[1], last)
         self.assertEqual(result.calls, ['editor', 'set-focus', 'point', 'point', 'click', 'record', 'query', 'guard', 'pump', 'query', 'guard', 'record'])
+
+    def test_original_order_isolated_from_preloaded_windows_observer(self):
+        backend = types.ModuleType('_synthetic_native_focus_snapshot')
+        exec(compile((TARGET_E2E / 'native_focus_snapshot.py').read_bytes(),
+                     '<synthetic-native-snapshot>', 'exec'), backend.__dict__)
+        first, last = sample(True, True), sample(False, True)
+        with mock.patch.dict(sys.modules, {'native_focus_snapshot': backend}), \
+                mock.patch.object(backend.ctypes, 'WinDLL', side_effect=RuntimeError(), create=True) as native:
+            result = exercise([first, last])
+        self.assertEqual(native.call_count, 0)
+        self.assertEqual(result.calls.count('editor'), 1)
+        self.assertIs(result.error, result.primary)
+        self.assertIs(result.seen_rows[0], first)
+        self.assertIs(result.seen_rows[1], last)
+        self.assertEqual(result.output, '')
 
 
 class FocusNumericTests(unittest.TestCase):

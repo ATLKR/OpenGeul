@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 from paired_print_contract import Rejected, digest, integer, require, shape
+from paired_print_live_prefix import observe_live_failure
 
 LEGACY_HWP = {
     'version': '1.1.4', 'sourceCommit': '131ccbf3ac10a82e1d6785b4c906fb836b912e73',
@@ -124,7 +125,7 @@ class RetainedLease:
     No process is activated, terminated, adopted late, or reopened after exit.
     """
     def __init__(self, session, runtime, *, probe=None, binder=None,
-                 clock=time.monotonic, sleeper=time.sleep):
+                 clock=time.monotonic, sleeper=time.sleep, live_observer=None):
         if probe is None or binder is None:
             from print_focus import WindowsFocusProbe, _bind_native_print_processes
             probe = probe or WindowsFocusProbe()
@@ -137,6 +138,7 @@ class RetainedLease:
         self.checkpoint_error = None
         self.operation_error = None
         self.session = session  # Keep its original Popen HANDLE owner alive.
+        self._live_observer = live_observer
         self.root_pid = session.proc.pid
         self.root_handle = int(session.proc._handle)
         integer(self.root_pid, 1, 0xffffffff)
@@ -172,7 +174,8 @@ class RetainedLease:
                 probe.verify_process(pid, record)
             self.retained_count = len(self.handles)
             self._census(require_live_root=True)
-        except BaseException:
+        except BaseException as error:
+            observe_live_failure(self,error,1)
             try:
                 self.close()
             except BaseException:
@@ -243,6 +246,7 @@ class RetainedLease:
         try:
             self._census(require_live_root=True)
         except BaseException as failure:
+            observe_live_failure(self,failure,2)
             self.checkpoint_error = failure
         return False
 
@@ -394,6 +398,8 @@ def invoke_print(printer, executable, fixture, case, folder, admit, oracle_error
                 observed = BaseException.__getattribute__(cleanup_error, '__dict__').get('pairedCensusObservation')
                 if type(observed) is dict and 'pairedCensusObservation' not in BaseException.__getattribute__(primary, '__dict__'):
                     primary.pairedCensusObservation = observed
+                from paired_print_live_prefix import copy_failure
+                copy_failure(cleanup_error,primary)
             except BaseException:
                 pass  # Keep the original operation/cancellation and cleanup priority.
         _stamp_failure_progress(primary if primary is not None else cleanup_error, root_identity,

@@ -275,6 +275,11 @@ def main():
                 write_sidecar(error, result)
             except BaseException:
                 pass  # Optional evidence cannot replace the original failure.
+            try:
+                from paired_print_live_prefix import write_failure
+                write_failure(error)
+            except BaseException:
+                pass  # Separate live-prefix QA cannot replace the original failure.
         try: print(json.dumps(result, sort_keys=True))
         except BaseException: pass
         return 1

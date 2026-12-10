@@ -14,6 +14,70 @@ $env:PYTHONUTF8 = '1'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 if (-not $IsWindows) { throw 'Native builds require Windows.' }
+function Restore-NativeSkiaToolchain {
+    param($Original)
+    if ($null -eq $Original) { return }
+    foreach ($name in @('LLVM_HOME','LIBCLANG_PATH','SKIA_GN_ARGS')) {
+        [Environment]::SetEnvironmentVariable($name, $Original[$name], 'Process')
+    }
+}
+function Set-NativeSkiaToolchain {
+    # Only this build process receives the selection. Unknown observations leave Cargo intact.
+    $original = @{}
+    foreach ($name in @('LLVM_HOME','LIBCLANG_PATH','SKIA_GN_ARGS')) {
+        $original[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+    }
+    try {
+        $helper = Join-Path $root 'scripts/native_skia_toolchain.py'
+        $helperSha = (Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash.ToLowerInvariant()
+        $control = @(& python $helper --architecture $Architecture 2>$null)
+        if ($LASTEXITCODE -ne 0 -or $control.Count -gt 1 -or ([string]$control).Length -gt 32768) { throw 'Invalid tool observation.' }
+        $selection = $control | ConvertFrom-Json -ErrorAction Stop
+        $keys = @($selection.PSObject.Properties.Name | Sort-Object)
+        if (($keys -join ',') -ne 'helperSha256,override,summary') { throw 'Invalid tool observation.' }
+        $numeric = $selection.summary
+        $summaryKeys = @($numeric.PSObject.Properties.Name | Sort-Object)
+        if (($summaryKeys -join ',') -ne 'buildQualified,candidateCount,candidates,currentKnown,overrideSelected,reasonCode,schemaVersion,sourceQualified') { throw 'Invalid tool observation.' }
+        foreach ($name in @('schemaVersion','reasonCode','overrideSelected','currentKnown','candidateCount','sourceQualified','buildQualified')) {
+            if ($numeric.$name -isnot [long] -and $numeric.$name -isnot [int]) { throw 'Invalid tool observation.' }
+        }
+        if ($numeric.schemaVersion -ne 1 -or $numeric.reasonCode -lt 0 -or $numeric.reasonCode -gt 6 -or
+            $numeric.sourceQualified -ne 0 -or $numeric.buildQualified -ne 0 -or
+            $numeric.currentKnown -notin @(0,1) -or $numeric.overrideSelected -notin @(0,1) -or
+            $numeric.candidateCount -lt 0 -or $numeric.candidateCount -gt 32 -or
+            @($numeric.candidates).Count -ne $numeric.candidateCount) { throw 'Invalid tool observation.' }
+        foreach ($candidate in @($numeric.candidates)) {
+            $candidateKeys = @($candidate.PSObject.Properties.Name | Sort-Object)
+            if (($candidateKeys -join ',') -ne 'clangMajor,clangMinor,clangPatch,compatible,headerRequiredMajor,known,machine') { throw 'Invalid tool observation.' }
+            foreach ($name in $candidateKeys) {
+                if (($candidate.$name -isnot [long] -and $candidate.$name -isnot [int]) -or $candidate.$name -lt 0) { throw 'Invalid tool observation.' }
+            }
+        }
+        $summary = $numeric | ConvertTo-Json -Depth 4 -Compress
+        if ($summary.Length -gt 4096) { throw 'Invalid tool observation.' }
+        $overrideKeys = @($selection.override.PSObject.Properties.Name | Sort-Object)
+        if ($numeric.overrideSelected -eq 0) {
+            if ($overrideKeys.Count -ne 0) { throw 'Invalid tool observation.' }
+            Write-Host $summary
+            return $null
+        }
+        if ($numeric.reasonCode -ne 1 -or ($overrideKeys -join ',') -ne 'LIBCLANG_PATH,LLVM_HOME,SKIA_GN_ARGS' -or
+            $selection.helperSha256 -cne $helperSha -or
+            (Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash.ToLowerInvariant() -cne $helperSha) { throw 'Invalid tool observation.' }
+        foreach ($name in @('LLVM_HOME','LIBCLANG_PATH','SKIA_GN_ARGS')) {
+            if ($selection.override.$name -isnot [string] -or [string]::IsNullOrWhiteSpace($selection.override.$name)) { throw 'Invalid tool observation.' }
+        }
+        foreach ($name in @('LLVM_HOME','LIBCLANG_PATH','SKIA_GN_ARGS')) {
+            [Environment]::SetEnvironmentVariable($name, $selection.override.$name, 'Process')
+        }
+        Write-Host $summary
+        return $original
+    } catch {
+        Restore-NativeSkiaToolchain $original
+        Write-Host '{"schemaVersion":1,"reasonCode":5,"overrideSelected":0,"currentKnown":0,"candidateCount":0,"candidates":[],"sourceQualified":0,"buildQualified":0}'
+        return $null
+    }
+}
 function Set-EditorCargoParallelism {
     param([ValidateSet('Native','Release')][string]$Workload = 'Native')
     # 새 컴파일을 시작할 때만 재측정한다. 실행 중 Cargo의 jobserver는 변경하지 않는다.
@@ -161,7 +225,9 @@ $env:OPENGEUL_TABLE_FIXTURES = $tableFixtures
     $env:OPENGEUL_TABLE_FIXTURES = $tableFixtures
 }
 Push-Location $source
+$nativeSkiaSettings = $null
 try {
+    if ($editorTests -or $Phase -in @('All','Cli')) { $nativeSkiaSettings = Set-NativeSkiaToolchain }
     if ($Phase -in @('All','Editor') -and $EditorStage -in @('All','Prepare')) {
     pnpm run test:studio
     pnpm run build:studio
@@ -218,7 +284,10 @@ try {
         Pop-Location
     }
     }
-} finally { Pop-Location }
+} finally {
+    Restore-NativeSkiaToolchain $nativeSkiaSettings
+    Pop-Location
+}
 if ($Phase -eq 'Editor' -and $EditorStage -eq 'NativeTests') { exit 0 }
 $release = Join-Path $env:CARGO_TARGET_DIR "$target/release"
 $cliRelease = Join-Path $cliTarget "$target/release"

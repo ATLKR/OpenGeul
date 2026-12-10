@@ -119,9 +119,22 @@ class WrapperTests(unittest.TestCase):
         self.assertEqual(json.loads(literal),packages)
         self.assertIn("HELPER_SHA256 = '"+expected+"'",WRAPPER.read_text())
 
+    def test_reviewed_workflow_caller_pins_match_exact_upload_scopes(self):
+        custody = (ROOT/'scripts/korean_fod_custody.ps1').read_text()
+        literal = re.search(r"\$workflowPins=@'\n(.*?)\n'@", custody, re.S)[1]
+        pins = json.loads(literal)
+        self.assertEqual([pin['file'] for pin in pins], ['.github/workflows/msix.yml',
+            '.github/workflows/office-native31-desktop-control.yml',
+            '.github/workflows/office-native31-privacy-prepare.yml'])
+        for pin in pins:
+            self.assertEqual(set(pin), {'file', 'sha256'})
+            self.assertEqual(hashlib.sha256((ROOT/pin['file']).read_bytes()).hexdigest(), pin['sha256'])
+
     def test_array_compatibility_preserves_every_original_custody_guard_byte(self):
         raw=(ROOT/'scripts/korean_fod_custody.ps1').read_bytes()
         changes=(
+            (b'"sha256":"a4f56a36d3c38a1a7ff942b27e20679713e92579fe8639dc98d3eaeb2b4921a4"',
+             b'"sha256":"5deed433be1ea3832decad22f3db33889e50f30cc862d6e62a86353bf3e12ff2"'),
             (b"function Get-OpenGeulFodPackages {\n    $packages = @'\n",
              b"function Get-OpenGeulFodPackages {\n    return @'\n"),
             (b"'@ | ConvertFrom-Json\n    # PS5.1 emits one array object; enumerate the same nine pins explicitly.\n    foreach($package in $packages){$package}\n}\nfunction Assert-OpenGeulFodSourcePins",

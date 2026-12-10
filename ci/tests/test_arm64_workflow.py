@@ -8,10 +8,11 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from policy import audit, load_workflow
 from native_tsf_workflow import without_tsf_addendum
+from paired_live_workflow import without_live_prefix_addendum
 ROOT = Path(__file__).resolve().parents[2]
 
 class Arm64WorkflowTests(unittest.TestCase):
-    def setUp(self):self.jobs = load_workflow(ROOT/'.github/workflows/msix.yml')['jobs']
+    def setUp(self):self.jobs = without_live_prefix_addendum(load_workflow(ROOT/'.github/workflows/msix.yml'))['jobs']
     def commands(self, name):return '\n'.join(step.get('run', '') for step in self.jobs[name]['steps'])
     def test_exact22_expanded_jobs_preserve_all15_x64_checks(self):
         expanded = []

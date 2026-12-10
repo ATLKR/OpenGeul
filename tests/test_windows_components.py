@@ -80,10 +80,12 @@ class WindowsComponentsTests(unittest.TestCase):
         helpers = self.helper().configured()['helpers']
         self.assertTrue(name in helpers, 'Native advanced input stager must be included in component helpers')
         self.assertEqual(helpers[name], digest(ROOT/name))
-        self.assertEqual(len(helpers), 109)
+        self.assertEqual(len(helpers), 110)
+        skia = 'scripts/native_skia_toolchain.py'
+        self.assertEqual(helpers[skia], digest(ROOT/skia))
         prerequisites = {
             'scripts/korean_fod_acquire_silent.py': '08fa5ffa06dff724ae17ec2bac691750bb5a66e35a82cf7ed0c74c05d7869d1c',
-            'scripts/korean_fod_custody.ps1': '32a8c10f77e95086e260c059a81decb68085d74bbf3279c1a7462af2c4bccc85',
+            'scripts/korean_fod_custody.ps1': 'd8a66614a2bf4f41dffe94284746e7d15d4fd5ed3095c0ec9f4f15740519b521',
         }
         for prerequisite, expected in prerequisites.items():
             self.assertIn(prerequisite, helpers)

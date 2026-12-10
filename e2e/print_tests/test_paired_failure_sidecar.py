@@ -1,4 +1,5 @@
 import ast
+import copy
 import contextlib
 import hashlib
 import importlib.util
@@ -54,6 +55,73 @@ def without_reviewed_current_version(name, raw):
     return restored
 
 
+
+# Exact optional live-prefix delta; original AST/hash constants remain intact.
+LIVE_DIAGNOSTIC_PRE_AST_SHA256 = 'a6abeca8e3a32bbf659a987444ca317658caa6b3fca69c48ce865f967bd6a7e1'
+LIVE_DIAGNOSTIC_POST_AST_SHA256 = '1fbe697bd9587148fb882cc6691d909b8d1ecbf52fe65cecd2119fc99261f241'
+LIVE_WINDOWS_PRE_AST_SHA256 = 'b0ec4c1aa710a498629c755120fe8b3e02b126df0cca4beb3efdf78abcae62af'
+LIVE_WINDOWS_POST_AST_SHA256 = '2ce031eba6fd6f3a784c49e1762f4e9ed8975a4d4631ce040a7d15d4f0e6f845'
+
+
+def _ast_sha(tree):return hashlib.sha256(ast.dump(tree,include_attributes=False).encode()).hexdigest()
+
+
+def without_live_diagnostic(tree):
+    if _ast_sha(tree)!=LIVE_DIAGNOSTIC_POST_AST_SHA256:raise ValueError('Unreviewed live diagnostic source')
+    tree=copy.deepcopy(tree)
+    expected=ast.parse('from paired_print_live_prefix import observe_live_failure').body[0]
+    imports=[n for n in tree.body if ast.dump(n)==ast.dump(expected)]
+    if len(imports)!=1:raise ValueError('Live import differs')
+    tree.body.remove(imports[0])
+    lease=next(n for n in tree.body if isinstance(n,ast.ClassDef)and n.name=='RetainedLease')
+    init=next(n for n in lease.body if isinstance(n,ast.FunctionDef)and n.name=='__init__')
+    if init.args.kwonlyargs[-1].arg!='live_observer' or not isinstance(init.args.kw_defaults[-1],ast.Constant) or init.args.kw_defaults[-1].value is not None:raise ValueError('Live signature differs')
+    init.args.kwonlyargs.pop();init.args.kw_defaults.pop()
+    expected=ast.dump(ast.parse('self._live_observer = live_observer').body[0])
+    assignments=[n for n in init.body if ast.dump(n)==expected]
+    if len(assignments)!=1:raise ValueError('Live assignment differs')
+    init.body.remove(assignments[0])
+    handler=init.body[-1].handlers[0]
+    if handler.name!='error' or ast.dump(handler.body[0])!=ast.dump(ast.parse('observe_live_failure(self,error,1)').body[0]):raise ValueError('Constructor live hook differs')
+    handler.name=None;handler.body.pop(0)
+    exit_method=next(n for n in lease.body if isinstance(n,ast.FunctionDef)and n.name=='__exit__')
+    handler=exit_method.body[-2].handlers[0]
+    if ast.dump(handler.body[0])!=ast.dump(ast.parse('observe_live_failure(self,failure,2)').body[0]):raise ValueError('Exit live hook differs')
+    handler.body.pop(0)
+    if _ast_sha(lease)!=LEASE_AST_SHA256:raise ValueError('Original lease AST differs')
+    invoke=next(n for n in tree.body if isinstance(n,ast.FunctionDef)and n.name=='invoke_print')
+    expected=ast.parse('from paired_print_live_prefix import copy_failure\ncopy_failure(cleanup_error,primary)').body
+    removed=0
+    for node in ast.walk(invoke):
+        body=getattr(node,'body',None)
+        if type(body)is not list:continue
+        for i in range(len(body)-1):
+            if [ast.dump(x)for x in body[i:i+2]]==[ast.dump(x)for x in expected]:
+                del body[i:i+2];removed+=1;break
+    if removed!=1 or _ast_sha(tree)!=LIVE_DIAGNOSTIC_PRE_AST_SHA256:raise ValueError('Original diagnostic AST differs')
+    return tree
+
+
+def without_live_windows(tree):
+    if _ast_sha(tree)!=LIVE_WINDOWS_POST_AST_SHA256:raise ValueError('Unreviewed live caller source')
+    tree=copy.deepcopy(tree)
+    expected=ast.parse("""if self.lease_factory is RetainedLease:
+    from paired_print_live_prefix import LiveObserver
+    observer = LiveObserver(renderer, code)
+    lease = self.lease_factory(session, runtime, live_observer=observer)
+else:
+    lease = self.lease_factory(session, runtime)""").body[0]
+    removed=[0]
+    class Strip(ast.NodeTransformer):
+        def visit_If(self,node):
+            if ast.dump(node)==ast.dump(expected):
+                removed[0]+=1;return ast.parse('lease = self.lease_factory(session, runtime)').body[0]
+            return self.generic_visit(node)
+    tree=Strip().visit(tree)
+    if removed!=[1] or _ast_sha(tree)!=LIVE_WINDOWS_PRE_AST_SHA256:raise ValueError('Original Windows caller AST differs')
+    return tree
+
+
 class CurrentRendererVersionInverseTests(unittest.TestCase):
     def test_current_version_inverse_preserves_exact_original_contract_hash(self):
         raw=(ROOT/'paired_print_contract.py').read_text(encoding='utf-8').encode()
@@ -82,6 +150,34 @@ class CurrentRendererVersionInverseTests(unittest.TestCase):
             raw=(ROOT/name).read_text(encoding='utf-8').encode()
             self.assertIs(without_reviewed_current_version(name,raw),raw)
             self.assertEqual(hashlib.sha256(raw).hexdigest(),PROTECTED_LOGICAL_SHA256[name])
+
+
+
+class LivePrefixInverseTests(unittest.TestCase):
+    def test_original_class_and_caller_asts_restore_with_unchanged_guards(self):
+        diagnostic_tree=without_live_diagnostic(ast.parse((ROOT/'paired_print_diagnostic.py').read_bytes()))
+        windows_tree=without_live_windows(ast.parse((ROOT/'paired_print_windows.py').read_bytes()))
+        self.assertEqual(_ast_sha(diagnostic_tree),LIVE_DIAGNOSTIC_PRE_AST_SHA256)
+        self.assertEqual(_ast_sha(windows_tree),LIVE_WINDOWS_PRE_AST_SHA256)
+        lease=next(n for n in diagnostic_tree.body if isinstance(n,ast.ClassDef)and n.name=='RetainedLease')
+        self.assertEqual(_ast_sha(lease),LEASE_AST_SHA256)
+    def test_missing_duplicate_or_retirement_guard_mutation_rejects(self):
+        raw=(ROOT/'paired_print_diagnostic.py').read_text()
+        changes=[raw.replace('            observe_live_failure(self,error,1)\n','',1),
+            raw.replace('            observe_live_failure(self,error,1)\n','            observe_live_failure(self,error,1)\n'*2,1),
+            raw.replace('start + 10, start','start + 11, start',1),
+            raw.replace('require(descendants <= known, 15)','require(True, 15)',1)]
+        for changed in changes:
+            tree=ast.parse(changed)
+            with self.subTest(size=len(changed)),self.assertRaises(ValueError):without_live_diagnostic(tree)
+            with mock.patch(__name__+'.LIVE_DIAGNOSTIC_POST_AST_SHA256',_ast_sha(tree)):
+                with self.assertRaises((ValueError,AttributeError)):without_live_diagnostic(tree)
+    def test_unreviewed_live_factory_cannot_bypass_original_windows_guard(self):
+        raw=(ROOT/'paired_print_windows.py').read_text()
+        changed=ast.parse(raw.replace('if self.lease_factory is RetainedLease:','if True:',1))
+        with self.assertRaises(ValueError):without_live_windows(changed)
+        with mock.patch(__name__+'.LIVE_WINDOWS_POST_AST_SHA256',_ast_sha(changed)):
+            with self.assertRaises(ValueError):without_live_windows(changed)
 
 
 class FailureSidecarTests(unittest.TestCase):
@@ -308,10 +404,10 @@ class ActualAttemptProgressTests(unittest.TestCase):
             raw = (ROOT / name).read_text(encoding='utf-8').encode()
             actual = hashlib.sha256(without_reviewed_current_version(name,raw)).hexdigest()
             self.assertEqual(actual, expected)
-        lease = next(x for x in ast.parse((ROOT / 'paired_print_diagnostic.py').read_bytes()).body
+        lease = next(x for x in without_live_diagnostic(ast.parse((ROOT / 'paired_print_diagnostic.py').read_bytes())).body
                      if isinstance(x, ast.ClassDef) and x.name == 'RetainedLease')
         self.assertEqual(hashlib.sha256(ast.dump(lease, include_attributes=False).encode()).hexdigest(), LEASE_AST_SHA256)
-        candidate = ast.parse((ROOT / 'paired_print_windows.py').read_bytes())
+        candidate = without_live_windows(ast.parse((ROOT / 'paired_print_windows.py').read_bytes()))
         owner = self
         class StripCachedCase(ast.NodeTransformer):
             def visit_Assign(self, node):

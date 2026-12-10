@@ -155,7 +155,7 @@ function Get-OpenGeulFodPackages {
 function Assert-OpenGeulFodSourcePins([string]$Repo) {
     if((Get-OpenGeulFodSha (Join-Path $Repo 'suite/scripts/korean_fod_source.py')) -cne $script:OpenGeulFodHelperSha256 -or (Get-OpenGeulFodSha (Join-Path $Repo 'scripts/korean_fod_acquire_silent.py')) -cne $script:OpenGeulFodWrapperSha256){throw 'FoD acquisition source pin mismatch.'}
     $workflowPins=@'
-[{"file":".github/workflows/msix.yml","sha256":"5deed433be1ea3832decad22f3db33889e50f30cc862d6e62a86353bf3e12ff2"},{"file":".github/workflows/office-native31-desktop-control.yml","sha256":"34ccd2f4584302db1329e4343569bafd963a49c8fa606a7646de4090a7341395"},{"file":".github/workflows/office-native31-privacy-prepare.yml","sha256":"d979a5bf67a97f3b1af9fc91669b1324ec500a079c9fbe8945413b27fb9f022f"}]
+[{"file":".github/workflows/msix.yml","sha256":"a4f56a36d3c38a1a7ff942b27e20679713e92579fe8639dc98d3eaeb2b4921a4"},{"file":".github/workflows/office-native31-desktop-control.yml","sha256":"34ccd2f4584302db1329e4343569bafd963a49c8fa606a7646de4090a7341395"},{"file":".github/workflows/office-native31-privacy-prepare.yml","sha256":"d979a5bf67a97f3b1af9fc91669b1324ec500a079c9fbe8945413b27fb9f022f"}]
 '@ | ConvertFrom-Json
     foreach($pin in $workflowPins){if((Get-OpenGeulFodSha (Join-Path $Repo $pin.file)) -cne $pin.sha256){throw 'FoD reviewed upload scope changed.'}}
 }

@@ -345,7 +345,12 @@ class WindowsPort:
             profile = requested_profile(session)
             runtime = read_json(folder / 'session/runtime.json')
             validate_runtime(runtime, renderer, fixture, exe, session, self.native_helper_sha)
-            lease = self.lease_factory(session, runtime)
+            if self.lease_factory is RetainedLease:
+                from paired_print_live_prefix import LiveObserver
+                observer = LiveObserver(renderer, code)
+                lease = self.lease_factory(session, runtime, live_observer=observer)
+            else:
+                lease = self.lease_factory(session, runtime)
             self.profile_observations.append({'roleCode': role, 'caseCode': code, **profile})
             return lease
 

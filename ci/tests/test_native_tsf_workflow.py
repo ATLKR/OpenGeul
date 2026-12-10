@@ -10,10 +10,11 @@ ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'ci'))
 from policy import load_workflow,audit
 from native_tsf_workflow import without_tsf_addendum,SIDECAR,BUILD_NAME,UI_NAME
+from paired_live_workflow import without_live_prefix_addendum
 
 
 class NativeTsfWorkflowTests(unittest.TestCase):
-    def setUp(self):self.workflow=load_workflow(ROOT/'.github/workflows/msix.yml')
+    def setUp(self):self.workflow=without_live_prefix_addendum(load_workflow(ROOT/'.github/workflows/msix.yml'))
 
     def test_exact_inverse_preserves_entire_original_workflow(self):
         before=deepcopy(self.workflow)

@@ -1192,6 +1192,21 @@ jobs:
         retention-days: 1
         if-no-files-found: error
         compression-level: 9
+    - name: 실패한 비교의 제한된 실시간 숫자 prefix만 독립 재검증
+      id: paired-live-admit
+      if: always() && !cancelled() && github.repository == 'ATLKR/OpenGeul' && github.event.repository.private == false && github.event_name == 'pull_request' && github.event.pull_request.draft == true && github.event.pull_request.head.repo.full_name == 'ATLKR/OpenGeul' && github.event.pull_request.head.ref == 'work/opengeul-office-arm64' && matrix.os == 'windows-2025' && steps.paired-print.outcome == 'failure' && steps.paired-failure-admit.outcome == 'success'
+      shell: pwsh
+      run: python e2e/paired_print_live_prefix.py --expected-source $env:GITHUB_SHA --expected-run $env:GITHUB_RUN_ID --expected-attempt $env:GITHUB_RUN_ATTEMPT
+    - name: 검증된 비수용 실시간 숫자 prefix 한 파일만 전송
+      id: paired-live-evidence
+      if: always() && !cancelled() && github.repository == 'ATLKR/OpenGeul' && github.event.repository.private == false && github.event_name == 'pull_request' && github.event.pull_request.draft == true && github.event.pull_request.head.repo.full_name == 'ATLKR/OpenGeul' && github.event.pull_request.head.ref == 'work/opengeul-office-arm64' && matrix.os == 'windows-2025' && steps.paired-print.outcome == 'failure' && steps.paired-failure-admit.outcome == 'success' && steps.paired-live-admit.outcome == 'success'
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: opengeul-paired-print-live-prefix-windows-2025-${{ github.run_id }}-${{ github.run_attempt }}
+        path: paired-print-live-prefix.numeric.json
+        retention-days: 1
+        if-no-files-found: error
+        compression-level: 9
     if: github.event.repository.private == false
   virtual-print-arm64:
     name: virtual-print (windows-11-arm)
