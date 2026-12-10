@@ -6,7 +6,7 @@ The ordinary eight print cases, exact golden masks, source-preservation checks,
 normal result and success-only PDF collector remain unchanged.
 
 The roles are `locked-hwp114` (source131ccbf3, rhwp0.8.7) and `current`
-(independently expected checkout/run/attempt, rhwp0.9.0). HWP1.1.4 is **not** the
+(independently expected checkout/run/attempt, rhwp0.9.1). HWP1.1.4 is **not** the
 exact golden756 producer. The current native helper's source/run fields bind the
 harness and are separate from the old binary's compile provenance.
 

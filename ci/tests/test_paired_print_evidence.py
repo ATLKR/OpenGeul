@@ -116,6 +116,21 @@ class PairedPrintEvidenceTests(unittest.TestCase):
         self.assertFalse(result['qualification'])
         self.assertFalse(result['acceptanceEligible'])
 
+    def test_independent_current_payload_and_exported_version_are_both091(self):
+        metadata=json.loads((self.output/'comparison.numeric.json').read_bytes())
+        self.assertEqual(self.value['upstream']['rhwp']['version'],'0.9.1')
+        self.assertEqual(json.loads((self.workspace/'wasm-input/package.json').read_bytes())['version'],'0.9.1')
+        self.assertEqual(metadata['comparison']['renderers'][1]['rhwpVersion'],'0.9.1')
+        self.assertEqual(metadata['comparison']['renderers'][0]['rhwpVersion'],'0.8.7')
+        self.assertTrue(self.verify()['admitted'])
+
+    def test_stale_or_mixed_role_version_metadata_is_rejected_by_independent_verifier(self):
+        for role,version in ((1,'0.9.0'),(0,'0.9.1')):
+            original=(self.output/'comparison.numeric.json').read_bytes()
+            self.change_metadata(lambda m:m['comparison']['renderers'][role].update(rhwpVersion=version))
+            with self.subTest(role=role,version=version),self.assertRaises(ValueError):self.verify()
+            (self.output/'comparison.numeric.json').write_bytes(original)
+
     def test_original_ink_failure_can_be_uploaded_without_becoming_success(self):
         book = json.loads(self.book.read_bytes())
         for value in book['cases'].values(): value[0]['maskSha256'] = '9' * 64

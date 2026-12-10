@@ -31,6 +31,59 @@ LEASE_AST_SHA256 = '5cf7047126f2fd9482e5b1f5fd125c38ae7b53c81203922c37dc658dd024
 WINDOWS_AST_SHA256 = '1693476af14552b0c86437546e8525840c44963b34c72c0566b324d1e038d65a'
 
 
+
+# One reviewed renderer-version correction; retain the original entire contract.
+CURRENT_VERSION_POSTIMAGE_SHA256 = 'b6901098c2a5085a9f50044f5d6e70d935065141f3169f56ec86f3ba6b8c9e7d'
+CURRENT_VERSION_PREIMAGE = b"""            {**shared, 'roleCode': 2, 'label': 'current',
+             'appSourceCommit': harness_source, 'rhwpVersion': '0.9.0',
+"""
+CURRENT_VERSION_POSTIMAGE = b"""            {**shared, 'roleCode': 2, 'label': 'current',
+             'appSourceCommit': harness_source, 'rhwpVersion': '0.9.1',
+"""
+
+
+def without_reviewed_current_version(name, raw):
+    if name != 'paired_print_contract.py':return raw
+    if (type(raw)is not bytes or not 0<len(raw)<=1024*1024
+            or hashlib.sha256(raw).hexdigest()!=CURRENT_VERSION_POSTIMAGE_SHA256
+            or raw.count(CURRENT_VERSION_POSTIMAGE)!=1):
+        raise ValueError('Unreviewed renderer version postimage')
+    restored=raw.replace(CURRENT_VERSION_POSTIMAGE,CURRENT_VERSION_PREIMAGE,1)
+    if hashlib.sha256(restored).hexdigest()!=PROTECTED_LOGICAL_SHA256[name]:
+        raise ValueError('Original paired contract byte guard differs')
+    return restored
+
+
+class CurrentRendererVersionInverseTests(unittest.TestCase):
+    def test_current_version_inverse_preserves_exact_original_contract_hash(self):
+        raw=(ROOT/'paired_print_contract.py').read_text(encoding='utf-8').encode()
+        restored=without_reviewed_current_version('paired_print_contract.py',raw)
+        self.assertEqual(hashlib.sha256(restored).hexdigest(),PROTECTED_LOGICAL_SHA256['paired_print_contract.py'])
+        self.assertEqual(raw.count(CURRENT_VERSION_POSTIMAGE),1)
+        self.assertNotEqual(raw,restored)
+        self.assertEqual(PROTECTED_LOGICAL_SHA256['paired_print_contract.py'],
+                         'c454a42d0eaad72da51783301f429cfbc1089618ca189de65f910a118345439b')
+
+    def test_current_version_inverse_rejects_missing_duplicate_legacy_or_guard_drift(self):
+        raw=(ROOT/'paired_print_contract.py').read_text(encoding='utf-8').encode()
+        changes=[raw.replace(CURRENT_VERSION_POSTIMAGE,b'',1),
+                 raw.replace(CURRENT_VERSION_POSTIMAGE,CURRENT_VERSION_POSTIMAGE*2,1),
+                 raw.replace(b"'rhwpVersion': '0.8.7'",b"'rhwpVersion': '0.9.1'",1),
+                 raw.replace(b'require(value == rebuilt)',b'require(True)',1),raw+b'\n']
+        for changed in changes:
+            with self.subTest(size=len(changed)),self.assertRaises(ValueError):
+                without_reviewed_current_version('paired_print_contract.py',changed)
+            # A new postimage digest alone cannot authorize a different preimage.
+            with self.subTest(candidate=len(changed)),mock.patch(__name__+'.CURRENT_VERSION_POSTIMAGE_SHA256',hashlib.sha256(changed).hexdigest()):
+                with self.assertRaises(ValueError):without_reviewed_current_version('paired_print_contract.py',changed)
+
+    def test_current_version_inverse_cannot_normalize_original_raster_or_collector(self):
+        for name in ('virtual_print.py','paired_print_collect.py','print_raster.py','print_results.py'):
+            raw=(ROOT/name).read_text(encoding='utf-8').encode()
+            self.assertIs(without_reviewed_current_version(name,raw),raw)
+            self.assertEqual(hashlib.sha256(raw).hexdigest(),PROTECTED_LOGICAL_SHA256[name])
+
+
 class FailureSidecarTests(unittest.TestCase):
     def setUp(self):
         self.assertIsNotNone(sidecar, 'fixed numeric failure sidecar is absent')
@@ -252,7 +305,8 @@ class ActualAttemptProgressTests(unittest.TestCase):
 
     def test_owned_guard_class_and_original_print_files_are_unchanged(self):
         for name, expected in PROTECTED_LOGICAL_SHA256.items():
-            actual = hashlib.sha256((ROOT / name).read_text(encoding='utf-8').encode()).hexdigest()
+            raw = (ROOT / name).read_text(encoding='utf-8').encode()
+            actual = hashlib.sha256(without_reviewed_current_version(name,raw)).hexdigest()
             self.assertEqual(actual, expected)
         lease = next(x for x in ast.parse((ROOT / 'paired_print_diagnostic.py').read_bytes()).body
                      if isinstance(x, ast.ClassDef) and x.name == 'RetainedLease')

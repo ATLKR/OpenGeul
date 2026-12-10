@@ -113,6 +113,20 @@ class PairContractTests(unittest.TestCase):
         self.assertEqual(row['renderers'][1]['appSourceCommit'], 'a' * 40)
         self.assertFalse(row['legacyIsGoldenProducer'])
 
+    def test_exact_renderer_versions_remain_legacy087_and_current091(self):
+        row=self.run_pair()
+        self.assertEqual([(r['label'],r['rhwpVersion']) for r in row['renderers']],
+                         [('locked-hwp114','0.8.7'),('current','0.9.1')])
+
+    def test_stale_or_mixed_role_version_metadata_is_rejected_before_printing(self):
+        for legacy,current in (('0.8.7','0.9.0'),('0.9.1','0.8.7'),('0.9.1','0.9.1'),('0.8.7','0.8.7')):
+            expected=copy.deepcopy(self.expected)
+            expected['renderers'][0]['rhwpVersion']=legacy
+            expected['renderers'][1]['rhwpVersion']=current
+            with self.subTest(legacy=legacy,current=current),self.assertRaises(api.Rejected):
+                api.run_comparison(expected,self.fixtures,self.port)
+            self.assertEqual(self.port.calls,[])
+
     def test_wrong_binary_stops_before_another_print(self):
         self.reject_mutation(lambda r: r.update(executableSha256='0' * 64))
 
