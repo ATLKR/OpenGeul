@@ -294,20 +294,27 @@ class FilenameInputBoundaryTests(unittest.TestCase):
                 self.assertEqual(caught.exception.input_events, [])
 
 class UnsavedChoiceBoundaryTests(unittest.TestCase):
-    def choose(self, *, choice='저장', control_id=1004, prompt='창 B 문서.hwpx의 변경 내용을 저장할까요?', title='저장 확인'):
+    def choose(self, *, choice='저장', control_id=0, labels=('저장','저장 안 함','취소'),
+               prompt='창 B 문서.hwpx의 변경 내용을 저장할까요?', title='저장 확인', definition=None):
         from native_document_windows import BoundDocumentWindow
         events = []; state = {'visible': True}
-        button = SimpleNamespace(window_text=lambda: choice, control_id=lambda: control_id,
-                                 is_visible=lambda: True, is_enabled=lambda: True)
+        native={66:{**editor(66),'pid':321,'tid':99,'cls':'#32770','owners':[20]}}
+        buttons=[]
+        for index,label in enumerate(labels):
+            hwnd=67+index;native[hwnd]={**native[66],'hwnd':hwnd,'root':66,'cls':'Button'}
+            buttons.append(SimpleNamespace(handle=hwnd,window_text=lambda label=label:label,
+                control_id=lambda:control_id,is_visible=lambda:True,is_enabled=lambda:True,
+                process_id=lambda:321,class_name=lambda:'Button'))
         dialog = SimpleNamespace(handle=66, class_name=lambda: '#32770', window_text=lambda: title,
                                  is_visible=lambda: state['visible'], is_enabled=lambda: True,
-                                 descendants=lambda **kw: [button])
+                                 descendants=lambda **kw:buttons,process_id=lambda:321)
         owner = SimpleNamespace(session=SimpleNamespace(proc=SimpleNamespace(pid=321)),
             desktop=SimpleNamespace(windows=lambda **kw: [dialog]),
-            probe=SimpleNamespace(user=SimpleNamespace(IsWindow=lambda hwnd: True,
+            probe=SimpleNamespace(window=lambda hwnd:copy.deepcopy(native[hwnd]),
+                                 user=SimpleNamespace(IsWindow=lambda hwnd: True,
                                                       IsWindowVisible=lambda hwnd: state['visible'])))
         bound = BoundDocumentWindow(owner, 'B', None, editor(20))
-        bound.bind_dialog = lambda dialog: None
+        bound.bind_dialog = lambda dialog:copy.deepcopy(native[66])
         bound._prompt_text = lambda dialog: prompt
         def click(dialog, button, **expected):
             events.append(expected); state['visible'] = False
@@ -315,7 +322,9 @@ class UnsavedChoiceBoundaryTests(unittest.TestCase):
         bound.finish_dialog = lambda hwnd: None
         def once(check, **kw):
             if not check(): raise AssertionError('Read-only condition is not ready')
-        with patch('driver.until', once):
+        from native_document_policy import unsaved_dialog_action
+        action=definition or unsaved_dialog_action(choice,'창 B 문서.hwpx')
+        with patch('driver.until', once),patch('native_document_windows.unsaved_dialog_action',return_value=action):
             try: bound.choose_unsaved(choice, '창 B 문서.hwpx')
             except AssertionError as error:
                 error.input_events = events.copy()
@@ -325,14 +334,28 @@ class UnsavedChoiceBoundaryTests(unittest.TestCase):
     def test_source_known_yes_no_cancel_ids_and_exact_document_prompt_are_requested(self):
         for choice, control_id in (('저장', 1004), ('저장 안 함', 1008), ('취소', 1001)):
             with self.subTest(choice=choice):
-                events = self.choose(choice=choice, control_id=control_id)
-                self.assertEqual(events, [{'expected_control_id': control_id, 'expected_label': choice,
+                events = self.choose(choice=choice, control_id=0)
+                self.assertEqual(events, [{'expected_source_logical_id': control_id, 'expected_label': choice,
                     'expected_title': '저장 확인', 'expected_prompt': '창 B 문서.hwpx의 변경 내용을 저장할까요?'}])
 
-    def test_initial_wrong_unsaved_button_id_never_becomes_its_own_expectation(self):
-        for wrong_id in (1, 2, 1000, 1001, 1008):
-            with self.subTest(wrong_id=wrong_id):
-                with self.assertRaises(AssertionError) as caught: self.choose(control_id=wrong_id)
+    def test_observed_gwl_id_is_not_falsely_used_as_the_taskdialog_return_id(self):
+        for observed in (0,1,2,1000,1001,1008):
+            with self.subTest(observedGwlId=observed):
+                self.assertEqual(self.choose(control_id=observed)[0]['expected_source_logical_id'],1004)
+
+    def test_wrong_logical_definition_is_rejected_independently_of_the_selected_native_id(self):
+        from native_document_policy import unsaved_dialog_action
+        expected=unsaved_dialog_action('저장','창 B 문서.hwpx')
+        for key,value in [('sourceDefinedLogicalId',1008),('label','저장 안 함')]:
+            with self.subTest(field=key):
+                with self.assertRaises(AssertionError) as caught:self.choose(definition={**expected,key:value})
+                self.assertEqual(caught.exception.input_events,[])
+
+    def test_missing_duplicate_or_foreign_full_button_configuration_sends_no_input(self):
+        for labels in (('저장','취소'),('저장','저장','취소'),('저장','저장 안 함','삭제'),
+                       ('저장','저장 안 함','취소','기타')):
+            with self.subTest(labels=labels):
+                with self.assertRaises(AssertionError) as caught:self.choose(labels=labels)
                 self.assertEqual(caught.exception.input_events, [])
 
     def test_initial_wrong_document_prefix_suffix_extra_prompt_or_title_sends_no_input(self):
@@ -345,6 +368,84 @@ class UnsavedChoiceBoundaryTests(unittest.TestCase):
                 self.assertEqual(caught.exception.input_events, [])
         with self.assertRaises(AssertionError) as caught: self.choose(title='다른 저장 확인')
         self.assertEqual(caught.exception.input_events, [])
+
+class TaskDialogPhysicalBoundaryTests(unittest.TestCase):
+    def exercise(self,change=None,*,picker=False,gwl=0,logical=1004):
+        from native_document_windows import BoundDocumentWindow,OwnedDocumentWindows
+        state={'round':0,'birthChecks':0};events=[];records=[]
+        parent={**editor(20),'pid':321,'tid':99,'enabled':False}
+        dialog_row={**editor(66),'pid':321,'tid':99,'cls':'#32770','owners':[20]}
+        native={20:parent,66:dialog_row,**{hwnd:{**dialog_row,'hwnd':hwnd,'root':66,'cls':'Button'} for hwnd in (67,68,69)}}
+        def window(hwnd):
+            if hwnd==66:state['round']+=1
+            row=copy.deepcopy(native[hwnd])
+            if state['round']>=3:
+                if hwnd==66 and change=='owner':row['owners']=[30]
+                if hwnd==67:
+                    for key,value in [('hwnd',70),('pid',999),('tid',100),('root',20),('owners',[30]),('cls','Other')]:
+                        if change==key:row[key]=value
+                if hwnd==68 and change=='other-thread':row['tid']=100
+            return row
+        def verify_process(pid,expected):
+            state['birthChecks']+=1
+            self.assertEqual((pid,expected['creation']),(321,1))
+            if state['birthChecks']>=3 and change=='birth':raise AssertionError('Original held process generation changed')
+        owner=OwnedDocumentWindows.__new__(OwnedDocumentWindows)
+        owner.session=SimpleNamespace(proc=SimpleNamespace(pid=321));owner.processes={321:{'creation':1}}
+        owner.fatal_error=None;owner.windows={20:None};owner.dialogs={};owner._record=lambda op,row:records.append((op,row))
+        owner.probe=SimpleNamespace(verify_process=verify_process,window=window,
+            hit=lambda point:20 if state['round']>=3 and change=='hit' else 67,
+            parent=lambda hwnd:{67:66,66:20}.get(hwnd,0),
+            foreground=lambda:20 if state['round']>=3 and change=='foreground' else 66)
+        buttons=[]
+        for index,label in enumerate(('Save' if picker else '저장','저장 안 함','취소')):
+            hwnd=67+index
+            def label_read(label=label):return '기타' if state['round']>=3 and change=='configuration' and label=='저장 안 함' else label
+            def rectangle():return SimpleNamespace(left=11 if state['round']>=3 and change=='rect' else 10,top=10,right=110,bottom=30)
+            buttons.append(SimpleNamespace(handle=hwnd,process_id=lambda:321,class_name=lambda:'Button',
+                window_text=label_read,is_visible=lambda hwnd=hwnd:not(state['round']>=3 and change=='hidden' and hwnd==68),
+                is_enabled=lambda:True,control_id=lambda:1 if state['round']>=3 and change=='gwl' else gwl,rectangle=rectangle))
+        dialog=SimpleNamespace(handle=66,process_id=lambda:321,class_name=lambda:'#32770',
+            descendants=lambda **kwargs:buttons,set_focus=lambda:events.append('owned-focus'),
+            window_text=lambda:'다른 창' if state['round']>=3 and change=='title' else 'Save As' if picker else '저장 확인')
+        bound=BoundDocumentWindow(owner,'B',None,parent);bound.picker_purpose='save' if picker else None
+        bound._prompt_text=lambda unused:'다른 문서' if state['round']>=3 and change=='prompt' else 'owned.hwpx의 변경 내용을 저장할까요?'
+        arguments={'expected_control_id':1} if picker else {'expected_source_logical_id':logical,
+            'expected_label':'저장','expected_title':'저장 확인','expected_prompt':'owned.hwpx의 변경 내용을 저장할까요?'}
+        with patch.dict(sys.modules,{'pywinauto':SimpleNamespace(mouse=SimpleNamespace(click=lambda **kwargs:events.append('input')))}):
+            try:bound.click_dialog_button(dialog,buttons[0],**arguments)
+            except AssertionError as error:
+                error.input_events=[event for event in events if event=='input'];raise
+        return events,records[-1][1]
+
+    def test_physical_action_double_checks_full_triplet_and_records_raw_gwl_separately(self):
+        events,row=self.exercise()
+        self.assertEqual(events,['owned-focus','input'])
+        self.assertEqual((row['controlId'],row['sourceDefinedLogicalId']),(0,1004))
+        self.assertIs(row['semantics']['logicalCommandObserved'],False)
+        self.assertEqual(len(row['semantics']['configuration']),3)
+        self.assertEqual([item['controlId'] for item in row['semantics']['configuration']],[0,0,0])
+        self.assertNotIn('nButtonID',row)
+
+    def test_stale_foreign_configuration_target_geometry_or_generation_sends_no_input(self):
+        for change in ('hwnd','pid','tid','root','owners','cls','owner','other-thread','configuration',
+                       'hidden','birth','hit','foreground','rect','title','prompt','gwl'):
+            with self.subTest(change=change):
+                with self.assertRaises(AssertionError) as caught:self.exercise(change)
+                self.assertEqual(caught.exception.input_events,[])
+
+    def test_request_cannot_redefine_actual_label_to_a_different_source_logical_action(self):
+        with self.assertRaises(AssertionError) as caught:self.exercise(logical=1008)
+        self.assertEqual(caught.exception.input_events,[])
+
+    def test_filename_picker_keeps_native_id_comparison_and_original_record_shape(self):
+        events,row=self.exercise(picker=True,gwl=1)
+        self.assertEqual(events,['owned-focus','input'])
+        self.assertEqual(set(row),{'pageKey','dialog','button','controlId','buttonBounds','point','hit','ancestors','foreground','semantics'})
+        self.assertEqual(row['controlId'],1)
+        with self.assertRaises(AssertionError) as caught:self.exercise(picker=True,gwl=2)
+        self.assertEqual(caught.exception.input_events,[])
+
 
 class DocumentCloseWaitTests(unittest.TestCase):
     def run_wait(self, *, closed=False, native_alive=False, event_seconds=0,
@@ -440,13 +541,17 @@ class UnsavedFailureObservationTests(unittest.TestCase):
             events.append(name)
             if state['kind']==name+'-api':raise OSError('SYNTHETIC_PRIVATE_API')
             return value
-        button=SimpleNamespace(is_visible=lambda:read('button-visible',True),
-            is_enabled=lambda:read('button-enabled',True),
-            window_text=lambda:read('button-label','취소'),
-            control_id=lambda:read('id',1 if state['kind']=='wrong-id' else 1001))
+        native={66:{**editor(66),'pid':321,'tid':99,'cls':'#32770','owners':[20]}}
+        buttons=[]
+        for index,label in enumerate(('저장','저장 안 함','취소')):
+            hwnd=67+index;native[hwnd]={**native[66],'hwnd':hwnd,'root':66,'cls':'Button'}
+            buttons.append(SimpleNamespace(handle=hwnd,is_visible=lambda:read('button-visible',True),
+                is_enabled=lambda:read('button-enabled',True),
+                window_text=lambda label=label:read('button-label','기타' if state['kind']=='wrong-config' and label=='저장' else label),
+                control_id=lambda:read('id',0)))
         def children(**unused):
             read('buttons')
-            return [] if state['kind']=='no-button' else [button,button] if state['kind']=='many-buttons' else [button]
+            return [] if state['kind']=='no-button' else [*buttons,buttons[-1]] if state['kind']=='many-buttons' else buttons
         dialog=SimpleNamespace(handle=66,class_name=lambda:read('class','#32770'),
             is_visible=lambda:read('visible',True),is_enabled=lambda:read('enabled',True),
             window_text=lambda:read('title','SYNTHETIC_PRIVATE_TITLE' if state['kind']=='wrong-title' else '저장 확인'),
@@ -457,6 +562,7 @@ class UnsavedFailureObservationTests(unittest.TestCase):
         def bind(unused):
             read('bind')
             if state['kind']=='bind-reject':raise AssertionError('SYNTHETIC_PRIVATE_BIND')
+            return copy.deepcopy(native[66])
         def prompt(unused):
             return read('prompt','SYNTHETIC_PRIVATE_PROMPT' if state['kind']=='wrong-prompt' else 'owned.hwpx의 변경 내용을 저장할까요?')
         def record(operation,row):
@@ -465,7 +571,8 @@ class UnsavedFailureObservationTests(unittest.TestCase):
         def click(*args,**kwargs):events.append('input');state['closed']=True
         owner=SimpleNamespace(session=SimpleNamespace(proc=SimpleNamespace(pid=321)),
             desktop=SimpleNamespace(windows=windows),_record=record,
-            probe=SimpleNamespace(user=SimpleNamespace(IsWindow=lambda hwnd:not state['closed'],
+            probe=SimpleNamespace(window=lambda hwnd:read('native',copy.deepcopy(native[hwnd])),
+                user=SimpleNamespace(IsWindow=lambda hwnd:not state['closed'],
                 IsWindowVisible=lambda hwnd:not state['closed'])))
         bound=SimpleNamespace(owner=owner,bind_dialog=bind,_prompt_text=prompt,click_dialog_button=click,
             finish_dialog=lambda hwnd:events.append('finish'),
@@ -507,7 +614,7 @@ class UnsavedFailureObservationTests(unittest.TestCase):
     def test_every_existing_failure_stage_has_only_current_numeric_facts(self):
         cases=(('enumeration-api',1,0),('no-window',2,1),('many-windows',2,1),('bind-reject',3,0),
             ('title-api',4,0),('wrong-title',4,1),('prompt-api',5,0),('wrong-prompt',5,1),
-            ('buttons-api',6,0),('no-button',7,1),('many-buttons',7,1),('id-api',8,0),('wrong-id',8,1))
+            ('buttons-api',6,0),('no-button',7,1),('many-buttons',7,1),('id-api',8,0),('native-api',8,0),('wrong-config',8,1))
         for kind,stage,known in cases:
             with self.subTest(kind=kind):
                 row=self.row(self.exercise([kind]))
@@ -517,36 +624,44 @@ class UnsavedFailureObservationTests(unittest.TestCase):
                 self.assertEqual(row['selectedButtonCountKnown'],int(stage>=7))
 
     def test_a_later_attempt_resets_counts_and_does_not_claim_a_failure_history(self):
-        row=self.row(self.exercise(['wrong-id','enumeration-api']))
+        row=self.row(self.exercise(['wrong-config','enumeration-api']))
         self.assertEqual((row['readCount'],row['stageCode'],row['rowCountKnown'],row['rowCount'],
             row['selectedButtonCountKnown'],row['selectedButtonCount']),(2,1,0,0,0,0))
 
     def test_success_has_original_two_waits_and_one_click_and_no_failure_record(self):
-        result=self.exercise(['wrong-id','valid'])
+        result=self.exercise(['wrong-config','valid'])
         self.assertIsNone(result.error);self.assertEqual(result.records,[])
         self.assertEqual(result.events.count(('timeout',20)),2);self.assertEqual(result.events.count('input'),1)
         self.assertEqual(result.events[-1],'finish')
 
     def test_writer_failure_cannot_replace_the_original_error_or_send_input(self):
-        result=self.exercise(['wrong-id'],writer_fault=True)
+        result=self.exercise(['wrong-config'],writer_fault=True)
         self.assertIs(result.error,result.primary);self.assertEqual(result.records,[])
         self.assertNotIn('input',result.events)
 
-    def test_candidate_has_the_same_external_calls_and_failures_as_the_exact_old_method(self):
+    def test_original_preselection_guards_stay_exact_and_logical_id_assumption_is_corrected(self):
         import hashlib,json,textwrap
         from native_document_policy import unsaved_dialog_action
         raw=(ROOT/'tests/fixtures/native-unsaved-failure-inverse-20261210.json').read_bytes()
         self.assertEqual(hashlib.sha256(raw).hexdigest(),'ba5a7e0727dcf905fbf625095c18aceb94c3792eb609b2d248475f3267b91af3')
         source=''.join(json.loads(raw)['hunks'][0]['beforeLines'])
-        namespace={'unsaved_dialog_action':unsaved_dialog_action}
+        def legacy_action(choice,name):
+            row=unsaved_dialog_action(choice,name)
+            return {'controlId':row['sourceDefinedLogicalId'],**{key:value for key,value in row.items() if key!='sourceDefinedLogicalId'}}
+        namespace={'unsaved_dialog_action':legacy_action}
         exec(compile(textwrap.dedent(source),'<fixed-original-unsaved>','exec'),namespace)
         for kinds in (['no-window'],['many-windows'],['bind-reject'],['wrong-title'],['wrong-prompt'],
-                ['no-button'],['many-buttons'],['wrong-id'],['title-api'],['prompt-api'],['id-api'],
-                ['wrong-id','enumeration-api'],['wrong-id','valid']):
+                ['no-button'],['title-api'],['prompt-api']):
             with self.subTest(kinds=kinds):
                 previous=self.exercise(kinds,method=namespace['choose_unsaved'])
                 current=self.exercise(kinds)
                 self.assertEqual(current.events,previous.events)
                 self.assertEqual(current.error is None,previous.error is None)
+        previous=self.exercise(['valid'],method=namespace['choose_unsaved'])
+        current=self.exercise(['valid'])
+        self.assertIs(previous.error,previous.primary)
+        self.assertNotIn('input',previous.events)
+        self.assertIsNone(current.error)
+        self.assertEqual(current.events.count('input'),1)
 
 if __name__ == '__main__': unittest.main()

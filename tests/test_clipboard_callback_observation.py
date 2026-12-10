@@ -636,6 +636,10 @@ FOCUS_SNAPSHOT_INVERSE_PATH = ROOT / 'tests/fixtures/native-focus-snapshot-inver
 FOCUS_SNAPSHOT_INVERSE_SHA256 = 'd26c8fb3a41f433f3e4f8d86ed7d9ecf90ebbc30342cd13e5d6e007c41d23a34'
 FOCUS_SNAPSHOT_PREIMAGE_SHA256 = '3b81c9edc8c3dba5e32164e2ea7c59a36ed0d5bd4cd05b21c09a01367a6cc3e7'
 
+TASKDIALOG_SEMANTICS_INVERSE_PATH = ROOT / 'tests/fixtures/native-taskdialog-semantics-inverse-20261210.json'
+TASKDIALOG_SEMANTICS_INVERSE_SHA256 = '62405ff64392c07ef20ab0db64fba0141e742fca12f20af652bfa8d025c1676f'
+TASKDIALOG_SEMANTICS_PREIMAGE_SHA256 = '62bfcd00fa9ab8904768b943eb47f4727ed60240a4d33e21f414b4f7a718b7f3'
+
 
 def reverse_reviewed_document_hunk(name, raw, fixture_path, fixture_sha256, before_sha256):
     """Accept one exact pinned postimage and restore its exact reviewed preimage."""
@@ -699,6 +703,16 @@ def without_reviewed_focus_snapshot(name, raw):
 
 def before_focus_snapshot_source():
     return without_reviewed_focus_snapshot('native_document_windows.py',
+        before_taskdialog_semantics_source())
+
+
+def without_reviewed_taskdialog_semantics(name,raw):
+    return reverse_reviewed_document_hunk(name,raw,TASKDIALOG_SEMANTICS_INVERSE_PATH,
+        TASKDIALOG_SEMANTICS_INVERSE_SHA256,TASKDIALOG_SEMANTICS_PREIMAGE_SHA256)
+
+
+def before_taskdialog_semantics_source():
+    return without_reviewed_taskdialog_semantics('native_document_windows.py',
         (E2E/'native_document_windows.py').read_bytes())
 
 
@@ -709,6 +723,8 @@ def previous_document_source():
 
 # Exact failure-only driver addendum; retain every original V2 source byte guard.
 INFORMATION_FAILURE_POSTIMAGE_SHA256 = '46b9ab26ab82d0108260136b3e48d13dc3d1d59c30b2d267e8d5598c6590dbed'
+RECENT_INFORMATION_INVERSE_PATH = ROOT / 'tests/fixtures/native-recent-information-inverse-20261210.json'
+RECENT_INFORMATION_INVERSE_SHA256 = 'f87e5b03f3c80f008b0e29a0ebbd8eab3d81cd84430a63ab7da2ab21fdb01fc5'
 INFORMATION_FAILURE_ADDITIONS = (
     b'''        except Exception as error:
             self._record_information_button_failure(error)
@@ -731,6 +747,40 @@ INFORMATION_FAILURE_ADDITIONS = (
 
 ''',
 )
+
+
+def without_reviewed_recent_information(name,raw):
+    """Undo only the one pinned driver operation/semantic addendum."""
+    if name!='driver.py':return raw
+    encoded=RECENT_INFORMATION_INVERSE_PATH.read_bytes()
+    if (type(raw)is not bytes or not 0<len(raw)<=1024*1024 or not 0<len(encoded)<=32768
+            or hashlib.sha256(encoded).hexdigest()!=RECENT_INFORMATION_INVERSE_SHA256):
+        raise ValueError('Unreviewed recent-information inverse')
+    row=json.loads(encoded)
+    if (type(row)is not dict or set(row)!={'schemaVersion','file','beforeBytes','beforeSha256','afterBytes','afterSha256','hunks'}
+            or type(row['schemaVersion'])is not int or row['schemaVersion']!=1 or row['file']!='driver.py'
+            or row['beforeSha256']!=INFORMATION_FAILURE_POSTIMAGE_SHA256
+            or any(type(row[key])is not int or not 0<row[key]<=1024*1024 for key in ('beforeBytes','afterBytes'))
+            or len(raw)!=row['afterBytes'] or hashlib.sha256(raw).hexdigest()!=row['afterSha256']
+            or type(row['hunks'])is not list or len(row['hunks'])!=1):
+        raise ValueError('Unreviewed recent-information context')
+    hunk=row['hunks'][0];lines=raw.splitlines(keepends=True)
+    if (type(hunk)is not dict or set(hunk)!={'afterStart','beforeLines','afterLines'}
+            or type(hunk['afterStart'])is not int or not 0<=hunk['afterStart']<=len(lines)
+            or any(type(hunk[key])is not list or not 0<len(hunk[key])<=128
+                or any(type(line)is not str or len(line)>4096 for line in hunk[key]) for key in ('beforeLines','afterLines'))):
+        raise ValueError('Unreviewed recent-information hunk')
+    start=hunk['afterStart'];after=[line.encode() for line in hunk['afterLines']]
+    if lines[start:start+len(after)]!=after:raise ValueError('Recent-information inverse slice differs')
+    lines[start:start+len(after)]=[line.encode() for line in hunk['beforeLines']]
+    restored=b''.join(lines)
+    if len(restored)!=row['beforeBytes'] or hashlib.sha256(restored).hexdigest()!=INFORMATION_FAILURE_POSTIMAGE_SHA256:
+        raise ValueError('Original information-failure postimage differs')
+    return restored
+
+
+def before_recent_information_source():
+    return without_reviewed_recent_information('driver.py',(E2E/'driver.py').read_bytes())
 
 
 def without_reviewed_information_failure(name, raw):
@@ -758,7 +808,9 @@ def without_pre_snapshot_document_changes(name, raw):
 
 
 def without_reviewed_document_changes(name, raw):
-    return without_pre_snapshot_document_changes(name, without_reviewed_focus_snapshot(name, raw))
+    raw=without_reviewed_recent_information(name,raw)
+    return without_pre_snapshot_document_changes(name, without_reviewed_focus_snapshot(name,
+        without_reviewed_taskdialog_semantics(name,raw)))
 
 
 def actual_wait_fragment():
@@ -1106,36 +1158,36 @@ class ReviewedCloseWaitInverseTests(unittest.TestCase):
 
 class ReviewedInformationFailureInverseTests(unittest.TestCase):
     def test_exact_diagnostic_addendum_restores_original_driver_v2_bytes(self):
-        raw=(E2E/'driver.py').read_bytes()
+        raw=before_recent_information_source()
         restored=without_reviewed_information_failure('driver.py',raw)
         self.assertEqual(hashlib.sha256(restored).hexdigest(),V2_UNCHANGED_FILE_SHA256['driver.py'])
-        self.assertEqual(without_reviewed_document_changes('driver.py',raw),restored)
+        self.assertEqual(without_reviewed_document_changes('driver.py',(E2E/'driver.py').read_bytes()),restored)
         self.assertNotEqual(raw,restored)
         for block in INFORMATION_FAILURE_ADDITIONS:self.assertEqual(raw.count(block),1)
 
     def test_missing_duplicate_mutated_addendum_or_original_success_gate_rejected(self):
-        raw=(E2E/'driver.py').read_bytes()
+        raw=before_recent_information_source()
         for block in INFORMATION_FAILURE_ADDITIONS:
             for changed in (raw.replace(block,b'',1),raw.replace(block,block+block,1)):
                 with self.subTest(change=len(changed)),self.assertRaises(ValueError):
-                    without_reviewed_document_changes('driver.py',changed)
+                    without_reviewed_information_failure('driver.py',changed)
         for before,after in ((b'self._record_information_button_failure(error)',b'self._record_information_button_failure(None)'),
                 (b"target.open('xb')",b"target.open('wb')"),
                 (b'            raise\n        finally:\n            probe.close()',b'            return {}\n        finally:\n            probe.close()'),
                 (b"record['sameOwnedDialogClosed'] = True",b"record['sameOwnedDialogClosed'] = False")):
             self.assertEqual(raw.count(before),1)
             with self.subTest(change=before),self.assertRaises(ValueError):
-                without_reviewed_document_changes('driver.py',raw.replace(before,after,1))
-        with self.assertRaises(ValueError):without_reviewed_document_changes('driver.py',raw+b'\n')
+                without_reviewed_information_failure('driver.py',raw.replace(before,after,1))
+        with self.assertRaises(ValueError):without_reviewed_information_failure('driver.py',raw+b'\n')
 
     def test_exact_blocks_and_original_guard_still_apply_with_a_candidate_postimage_digest(self):
         from unittest import mock
-        raw=(E2E/'driver.py').read_bytes()
+        raw=before_recent_information_source()
         changes=[raw.replace(block,block+block,1) for block in INFORMATION_FAILURE_ADDITIONS]
         changes.append(raw.replace(b"record['sameOwnedDialogClosed'] = True",b"record['sameOwnedDialogClosed'] = False",1))
         for changed in changes:
             with self.subTest(size=len(changed)),mock.patch(__name__+'.INFORMATION_FAILURE_POSTIMAGE_SHA256',hashlib.sha256(changed).hexdigest()):
-                with self.assertRaises(ValueError):without_reviewed_document_changes('driver.py',changed)
+                with self.assertRaises(ValueError):without_reviewed_information_failure('driver.py',changed)
 
     def test_information_inverse_does_not_change_other_reviewed_source_routes(self):
         raw=(E2E/'native_document_windows.py').read_bytes()
@@ -1191,7 +1243,7 @@ class ReviewedFocusInverseTests(unittest.TestCase):
                 with self.assertRaises(ValueError):without_reviewed_focus_failure('native_document_windows.py',raw)
 
     def test_driver_uses_only_reviewed_inverse_and_every_original_hash_stays_effective(self):
-        raw = (E2E/'driver.py').read_bytes()
+        raw = before_recent_information_source()
         self.assertIs(without_reviewed_focus_failure('driver.py',raw),raw)
         restored=_without_previous_document_changes('driver.py',raw)
         self.assertEqual(hashlib.sha256(restored).hexdigest(),V2_UNCHANGED_FILE_SHA256['driver.py'])
@@ -1202,11 +1254,11 @@ class ReviewedFocusInverseTests(unittest.TestCase):
 
 class ReviewedFocusSnapshotInverseTests(unittest.TestCase):
     def test_exact_bounded_hunk_restores_unsaved_preimage_and_original_v2(self):
-        raw = (E2E/'native_document_windows.py').read_bytes()
+        raw = before_taskdialog_semantics_source()
         prior = without_reviewed_focus_snapshot('native_document_windows.py', raw)
         self.assertEqual(hashlib.sha256(prior).hexdigest(),
             '3b81c9edc8c3dba5e32164e2ea7c59a36ed0d5bd4cd05b21c09a01367a6cc3e7')
-        self.assertEqual(hashlib.sha256(without_reviewed_document_changes('native_document_windows.py', raw)).hexdigest(),
+        self.assertEqual(hashlib.sha256(without_pre_snapshot_document_changes('native_document_windows.py', prior)).hexdigest(),
             V2_UNCHANGED_FILE_SHA256['native_document_windows.py'])
         fixture = json.loads(FOCUS_SNAPSHOT_INVERSE_PATH.read_bytes())
         self.assertEqual(len(fixture['hunks']), 1)
@@ -1216,7 +1268,7 @@ class ReviewedFocusSnapshotInverseTests(unittest.TestCase):
              '78d5ef457723a91198084d91fd464d74380065c3cad2df3d68825e0e702c87b3'))
 
     def test_missing_duplicate_changed_deadline_target_and_unreviewed_bytes_reject(self):
-        raw = (E2E/'native_document_windows.py').read_bytes()
+        raw = before_taskdialog_semantics_source()
         prior = without_reviewed_focus_snapshot('native_document_windows.py', raw)
         block = ''.join(json.loads(FOCUS_SNAPSHOT_INVERSE_PATH.read_bytes())['hunks'][0]['afterLines']).encode()
         self.assertEqual(raw.count(block), 1)
@@ -1229,7 +1281,7 @@ class ReviewedFocusSnapshotInverseTests(unittest.TestCase):
             changes.append(raw.replace(before, after, 1))
         for changed in changes:
             with self.subTest(size=len(changed)), self.assertRaises(ValueError):
-                without_reviewed_document_changes('native_document_windows.py', changed)
+                without_reviewed_focus_snapshot('native_document_windows.py', changed)
 
     def test_new_inverse_remains_narrow_and_other_source_routes_are_unchanged(self):
         raw = (E2E/'driver.py').read_bytes()
@@ -1289,6 +1341,98 @@ class ReviewedUnsavedFailureInverseTests(unittest.TestCase):
         self.assertIs(without_reviewed_unsaved_failure('driver.py',raw),raw)
         self.assertEqual(hashlib.sha256(without_reviewed_document_changes('driver.py',raw)).hexdigest(),
             '97ba96f985037a715cbf0df36782b75bdab4c4829b12583f56f047a846b456a6')
+
+class ReviewedTaskDialogSemanticsInverseTests(unittest.TestCase):
+    def test_exact_single_hunk_restores_each_old_pinned_route_and_original_v2(self):
+        raw=(E2E/'native_document_windows.py').read_bytes()
+        prior=without_reviewed_taskdialog_semantics('native_document_windows.py',raw)
+        self.assertEqual(hashlib.sha256(prior).hexdigest(),TASKDIALOG_SEMANTICS_PREIMAGE_SHA256)
+        self.assertEqual(hashlib.sha256(without_reviewed_document_changes('native_document_windows.py',raw)).hexdigest(),
+                         V2_UNCHANGED_FILE_SHA256['native_document_windows.py'])
+        fixture=json.loads(TASKDIALOG_SEMANTICS_INVERSE_PATH.read_bytes())
+        self.assertEqual(len(fixture['hunks']),1)
+        self.assertTrue(all(0<len(fixture['hunks'][0][field])<=128 for field in ('beforeLines','afterLines')))
+        for path,expected in ((FOCUS_FAILURE_INVERSE_PATH,FOCUS_FAILURE_INVERSE_SHA256),
+                (CLOSE_WAIT_INVERSE_PATH,CLOSE_WAIT_INVERSE_SHA256),
+                (FOCUS_EMULATION_INVERSE_PATH,FOCUS_EMULATION_INVERSE_SHA256),
+                (UNSAVED_FAILURE_INVERSE_PATH,UNSAVED_FAILURE_INVERSE_SHA256),
+                (FOCUS_SNAPSHOT_INVERSE_PATH,FOCUS_SNAPSHOT_INVERSE_SHA256)):
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),expected)
+
+    def test_missing_duplicate_or_changed_semantic_input_and_unreviewed_bytes_reject(self):
+        raw=(E2E/'native_document_windows.py').read_bytes()
+        prior=without_reviewed_taskdialog_semantics('native_document_windows.py',raw)
+        block=''.join(json.loads(TASKDIALOG_SEMANTICS_INVERSE_PATH.read_bytes())['hunks'][0]['afterLines']).encode()
+        self.assertEqual(raw.count(block),1)
+        changes=[prior,raw.replace(block,block+block,1),raw+b'\n']
+        for before,after in ((b'if len(ready_buttons)!=3:',b'if len(ready_buttons)!=2:'),
+                (b"'controlId': button.control_id()",b"'controlId': 1004"),
+                (b'lambda observed: mouse.click(coords=tuple(observed[\'point\']))',b'lambda observed: None'),
+                (b'until(ready, timeout=20,',b'until(ready, timeout=21,')):
+            self.assertIn(before,raw);changes.append(raw.replace(before,after,1))
+        for changed in changes:
+            with self.subTest(size=len(changed)),self.assertRaises(ValueError):
+                without_reviewed_document_changes('native_document_windows.py',changed)
+
+    def test_rehashed_fixture_cannot_replace_scope_position_preimage_or_hunk(self):
+        from unittest.mock import patch
+        raw=(E2E/'native_document_windows.py').read_bytes()
+        original=json.loads(TASKDIALOG_SEMANTICS_INVERSE_PATH.read_bytes())
+        for kind in ('preimage','scope','position','duplicate','extra'):
+            candidate=copy.deepcopy(original)
+            if kind=='preimage':candidate['hunks'][0]['beforeLines']=['pass\n']
+            elif kind=='scope':candidate['file']='driver.py'
+            elif kind=='position':candidate['hunks'][0]['afterStart']+=1
+            elif kind=='duplicate':candidate['hunks'].append(copy.deepcopy(candidate['hunks'][0]))
+            else:candidate['extra']=True
+            encoded=json.dumps(candidate).encode()
+            with self.subTest(kind=kind),patch.object(Path,'read_bytes',return_value=encoded),self.assertRaises(ValueError):
+                reverse_reviewed_document_hunk('native_document_windows.py',raw,TASKDIALOG_SEMANTICS_INVERSE_PATH,
+                    hashlib.sha256(encoded).hexdigest(),TASKDIALOG_SEMANTICS_PREIMAGE_SHA256)
+
+    def test_other_file_does_not_gain_a_taskdialog_inverse_route(self):
+        raw=b'other source remains opaque'
+        self.assertIs(without_reviewed_taskdialog_semantics('driver.py',raw),raw)
+
+
+class ReviewedRecentInformationInverseTests(unittest.TestCase):
+    def test_exact_driver_addendum_restores_original_information_and_v2(self):
+        raw=(E2E/'driver.py').read_bytes()
+        prior=without_reviewed_recent_information('driver.py',raw)
+        self.assertEqual(hashlib.sha256(prior).hexdigest(),INFORMATION_FAILURE_POSTIMAGE_SHA256)
+        self.assertEqual(hashlib.sha256(without_reviewed_document_changes('driver.py',raw)).hexdigest(),
+                         V2_UNCHANGED_FILE_SHA256['driver.py'])
+        self.assertEqual(len(json.loads(RECENT_INFORMATION_INVERSE_PATH.read_bytes())['hunks']),1)
+
+    def test_missing_duplicate_operation_guard_or_unreviewed_source_is_rejected(self):
+        raw=(E2E/'driver.py').read_bytes();prior=before_recent_information_source()
+        block=''.join(json.loads(RECENT_INFORMATION_INVERSE_PATH.read_bytes())['hunks'][0]['afterLines']).encode()
+        self.assertEqual(raw.count(block),1)
+        for changed in (prior,raw.replace(block,block+block,1),raw+b'\n',
+                raw.replace(b'operation=operation',b'operation=None',1)):
+            self.assertNotEqual(changed,raw)
+            with self.subTest(size=len(changed)),self.assertRaises(ValueError):
+                without_reviewed_document_changes('driver.py',changed)
+
+    def test_rehashed_recent_fixture_cannot_change_scope_position_or_preimage(self):
+        from unittest import mock
+        raw=(E2E/'driver.py').read_bytes();original=json.loads(RECENT_INFORMATION_INVERSE_PATH.read_bytes())
+        for kind in ('scope','position','preimage','duplicate','extra'):
+            row=copy.deepcopy(original)
+            if kind=='scope':row['file']='native_document_windows.py'
+            elif kind=='position':row['hunks'][0]['afterStart']+=1
+            elif kind=='preimage':row['hunks'][0]['beforeLines']=['pass\n']
+            elif kind=='duplicate':row['hunks'].append(copy.deepcopy(row['hunks'][0]))
+            else:row['extra']=True
+            encoded=json.dumps(row).encode()
+            with self.subTest(kind=kind),mock.patch.object(Path,'read_bytes',return_value=encoded), \
+                    mock.patch(__name__+'.RECENT_INFORMATION_INVERSE_SHA256',hashlib.sha256(encoded).hexdigest()),self.assertRaises(ValueError):
+                without_reviewed_recent_information('driver.py',raw)
+
+    def test_recent_inverse_has_no_route_for_other_source(self):
+        raw=b'other source remains opaque'
+        self.assertIs(without_reviewed_recent_information('native_document_windows.py',raw),raw)
+
 
 if __name__ == '__main__':
     unittest.main()

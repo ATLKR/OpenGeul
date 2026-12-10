@@ -17,7 +17,8 @@ IDENTITY = ('hwnd', 'root', 'pid', 'tid', 'cls', 'owners')
 HP = 'http://www.hancom.co.kr/hwpml/2011/paragraph'
 HS = 'http://www.hancom.co.kr/hwpml/2011/section'
 # tauri-plugin-dialog 2.7.0 enables rfd 0.16.0 common-controls-v6; these are
-# win_cid/message_dialog.rs YesNoCancelCustom IDs, never learned from a dialog.
+# win_cid/message_dialog.rs YesNoCancelCustom logical return IDs, never HWND
+# GWL_ID values and never learned from the displayed controls.
 # Cargo.lock rfd checksum: a15ad77d9e70a92437d8f74c35d99b4e4691128df018833e99f90bcd36152672
 UNSAVED_CHOICE_IDS = {'저장': 1004, '저장 안 함': 1008, '취소': 1001}
 
@@ -148,8 +149,54 @@ def unsaved_dialog_action(choice, document_name):
             or not document_name or len(document_name) > 512
             or any(character in document_name for character in ('\r', '\n', '\0'))):
         raise AssertionError('Expected unsaved-document choice/name is invalid')
-    return {'controlId': UNSAVED_CHOICE_IDS[choice], 'label': choice, 'title': '저장 확인',
+    return {'sourceDefinedLogicalId': UNSAVED_CHOICE_IDS[choice], 'label': choice, 'title': '저장 확인',
             'promptText': f'{document_name}의 변경 내용을 저장할까요?'}
+
+def require_unsaved_dialog_action(actual, expected):
+    """Bind the source-defined action through the complete owned TaskDialog.
+
+    TaskDialog nButtonID is a return value. GWL_ID is only observed window data;
+    this boundary does not claim to observe a native logical-command callback.
+    """
+    if (type(expected) is not dict or set(expected)!={'sourceDefinedLogicalId','label','title','promptText'}
+            or expected.get('label') not in UNSAVED_CHOICE_IDS
+            or type(expected.get('sourceDefinedLogicalId')) is not int
+            or expected['sourceDefinedLogicalId']!=UNSAVED_CHOICE_IDS[expected['label']]
+            or expected.get('title')!='저장 확인'
+            or not isinstance(expected.get('promptText'),str) or not 0<len(expected['promptText'])<=4096):
+        raise AssertionError('Unsaved action differs from the locked logical definition')
+    if (type(actual) is not dict or set(actual)!={'dialog','buttons','selectedHwnd','title','promptText'}
+            or actual['title']!=expected['title'] or actual['promptText']!=expected['promptText']):
+        raise AssertionError('Unsaved action title or exact document prompt changed')
+    dialog=_window(actual['dialog'])
+    if dialog['root']!=dialog['hwnd'] or dialog['cls']!='#32770' or not dialog['owners']:
+        raise AssertionError('Unsaved action needs its owned native TaskDialog root')
+    rows=actual['buttons']
+    if type(rows) is not list or len(rows)!=3 or type(actual['selectedHwnd']) is not int:
+        raise AssertionError('Unsaved dialog needs the complete source-defined button triplet')
+    labels=set();handles=set();selected=None
+    for row in rows:
+        if (type(row) is not dict or set(row)!={'window','wrapperHwnd','controlId','label'}
+                or type(row['label']) is not str or row['label'] not in UNSAVED_CHOICE_IDS
+                or row['label'] in labels or type(row['wrapperHwnd']) is not int
+                or type(row['controlId']) is not int or not -2**31<=row['controlId']<2**31):
+            raise AssertionError('Unsaved dialog button configuration is foreign or ambiguous')
+        window=_window(row['window'])
+        if (window['hwnd']!=row['wrapperHwnd'] or window['hwnd'] in handles
+                or window['hwnd']==dialog['hwnd'] or window['cls']!='Button'
+                or any(window[key]!=dialog[key] for key in ('pid','tid','owners'))
+                or window['root']!=dialog['hwnd']):
+            raise AssertionError('Unsaved button identity is outside the exact owned TaskDialog')
+        labels.add(row['label']);handles.add(window['hwnd'])
+        if window['hwnd']==actual['selectedHwnd']:selected=row
+    if labels!=set(UNSAVED_CHOICE_IDS) or selected is None:
+        raise AssertionError('Unsaved dialog source configuration or selected HWND changed')
+    logical=UNSAVED_CHOICE_IDS[selected['label']]
+    if selected['label']!=expected['label'] or logical!=expected['sourceDefinedLogicalId']:
+        raise AssertionError('Selected TaskDialog label has a different source-defined action')
+    return {'sourceDefinedLogicalId':logical,'label':selected['label'],'title':actual['title'],
+            'promptText':actual['promptText'],'logicalCommandObserved':False,
+            'configuration':copy.deepcopy(sorted(rows,key=lambda row:row['window']['hwnd']))}
 
 def assert_body_markers(data, required, forbidden=(), exact_text=None):
     raw = data.read_bytes() if isinstance(data, Path) else data

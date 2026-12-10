@@ -173,7 +173,7 @@ class SupportedNativeTests(SupportedTests):
             # Tauri's public alert is an OS message, not a Playwright JS dialog.
             # The status alone cannot qualify empty: bind and confirm its exact
             # native message before accepting the restart-empty observation.
-            self.session.acknowledge_native_information('최근 문서가 없습니다.')
+            self.session.acknowledge_native_information('최근 문서가 없습니다.', operation='file:open-recent-empty')
             self.assertEqual(dialog.count(), 0)
             return None, []
         paths = dialog.locator('.recent-documents-path').all_text_contents()

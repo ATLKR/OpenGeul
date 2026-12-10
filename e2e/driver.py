@@ -483,7 +483,7 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
         except Exception:
             pass
 
-    def acknowledge_native_information(self, message):
+    def acknowledge_native_information(self, message, *, operation=None):
         """Physically acknowledge an exact informational dialog of this native PID."""
         if self.mode != 'native' or os.name != 'nt':
             raise ValueError('Actual Windows information dialog is required')
@@ -500,7 +500,7 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
             accessible = Desktop(backend='uia').window(handle=hwnd).wrapper_object()
             dialog.set_focus()
             record = acknowledge_information_dialog(probe, dialog, accessible, self.proc.pid,
-                records[self.proc.pid], message, lambda point: mouse.click(coords=point))
+                records[self.proc.pid], message, lambda point: mouse.click(coords=point), operation=operation)
             def closed():
                 probe.verify_process(self.proc.pid, records[self.proc.pid])
                 if not probe.user.IsWindow(hwnd): return True

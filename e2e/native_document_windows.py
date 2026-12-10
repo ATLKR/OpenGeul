@@ -405,22 +405,35 @@ class BoundDocumentWindow:
                 or button.handle not in parents or row['hwnd'] not in parents
                 or self.owner.probe.foreground() != row['hwnd']):
             raise AssertionError('Physical dialog button point/foreground is outside the exact owned action')
-        semantics = require_dialog_action({
-            'controlId': button.control_id(), 'label': button.window_text().replace('&', '').strip(),
+        actual = {'label': button.window_text().replace('&', '').strip(),
             'title': dialog.window_text(),
             'promptText': self._prompt_text(dialog) if expected['promptText'] is not None else None,
-        }, expected)
-        return {'pageKey': self.key, 'dialog': row, 'button': child, 'controlId': button.control_id(),
+        }
+        if self.picker_purpose is None:
+            from native_document_policy import require_unsaved_dialog_action
+            ready=[item for item in dialog.descendants(class_name='Button') if item.is_visible() and item.is_enabled()]
+            if len(ready)!=3:raise AssertionError('TaskDialog source button configuration changed')
+            buttons=[{'window':self.owner.probe.window(item.handle),'wrapperHwnd':item.handle,
+                'controlId':item.control_id(),'label':item.window_text().replace('&','').strip()}
+                for item in ready]
+            semantics=require_unsaved_dialog_action({'dialog':row,'buttons':buttons,
+                'selectedHwnd':button.handle,'title':actual['title'],'promptText':actual['promptText']},expected)
+        else:
+            semantics=require_dialog_action({'controlId':button.control_id(),**actual},expected)
+        record = {'pageKey': self.key, 'dialog': row, 'button': child, 'controlId': button.control_id(),
                 'buttonBounds': bounds, 'point': list(point), 'hit': hit, 'ancestors': parents,
                 'foreground': row['hwnd'], 'semantics': semantics}
+        if self.picker_purpose is None:record['sourceDefinedLogicalId']=semantics['sourceDefinedLogicalId']
+        return record
 
-    def click_dialog_button(self, dialog, button, *, expected_control_id,
+    def click_dialog_button(self, dialog, button, *, expected_control_id=None,expected_source_logical_id=None,
                             expected_label=None, expected_title=None, expected_prompt=None):
         from pywinauto import mouse
         self._dialog_live(dialog)
         label = button.window_text().replace('&', '').strip()
         title = dialog.window_text()
         if self.picker_purpose is not None:
+            if expected_source_logical_id is not None:raise AssertionError('Picker input cannot claim TaskDialog command identity')
             labels = {2: ('Cancel', '취소'), 1: {
                 'open': ('Open', '열기', '열기(O)'),
                 'save': ('Save', '저장', '저장(S)'),
@@ -431,7 +444,10 @@ class BoundDocumentWindow:
             raise AssertionError('TaskDialog input requires the selected document/choice semantics')
         expected = {'controlId': expected_control_id, 'label': expected_label or label,
                     'title': expected_title or title, 'promptText': expected_prompt}
-        require_dialog_action(expected, expected)
+        if self.picker_purpose is None:
+            if expected_control_id is not None:raise AssertionError('TaskDialog input cannot equate GWL_ID with its command')
+            expected['sourceDefinedLogicalId']=expected_source_logical_id;del expected['controlId']
+        else:require_dialog_action(expected, expected)
         dialog.set_focus()
         record = double_checked_action(lambda: self._button_observation(dialog, button, expected),
             lambda observed: mouse.click(coords=tuple(observed['point'])))
@@ -458,7 +474,7 @@ class BoundDocumentWindow:
                     'readCount': read_count, 'stageCode': 1, 'stageOutcomeKnown': 0, 'stagePassed': 0,
                     'rowCountKnown': 0, 'rowCount': 0,
                     'selectedButtonCountKnown': 0, 'selectedButtonCount': 0,
-                    'expectedControlId': expected['controlId'], 'observationAtomic': 0,
+                    'expectedControlId': expected['sourceDefinedLogicalId'], 'observationAtomic': 0,
                     'consecutiveFailureEvidence': 0}
             except BaseException:
                 pass
@@ -469,7 +485,7 @@ class BoundDocumentWindow:
             if len(rows) != 1: return False
             dialog = rows[0]
             note(stageCode=3, stageOutcomeKnown=0, stagePassed=0)
-            self.bind_dialog(dialog)
+            native_dialog = self.bind_dialog(dialog)
             note(stageCode=4)
             if dialog.window_text() != expected['title']:
                 note(stageOutcomeKnown=1, stagePassed=0)
@@ -480,16 +496,20 @@ class BoundDocumentWindow:
                 note(stageOutcomeKnown=1, stagePassed=0)
                 raise AssertionError('Unsaved dialog is not asking about this exact owned document')
             note(stageCode=6, stageOutcomeKnown=0, stagePassed=0)
-            buttons = [button for button in dialog.descendants(class_name='Button')
-                       if button.is_visible() and button.is_enabled()
-                       and button.window_text().replace('&', '').strip() == choice]
+            ready_buttons = [button for button in dialog.descendants(class_name='Button')
+                             if button.is_visible() and button.is_enabled()]
+            buttons = [button for button in ready_buttons if button.window_text().replace('&', '').strip() == choice]
             note(stageCode=7, selectedButtonCountKnown=1, selectedButtonCount=len(buttons),
                  stageOutcomeKnown=int(len(buttons) != 1), stagePassed=0)
             if len(buttons) != 1: return False
             note(stageCode=8, stageOutcomeKnown=0, stagePassed=0)
-            if buttons[0].control_id() != expected['controlId']:
-                note(stageOutcomeKnown=1, stagePassed=0)
-                raise AssertionError('Unsaved dialog choice has the wrong locked native button ID')
+            from native_document_policy import require_unsaved_dialog_action
+            if len(ready_buttons)!=3:note(stageOutcomeKnown=1,stagePassed=0);raise AssertionError('TaskDialog source button configuration changed')
+            configuration=[{'window':self.owner.probe.window(item.handle),'wrapperHwnd':item.handle,
+                'controlId':item.control_id(),'label':item.window_text().replace('&','').strip()} for item in ready_buttons]
+            try:require_unsaved_dialog_action({'dialog':native_dialog,'buttons':configuration,
+                'selectedHwnd':buttons[0].handle,'title':dialog.window_text(),'promptText':texts},expected)
+            except AssertionError:note(stageOutcomeKnown=1,stagePassed=0);raise
             note(stageCode=9, stageOutcomeKnown=1, stagePassed=1)
             observed.update(dialog=dialog, button=buttons[0])
             return True
@@ -503,7 +523,7 @@ class BoundDocumentWindow:
                 pass
             raise
         dialog = observed['dialog']; hwnd = dialog.handle
-        self.click_dialog_button(dialog, observed['button'], expected_control_id=expected['controlId'],
+        self.click_dialog_button(dialog, observed['button'], expected_source_logical_id=expected['sourceDefinedLogicalId'],
                                  expected_label=expected['label'], expected_title=expected['title'],
                                  expected_prompt=expected['promptText'])
         until(lambda: not self.owner.probe.user.IsWindow(hwnd)

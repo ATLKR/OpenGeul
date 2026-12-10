@@ -257,7 +257,7 @@ class NativeInformationTests(unittest.TestCase):
         with patch.object(module, 'menu') as public_menu, patch.object(module, 'until', side_effect=lambda predicate, **kwargs: predicate()):
             result = module.SupportedNativeTests.recent_paths(case)
         public_menu.assert_called_once_with(case.page, 'file:open-recent')
-        case.session.acknowledge_native_information.assert_called_once_with('최근 문서가 없습니다.')
+        case.session.acknowledge_native_information.assert_called_once_with('최근 문서가 없습니다.', operation='file:open-recent-empty')
         return result
 
     def test_empty_recent_uses_actual_native_confirmation_without_browser_alert_event(self):

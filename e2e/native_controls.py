@@ -261,8 +261,11 @@ def _attach_information_button_failure(error, probe, controls, hwnd, pid, proces
     except Exception:pass  # Diagnostic collection cannot replace the original failure.
 
 
-def information_dialog_binding(probe, dialog, accessible, pid, process_record, message, *, expected=None):
+def information_dialog_binding(probe, dialog, accessible, pid, process_record, message, *, expected=None, operation=None):
     """Bind one exact public native message and its actual confirmation point."""
+    recent_empty = type(operation) is str and operation == 'file:open-recent-empty'
+    if operation is not None and not recent_empty or recent_empty and message != '최근 문서가 없습니다.':
+        raise AssertionError('Unknown source-defined native information operation')
     probe.verify_process(pid, process_record)
     hwnd = dialog.handle
     window = probe.window(hwnd)
@@ -274,6 +277,18 @@ def information_dialog_binding(probe, dialog, accessible, pid, process_record, m
         raise AssertionError('Native information dialog is not the held owned window')
     if not isinstance(message, str) or not message or len(message) > 2048:
         raise AssertionError('Expected native information text must be bounded and exact')
+    owner = None
+    if recent_empty:
+        # HOP's empty-recent alert uses dialog 2.7's default Ok configuration.
+        # Its title is source productName; GWL_ID is not TaskDialog's result ID.
+        if dialog.window_text() != 'OpenGeul' or not window['owners']:
+            raise AssertionError('Recent-empty TaskDialog title or owner is not source-defined')
+        owner = probe.window(window['owners'][0])
+        if (owner['hwnd'] != window['owners'][0] or owner['root'] != owner['hwnd']
+            or owner['pid'] != pid or type(owner['tid']) is not int or owner['tid'] <= 0
+            or owner['cls'] not in ('Tauri Window', 'Chrome_WidgetWin_1') or not owner['visible']
+            or owner['owners'] != window['owners'][1:]):
+            raise AssertionError('Recent-empty TaskDialog owner is not the original native editor')
     from uia_snapshot import snapshot_descendants
     texts = snapshot_descendants(accessible, control_type='Text')
     if len(texts) > 128:
@@ -285,8 +300,11 @@ def information_dialog_binding(probe, dialog, accessible, pid, process_record, m
     controls = None
     try:
         controls = dialog.descendants(class_name='Button')
-        buttons = [control for control in controls
-                   if control.control_id() == 1 and control.is_visible() and control.is_enabled()]
+        if recent_empty:
+            buttons = [control for control in controls if control.is_visible() and control.is_enabled()] if len(controls) == 1 else []
+        else:
+            buttons = [control for control in controls
+                       if control.control_id() == 1 and control.is_visible() and control.is_enabled()]
     except Exception as error:
         _attach_information_button_failure(error,probe,controls,hwnd,pid,process_record,window,-1)
         raise
@@ -300,6 +318,13 @@ def information_dialog_binding(probe, dialog, accessible, pid, process_record, m
             or button['cls'] != 'Button' or type(button['tid']) is not int or button['tid'] <= 0
             or not button['visible'] or not button['enabled']):
         raise AssertionError('Native information confirmation button is not owned')
+    observed_gwl = None
+    if recent_empty:
+        if button['hwnd'] != control.handle or control.handle == hwnd or control.class_name() != 'Button':
+            raise AssertionError('Recent-empty TaskDialog configuration has no distinct native button')
+        observed_gwl = control.control_id()
+        if type(observed_gwl) is not int or not -(2**31) <= observed_gwl < 2**31:
+            raise AssertionError('Recent-empty native window identifier is unavailable')
     rect = control.rectangle(); bounds = [rect.left, rect.top, rect.right, rect.bottom]
     if any(type(value) is not int for value in bounds) or rect.right <= rect.left or rect.bottom <= rect.top:
         raise AssertionError('Native information confirmation has no actual bounds')
@@ -309,13 +334,18 @@ def information_dialog_binding(probe, dialog, accessible, pid, process_record, m
         raise AssertionError('Native information confirmation point or foreground is not owned')
     record = {'window': window, 'message': message, 'button': button, 'buttonId': 1,
               'buttonBounds': bounds, 'point': list(point), 'hit': hit, 'foreground': foreground}
+    if recent_empty:
+        record.pop('buttonId')
+        record.update(sourceOperation=operation, dialogTitle='OpenGeul', owner=owner,
+                      sourceDefinedLogicalId=1, observedNativeGwlId=observed_gwl)
+        probe.verify_process(pid, process_record)
     if expected is not None and record != expected:
         raise AssertionError('Native information ownership changed before physical confirmation')
     return record
 
 
-def acknowledge_information_dialog(probe, dialog, accessible, pid, process_record, message, click):
-    first = information_dialog_binding(probe, dialog, accessible, pid, process_record, message)
-    information_dialog_binding(probe, dialog, accessible, pid, process_record, message, expected=first)
+def acknowledge_information_dialog(probe, dialog, accessible, pid, process_record, message, click, *, operation=None):
+    first = information_dialog_binding(probe, dialog, accessible, pid, process_record, message, operation=operation)
+    information_dialog_binding(probe, dialog, accessible, pid, process_record, message, expected=first, operation=operation)
     click(tuple(first['point']))
     return first
