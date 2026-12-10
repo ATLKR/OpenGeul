@@ -457,19 +457,75 @@ class WindowsKeyboard:
     def __exit__(self,*_):self.close()
 
 
+_UNTRUSTED_END_STACK_FIELDS=frozenset(('schemaVersion','diagnosticOnly','acceptanceEligible','sourceQualified',
+    'eventObserved','captureAttempted','available','overflow','unsupported','exception',
+    'observedCallerFrameCount','scriptRole','sourceKnown','line','column'))
+
+
+def _untrusted_end_stack_cache(value):
+    if (type(value)is not dict or set(value)!=_UNTRUSTED_END_STACK_FIELDS
+            or any(type(number)is not int for number in value.values())):return None
+    if (value['schemaVersion']!=1 or value['diagnosticOnly']!=1
+            or any(value[key]!=0 for key in ('acceptanceEligible','sourceQualified','scriptRole','sourceKnown','line','column'))
+            or not 0<=value['observedCallerFrameCount']<=8):return None
+    flags=('eventObserved','captureAttempted','available','overflow','unsupported','exception')
+    if any(value[key]not in(0,1)for key in flags):return None
+    if (value['captureAttempted']!=value['eventObserved']
+            or sum(value[key]for key in ('available','overflow','unsupported','exception'))!=value['eventObserved']
+            or (not value['available'] and value['observedCallerFrameCount'])):return None
+    return dict(value)
+
+
+def untrusted_end_stack_failure_packet(cache):
+    """Last read's numeric cache; returned frame count is never source authority."""
+    checked=_untrusted_end_stack_cache(cache)
+    value=dict.fromkeys(_UNTRUSTED_END_STACK_FIELDS,0)
+    value.update(schemaVersion=1,diagnosticOnly=1)
+    if checked is not None:value.update(checked)
+    value.update(cacheValid=int(checked is not None),cachedOnly=1,failureInstantObservation=0)
+    data=json.dumps(value,ensure_ascii=True,allow_nan=False,separators=(',',':')).encode('ascii')
+    if not 0<len(data)<=4096:raise ValueError('Untrusted end numeric cache exceeds its bound')
+    return data
+
+
 class CompositionObserver:
     """Read-only public DOM events; no event dispatch, input insertion or product hook."""
     def __init__(self,page,keyboard):
         keyboard.ready();self.page=page;self.keyboard=keyboard;self.key='__OpenGeulOwnedComposition_'+uuid.uuid4().hex
+        self.untrusted_end_stack_cache=None
         page.evaluate('''(key) => {
           const area=document.querySelector('textarea[aria-label="문서 편집 입력"]');
           if(!area || document.activeElement!==area) throw Error('Owned public editor input is not focused');
-          const receipt={events:[],overflow:false};
+          const receipt={events:[],overflow:false,untrustedEndStack:{schemaVersion:1,diagnosticOnly:1,
+            acceptanceEligible:0,sourceQualified:0,eventObserved:0,captureAttempted:0,
+            available:0,overflow:0,unsupported:0,exception:0,observedCallerFrameCount:0,
+            scriptRole:0,sourceKnown:0,line:0,column:0}};
           const observe=e=>{
             const data=typeof e.data==='string'?e.data:'';
             if(receipt.events.length>=256 || data.length>256){receipt.overflow=true;return;}
             receipt.events.push({type:e.type,isTrusted:e.isTrusted,data,inputType:e.inputType??null,
               isComposing:e.isComposing??null,time:performance.now()});
+            const trace=receipt.untrustedEndStack;
+            if(e.type==='compositionend' && e.isTrusted===false && trace.eventObserved===0){
+              // This is a returned V8 frame count, not an emitter/source identity.
+              // Consume once before optional constructors/getters can throw.
+              trace.eventObserved=1;trace.captureAttempted=1;
+              try{
+                const error=new Error(),capture=Error.captureStackTrace;
+                if(typeof capture!=='function'){trace.unsupported=1;return;}
+                capture.call(Error,error,observe);
+                const stack=error.stack;
+                if(typeof stack!=='string'){trace.unsupported=1;return;}
+                if(stack.length>4096){trace.overflow=1;return;}
+                const lines=stack.split(/\\r?\\n/);
+                if(lines[0]!=='Error'){trace.unsupported=1;return;}
+                if(lines.length>9){trace.overflow=1;return;}
+                for(let index=1;index<lines.length;index++){
+                  if(!/^\\s+at\\s+\\S/.test(lines[index])){trace.unsupported=1;return;}
+                }
+                trace.observedCallerFrameCount=lines.length-1;trace.available=1;
+              }catch(_){trace.exception=1;}
+            }
           };
           const types=['compositionstart','compositionupdate','compositionend','beforeinput','input'];
           for(const type of types) area.addEventListener(type,observe,true);
@@ -478,10 +534,12 @@ class CompositionObserver:
     def read(self):
         payload=self.page.evaluate('''key=>{
           const value=window[key];if(!value)throw Error('Composition observer disappeared');
-          return {events:value.receipt.events,overflow:value.receipt.overflow};
+          return {events:value.receipt.events,overflow:value.receipt.overflow,
+            untrustedEndStack:value.receipt.untrustedEndStack};
         }''',self.key)
         if not isinstance(payload,dict) or payload.get('overflow') is not False:
             raise AssertionError('Composition event evidence was truncated')
+        self.untrusted_end_stack_cache=_untrusted_end_stack_cache(payload.get('untrustedEndStack'))
         return payload['events']
     def commit(self,expected):
         events=self.read();return {'source':self.keyboard.binding,'focus':self.keyboard.ready(),

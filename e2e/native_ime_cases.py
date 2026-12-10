@@ -11,7 +11,8 @@ from pathlib import Path
 
 from windows_ime import (WindowsKeyboard,MicrosoftKoreanTsfIme,CompositionObserver,
     require_korean_prerequisites,inspect_composition,inspect_cancelled_composition,
-    inspect_live_composition,inspect_mode_probe,composition_failure_events,composition_failure_packet)
+    inspect_live_composition,inspect_mode_probe,composition_failure_events,composition_failure_packet,
+    untrusted_end_stack_failure_packet)
 
 IME_CHECKS=('actual-Microsoft-profile','physical-ascii-korean-switch','trusted-composition-commit',
             'selected-replacement','single-undo-redo','actual-os-cancel-preserves-body-selection-history',
@@ -19,6 +20,14 @@ IME_CHECKS=('actual-Microsoft-profile','physical-ascii-korean-switch','trusted-c
 
 
 class NativeImeCases:
+    def _ime_untrusted_end_stack_failure(self,observer):
+        # No new DOM read at failure: keep only the last read's admitted numbers.
+        try:
+            data=untrusted_end_stack_failure_packet(getattr(observer,'untrusted_end_stack_cache',None))
+            if type(data)is not bytes or not 0<len(data)<=4096:return
+            with (self.folder/'ime-untrusted-end-stack.numeric.json').open('xb')as stream:stream.write(data)
+        except BaseException:pass
+
     def _ime_receipt(self,name,value):
         data=json.dumps(value,ensure_ascii=False,indent=2).encode('utf-8')
         if len(data)>128*1024:raise AssertionError('Actual IME receipt exceeds its byte bound')
@@ -235,6 +244,7 @@ class NativeImeCases:
                     'source':keyboard.binding,'inspection':events,'events':observed(),
                     'OSKeys':keyboard.entries,'IME':ime.records,'sourceQualified':False})
             except BaseException:
+                self._ime_untrusted_end_stack_failure(observer)
                 try:
                     data=composition_failure_packet(observation,entries=keyboard.entries,entry_start=entry_start,
                                                     cached_focus=keyboard.last_observation,stage_code=stage)
