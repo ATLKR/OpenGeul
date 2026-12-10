@@ -58,7 +58,36 @@ Case 29 {
         Reject { Invoke-OpenGeulFodTick $ctx $worker ([Diagnostics.Stopwatch]::StartNew()) $binding $CandidateRoot }
         Check ($script:FodGuardCalls -eq 1)
         Check (-not [IO.File]::Exists((Join-Path $ctx.Control 'ready.json')))
+        Check ($ctx.ReasonCode -eq 4 -and $ctx.ValidationStageCode -eq 2 -and $ctx.ValidationHresult -is [int])
+        Save-OpenGeulFodCustody $ctx $worker (Join-Path $FixtureRoot 'out')
+        $receipt=[IO.File]::ReadAllText((Join-Path $FixtureRoot 'out/fod-custody.numeric.json'))|ConvertFrom-Json
+        Check ($receipt.validationStageCode -eq 2 -and $receipt.validationHresult -eq $ctx.ValidationHresult)
     } finally { Set-Item Function:Get-OpenGeulFodRunnerTemp $saved }
+}
+Case 31 {
+    $savedDirectory=${function:New-OpenGeulFodDirectory}
+    try {
+        $worker=Owned $false;$worker.Pid=44
+        $ctx=New-OpenGeulFodContext $CandidateRoot (Join-Path $FixtureRoot 'out') $binding $worker
+        [IO.Directory]::CreateDirectory($ctx.Control)|Out-Null
+        Publish-OpenGeulFodAscii (Join-Path $ctx.Control 'request.json') (New-OpenGeulFodRequest $binding $worker.Pid $worker.Created 1)
+        function New-OpenGeulFodDirectory([string]$Path) { return $Path }
+        # The actual Python guard rejects synthetic presence before reading any value.
+        function Test-Path([string]$LiteralPath) { Check ($LiteralPath.StartsWith('Env:'));return $true }
+        Reject { Invoke-OpenGeulFodTick $ctx $worker ([Diagnostics.Stopwatch]::StartNew()) $binding $CandidateRoot }
+        Check ($ctx.ReasonCode -eq 4 -and $ctx.ValidationStageCode -eq 9 -and $ctx.ValidationHresult -is [int])
+        Check ($null -eq $ctx.Helper -and -not $ctx.Ready)
+        Check (-not [IO.File]::Exists((Join-Path $ctx.Control 'ready.json')))
+    } finally {Set-Item Function:New-OpenGeulFodDirectory $savedDirectory;Remove-Item Function:Test-Path -ErrorAction SilentlyContinue}
+}
+Case 32 {
+    $worker=Owned $false;$ctx=New-OpenGeulFodContext $CandidateRoot (Join-Path $FixtureRoot 'out') $binding $worker
+    $ctx.Offline=$true;$ctx.ReasonCode=4;$ctx.ValidationStageCode=999;$ctx.ValidationHresult='SYNTHETIC_PRIVATE_SENTINEL'
+    Save-OpenGeulFodCustody $ctx $worker (Join-Path $FixtureRoot 'out')
+    $text=[IO.File]::ReadAllText((Join-Path $FixtureRoot 'out/fod-custody.numeric.json'));$receipt=$text|ConvertFrom-Json
+    Check ($text.Length -lt 4096 -and -not $text.Contains('SYNTHETIC_PRIVATE_SENTINEL'))
+    Check ($receipt.validationStageCode -eq 0 -and $null -eq $receipt.validationHresult)
+    Check ($receipt.reasonCode -eq 4 -and $receipt.acceptanceEligible -eq 0 -and -not $receipt.productInputVerified -and -not $receipt.sourceQualified)
 }
 Case 30 { Check ($script:FodUnsafeAttempts -eq 0) }
 if($rows.Count -gt 32){throw 'Synthetic case count exceeded its bound.'}

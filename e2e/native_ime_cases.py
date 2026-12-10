@@ -37,15 +37,21 @@ class NativeImeCases:
                 if not (prepared and type(pending) is tuple and len(pending)==2 and pending[0] is token):raise ValueError()
                 row=pending[1]
                 keys={'schemaVersion','phaseCode','layout','languageId','guardStage','isImeObserved','isImeResult',
-                    'filenameCallOccurred','bufferChars','actualCountObserved','actualCount','acceptanceEligible'}
+                    'filenameCallOccurred','bufferChars','actualCountObserved','actualCount','sizeQueryAttempted',
+                    'sizeQueryReturned','sizeQueryCountObserved','sizeQueryCount','acceptanceEligible'}
                 if type(row) is not dict or set(row)!=keys or any(type(value) is not int for value in row.values()):raise ValueError()
-                if not (row['schemaVersion']==1 and row['phaseCode']==phase and 0<row['layout']<2**64
+                if not (row['schemaVersion']==2 and row['phaseCode']==phase and 0<row['layout']<2**64
                         and row['languageId']==row['layout']&0xffff and 1<=row['guardStage']<=5
                         and row['acceptanceEligible']==0 and -(2**31)<=row['isImeResult']<2**31
-                        and 0<=row['actualCount']<2**32):raise ValueError()
-                if any(row[key] not in (0,1) for key in ('isImeObserved','filenameCallOccurred','actualCountObserved')):raise ValueError()
+                        and 0<=row['actualCount']<2**32 and 0<=row['sizeQueryCount']<2**32):raise ValueError()
+                if any(row[key] not in (0,1) for key in ('isImeObserved','filenameCallOccurred','actualCountObserved',
+                        'sizeQueryAttempted','sizeQueryReturned','sizeQueryCountObserved')):raise ValueError()
                 if row['isImeObserved']==0 and row['isImeResult']!=0:raise ValueError()
                 if row['actualCountObserved']==0 and row['actualCount']!=0:raise ValueError()
+                if row['sizeQueryCountObserved']==0 and row['sizeQueryCount']!=0:raise ValueError()
+                if row['sizeQueryCountObserved']>row['sizeQueryReturned'] or row['sizeQueryReturned']>row['sizeQueryAttempted']:raise ValueError()
+                if row['sizeQueryAttempted'] and not (row['guardStage']==4
+                        and row['actualCountObserved']==1 and row['actualCount']==0):raise ValueError()
                 called=int(row['guardStage']>=3);returned=int(row['guardStage']>=4)
                 if (row['filenameCallOccurred']!=called or row['bufferChars']!=(1024 if called else 0)
                         or row['actualCountObserved']!=returned):raise ValueError()

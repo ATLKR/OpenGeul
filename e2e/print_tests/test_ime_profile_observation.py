@@ -30,13 +30,18 @@ class StopAfterGuard(Exception): pass
 
 
 class FakeImm:
-    def __init__(self,count=0,result=1,raises=None):
+    def __init__(self,count=0,result=1,raises=None,query_count=0,query_raises=None):
         self.count=count;self.result=result;self.raises=raises;self.calls=[]
+        self.query_count=query_count;self.query_raises=query_raises
     def ImmIsIME(self,layout):
         self.calls.append(('isIme',layout))
         if self.raises and self.raises[0]=='isIme':raise self.raises[1]
         return self.result
     def ImmGetIMEFileNameW(self,layout,buffer,capacity):
+        if buffer is None and capacity==0:
+            self.calls.append(('size-query',layout,capacity))
+            if self.query_raises is not None:raise self.query_raises
+            return self.query_count
         self.calls.append(('filename',layout,capacity))
         if self.raises and self.raises[0]=='filename':raise self.raises[1]
         return self.count
@@ -53,9 +58,9 @@ class Keyboard:
     def prerequisites(self):return {'synthetic':True}
 
 
-def subject(count=0,result=1,raises=None):
+def subject(count=0,result=1,raises=None,query_count=0,query_raises=None):
     value=IME.MicrosoftKoreanIme.__new__(IME.MicrosoftKoreanIme)
-    value.keyboard=Keyboard();value.imm=FakeImm(count,result,raises);value.records=[]
+    value.keyboard=Keyboard();value.imm=FakeImm(count,result,raises,query_count,query_raises);value.records=[]
     return value
 
 
@@ -89,7 +94,7 @@ class Counts(unittest.TestCase):
             value=json.loads(target.read_text())
             self.assertEqual((value['phaseCode'],value['actualCountObserved'],value['actualCount'],value['guardStage']),(1,1,0,4))
             self.assertTrue(all(type(item) is int for item in value.values()))
-            self.assertEqual(ime.imm.calls,[('isIme',HKL),('isIme',HKL),('filename',HKL,1024)])
+            self.assertEqual(ime.imm.calls,[('isIme',HKL),('isIme',HKL),('filename',HKL,1024),('size-query',HKL,0)])
             self.assertEqual(ime.keyboard.calls,['layouts'])
 
     def test_active_failure_phase_has_one_call_each(self):
@@ -98,8 +103,76 @@ class Counts(unittest.TestCase):
             with self.assertRaises(AssertionError):case._ime_profile_call(ime,2)
             value=json.loads((Path(folder)/FIXED_NAME).read_text())
             self.assertEqual(value['phaseCode'],2)
-            self.assertEqual(ime.imm.calls,[('isIme',HKL),('filename',HKL,1024)])
+            self.assertEqual(ime.imm.calls,[('isIme',HKL),('filename',HKL,1024),('size-query',HKL,0)])
             self.assertEqual(ime.keyboard.calls,['ready'])
+
+    def test_zero_count_queries_size_once_with_the_same_hkl_and_still_rejects(self):
+        for phase in (1,2):
+            for count in (0,17,2**32-1):
+                with self.subTest(phase=phase,count=count),tempfile.TemporaryDirectory() as folder:
+                    ime=subject(query_count=count)
+                    with self.assertRaises(AssertionError):Harness(folder)._ime_profile_call(ime,phase)
+                    value=json.loads((Path(folder)/FIXED_NAME).read_text())
+                    self.assertEqual(value['schemaVersion'],2)
+                    self.assertEqual((value['guardStage'],value['actualCount'],value['acceptanceEligible']),(4,0,0))
+                    self.assertEqual((value['sizeQueryAttempted'],value['sizeQueryReturned'],
+                                      value['sizeQueryCountObserved'],value['sizeQueryCount']),(1,1,1,count))
+                    self.assertEqual([call for call in ime.imm.calls if call[0]=='size-query'],[('size-query',HKL,0)])
+                    self.assertEqual([call for call in ime.imm.calls if call[0]=='filename'],[('filename',HKL,1024)])
+
+    def test_size_query_fault_preserves_the_original_assertion_and_receipt(self):
+        for fault in (RuntimeError(),MemoryError(),KeyboardInterrupt(),SystemExit()):
+            with self.subTest(fault=type(fault).__name__),tempfile.TemporaryDirectory() as folder:
+                primary=AssertionError();ime=subject(query_raises=fault)
+                with patch.object(IME,'AssertionError',return_value=primary,create=True):
+                    with self.assertRaises(AssertionError) as caught:Harness(folder)._ime_profile_call(ime,2)
+                self.assertIs(caught.exception,primary)
+                value=json.loads((Path(folder)/FIXED_NAME).read_text())
+                self.assertEqual((value['actualCount'],value['guardStage']),(0,4))
+                self.assertEqual((value['sizeQueryAttempted'],value['sizeQueryReturned'],
+                                  value['sizeQueryCountObserved'],value['sizeQueryCount']),(1,0,0,0))
+
+    def test_invalid_size_query_return_is_not_coerced_or_exported(self):
+        class Opaque:
+            def __int__(self):raise AssertionError()
+            def __str__(self):raise AssertionError()
+            def __repr__(self):raise AssertionError()
+        for index,result in enumerate((True,-1,2**32,Opaque())):
+            with self.subTest(index=index),tempfile.TemporaryDirectory() as folder:
+                ime=subject(query_count=result)
+                with self.assertRaises(AssertionError):Harness(folder)._ime_profile_call(ime,2)
+                value=json.loads((Path(folder)/FIXED_NAME).read_text())
+                self.assertEqual((value['sizeQueryAttempted'],value['sizeQueryReturned'],
+                                  value['sizeQueryCountObserved'],value['sizeQueryCount']),(1,1,0,0))
+
+    def test_missing_observer_does_not_add_a_size_query(self):
+        ime=subject()
+        with self.assertRaises(AssertionError):ime._profile(HKL)
+        self.assertEqual(ime.imm.calls,[('isIme',HKL),('filename',HKL,1024)])
+
+    def test_size_query_preserves_all_layout_bits(self):
+        for layout in (0x12340412,HKL,0xffffffffe0010412):
+            with self.subTest(layout=layout),tempfile.TemporaryDirectory() as folder:
+                ime=subject();ime.keyboard.ready=lambda **unused:{'layout':layout}
+                with self.assertRaises(AssertionError):Harness(folder)._ime_profile_call(ime,2)
+                self.assertEqual(ime.imm.calls,[('isIme',layout),('filename',layout,1024),('size-query',layout,0)])
+                self.assertEqual(json.loads((Path(folder)/FIXED_NAME).read_text())['layout'],layout)
+
+    def test_malformed_size_query_observation_is_not_written(self):
+        mutations=({'schemaVersion':1},{'sizeQueryAttempted':0},{'sizeQueryReturned':0},
+                   {'sizeQueryCountObserved':0,'sizeQueryCount':1},{'sizeQueryCount':-1},
+                   {'sizeQueryCount':2**32},{'actualCount':1},{'guardStage':5},{'sizeQueryAttempted':True})
+        for index,mutation in enumerate(mutations):
+            with self.subTest(index=index),tempfile.TemporaryDirectory() as folder:
+                ime=subject();original=ime.active_profile
+                def operation():
+                    try:return original()
+                    except BaseException:
+                        ime._profile_observation[1].update(mutation)
+                        raise
+                ime.active_profile=operation
+                with self.assertRaises(AssertionError):Harness(folder)._ime_profile_call(ime,2)
+                self.assertFalse((Path(folder)/FIXED_NAME).exists())
 
     def test_original_count_guard_boundaries_unchanged(self):
         for count,kind,stage in [(0,AssertionError,4),(1023,AssertionError,4),(1024,AssertionError,4),(1022,StopAfterGuard,5)]:
@@ -108,6 +181,8 @@ class Counts(unittest.TestCase):
                 with self.assertRaises(kind):case._ime_profile_call(ime,2)
                 value=json.loads((Path(folder)/FIXED_NAME).read_text())
                 self.assertEqual((value['actualCount'],value['guardStage']),(count,stage))
+                self.assertEqual(value['sizeQueryAttempted'],int(count==0))
+                self.assertEqual(sum(call[0]=='size-query' for call in ime.imm.calls),int(count==0))
 
     def test_original_false_guard_and_no_filename_call(self):
         with tempfile.TemporaryDirectory() as folder:

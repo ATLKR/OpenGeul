@@ -2,6 +2,15 @@
 # This is preparation, never native input/readiness or Store qualification.
 $script:OpenGeulFodHelperSha256='50ee6a3939f5fb01507fbc405196d63e07fa5f846a022e9f35e847fd40b9ab35'
 $script:OpenGeulFodWrapperSha256='08fa5ffa06dff724ae17ec2bac691750bb5a66e35a82cf7ed0c74c05d7869d1c'
+# Last attempted validation, not qualification: 1 worker handle, 2 runner root,
+# 3 control identity, 4 control reparse, 5 request bytes, 6 request binding,
+# 7 source pins, 8 exclusive root; Python: 9 routing presence, 10 location,
+# 11 resolution, 12 reparse, 13 version, 14 PE, 15 native API initialization,
+# 16 Windows roots query, 17 roots reparse, 18 private temp, 19 executable hash;
+# 20 child configuration, 21 acquisition receipt, 22 source pins, 23 Python hash.
+function Set-OpenGeulFodValidationStage($Context,[int]$Code) {
+    if($null -ne $Context){$Context.ValidationStageCode=$Code;$Context.ValidationHresult=$null}
+}
 function Get-OpenGeulFodSha([string]$Path) {
     $stream=$null;$hash=$null
     try {$stream=[IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read);$hash=[Security.Cryptography.SHA256]::Create();return [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-','').ToLowerInvariant()}
@@ -158,24 +167,36 @@ function Assert-OpenGeulFodAcquisition([string]$Source) {
         if($actual.relativePath -cne $pin.relativePath -or $actual.rangeStart -ne $pin.start -or $actual.rangeEnd -ne ($pin.start+$pin.bytes-1) -or $actual.bytes -ne $pin.bytes -or $actual.sha256 -cne $pin.sha256 -or $fileInfo.Length -ne $pin.bytes -or (Get-OpenGeulFodSha $file) -cne $pin.sha256){throw 'FoD CAB bytes or pins rejected.'}}
     return Get-OpenGeulFodSha $path
 }
-function Get-OpenGeulFodPython([string]$SourceRoot) {
+function Get-OpenGeulFodPython([string]$SourceRoot,$Context=$null) {
+    # Numeric stages only; no routing values, paths or exception text are recorded.
+    Set-OpenGeulFodValidationStage $Context 9
     # Presence only. Do not obtain, measure, hash, log or copy override values.
     foreach($name in @('HTTPS_PROXY','HTTP_PROXY','ALL_PROXY','NO_PROXY','SSL_CERT_FILE','SSL_CERT_DIR')){if(Test-Path -LiteralPath ('Env:'+ $name)){throw 'FoD acquisition routing environment is unsupported.'}}
+    Set-OpenGeulFodValidationStage $Context 10
     $location=[Environment]::GetEnvironmentVariable('pythonLocation');$exe=[IO.Path]::GetFullPath((Join-Path $location 'python.exe'))
     if($exe.IndexOf(';') -ge 0){throw 'FoD exact Python path is unavailable.'}
+    Set-OpenGeulFodValidationStage $Context 11
     $command=Get-Command python.exe -CommandType Application -ErrorAction Stop
     if(-not $exe.Equals([IO.Path]::GetFullPath($command.Path),[StringComparison]::OrdinalIgnoreCase)){throw 'FoD exact Python executable is unavailable.'}
+    Set-OpenGeulFodValidationStage $Context 12
     Assert-OpenGeulFodNoReparse $exe
+    Set-OpenGeulFodValidationStage $Context 13
     $version=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
     if($version.FileMajorPart -ne 3 -or $version.FileMinorPart -ne 12){throw 'FoD Python version is unavailable.'}
+    Set-OpenGeulFodValidationStage $Context 14
     $stream=$null;$reader=$null
     try {$stream=[IO.File]::OpenRead($exe);$reader=[IO.BinaryReader]::new($stream);if($reader.ReadUInt16() -ne 0x5a4d){throw 'FoD Python PE is unavailable.'};$stream.Position=0x3c;$offset=$reader.ReadInt32();if($offset -lt 64 -or $offset -gt $stream.Length-6){throw 'FoD Python PE is unavailable.'};$stream.Position=$offset;if($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 34404){throw 'FoD Python native machine is unavailable.'}}
     finally {if($null -ne $reader){$reader.Dispose()}elseif($null -ne $stream){$stream.Dispose()}}
+    Set-OpenGeulFodValidationStage $Context 15
     Initialize-OpenGeulFodNative;$windows=[Text.StringBuilder]::new(32768);$system=[Text.StringBuilder]::new(32768)
+    Set-OpenGeulFodValidationStage $Context 16
     $n=[OpenGeulFodNative]::GetWindowsDirectoryW($windows,$windows.Capacity);$m=[OpenGeulFodNative]::GetSystemDirectoryW($system,$system.Capacity)
     if($n -eq 0 -or $n -ge $windows.Capacity -or $m -eq 0 -or $m -ge $system.Capacity){throw 'FoD actual Windows root is unavailable.'}
+    Set-OpenGeulFodValidationStage $Context 17
     Assert-OpenGeulFodNoReparse $windows.ToString();Assert-OpenGeulFodNoReparse $system.ToString()
+    Set-OpenGeulFodValidationStage $Context 18
     $temp=New-OpenGeulFodDirectory (Join-Path $SourceRoot 'temp')
+    Set-OpenGeulFodValidationStage $Context 19
     return [pscustomobject]@{Path=$exe;Sha256=(Get-OpenGeulFodSha $exe);Environment=[ordered]@{SystemRoot=$windows.ToString();WINDIR=$windows.ToString();PATH=([IO.Path]::GetDirectoryName($exe)+';'+$system.ToString());TEMP=$temp;TMP=$temp}}
 }
 function New-OpenGeulFodStartInfo($Python,[string]$Repo,[string]$Source) {
@@ -198,25 +219,36 @@ function New-OpenGeulFodContext([string]$Repo,[string]$Out,$Binding,$Worker) {
             }
         } catch {$runner=$null;$control=$null}
     }
-    return [pscustomobject]@{RunnerTemp=$runner;Out=$Out;Control=$control;Offline=$false;Attempted=$false;Ready=$false;Request=$null;Helper=$null;WorkEnd=0.0;SourceRoot=$null;WorkerComplete=$false;CustodyElapsedMs=$null;ReasonCode=0}
+    return [pscustomobject]@{RunnerTemp=$runner;Out=$Out;Control=$control;Offline=$false;Attempted=$false;Ready=$false;Request=$null;Helper=$null;WorkEnd=0.0;SourceRoot=$null;WorkerComplete=$false;CustodyElapsedMs=$null;ReasonCode=0;ValidationStageCode=0;ValidationHresult=$null}
 }
 function Invoke-OpenGeulFodTick($Context,$Worker,$Clock,$Binding,[string]$Repo) {
+    try {
     if($null -eq $Context.Control){return}
     $requestPath=Join-Path $Context.Control 'request.json'
     if(-not $Context.Attempted -and [IO.File]::Exists($requestPath)){
         $Context.Offline=$true;$Context.Attempted=$true;$Context.ReasonCode=4
+        Set-OpenGeulFodValidationStage $Context 1
         if(-not $Worker.IdentityKnown -or $Worker.Handle -eq [IntPtr]::Zero){throw 'FoD original worker identity unavailable.'}
+        Set-OpenGeulFodValidationStage $Context 2
         $Context.RunnerTemp=Get-OpenGeulFodRunnerTemp $Repo $Context.Out
+        Set-OpenGeulFodValidationStage $Context 3
         $expected=Join-Path $Context.RunnerTemp ('opengeul-hwp-ko-fod-control-g1-'+$Worker.Pid+'-'+$Worker.Created)
         if(-not $expected.Equals($Context.Control,[StringComparison]::OrdinalIgnoreCase)){throw 'FoD private request location changed.'}
+        Set-OpenGeulFodValidationStage $Context 4
         Assert-OpenGeulFodNoReparse $Context.Control
-        $Context.Request=Read-OpenGeulFodRequest (Read-OpenGeulFodAscii $requestPath) $Binding $Worker.Pid $Worker.Created
+        Set-OpenGeulFodValidationStage $Context 5
+        $requestText=Read-OpenGeulFodAscii $requestPath
+        Set-OpenGeulFodValidationStage $Context 6
+        $Context.Request=Read-OpenGeulFodRequest $requestText $Binding $Worker.Pid $Worker.Created
         $Worker.Process.Refresh();if($Worker.Process.HasExited){$Context.ReasonCode=5;throw 'FoD original worker exited.'}
         if((Get-OpenGeulFodWaitMs $Clock.Elapsed.TotalSeconds 590) -le 0){$Context.ReasonCode=6;throw 'FoD worker work budget exhausted.'}
+        Set-OpenGeulFodValidationStage $Context 7
         Assert-OpenGeulFodSourcePins $Repo
+        Set-OpenGeulFodValidationStage $Context 8
         $Context.SourceRoot=New-OpenGeulFodDirectory (Join-Path $Context.RunnerTemp ('opengeul-hwp-ko-fod-g1-'+$Context.Request.requestSha256))
-        $python=Get-OpenGeulFodPython $Context.SourceRoot
+        $python=Get-OpenGeulFodPython $Context.SourceRoot $Context
         $Context|Add-Member NoteProperty Python $python
+        Set-OpenGeulFodValidationStage $Context 20
         $info=New-OpenGeulFodStartInfo $python $Repo (Join-Path $Context.SourceRoot 'source')
         $Context.WorkEnd=Get-OpenGeulFodWorkEnd $Clock.Elapsed.TotalSeconds
         if((Get-OpenGeulFodWaitMs $Clock.Elapsed.TotalSeconds $Context.WorkEnd) -le 0){$Context.ReasonCode=6;throw 'FoD helper work budget exhausted.'}
@@ -229,8 +261,11 @@ function Invoke-OpenGeulFodTick($Context,$Worker,$Clock,$Binding,[string]$Repo) 
         $Worker.Process.Refresh();if($Worker.Process.HasExited){$Context.ReasonCode=5;throw 'FoD original worker exited.'}
         if(Update-OpenGeulFodRetirement $Context.Helper){
             $Context.ReasonCode=7;if($Context.Helper.ExitCode -ne 0){throw 'FoD acquisition failed.'}
-            $Context.ReasonCode=4;$receipt=Assert-OpenGeulFodAcquisition (Join-Path $Context.SourceRoot 'source')
+            $Context.ReasonCode=4;Set-OpenGeulFodValidationStage $Context 21
+            $receipt=Assert-OpenGeulFodAcquisition (Join-Path $Context.SourceRoot 'source')
+            Set-OpenGeulFodValidationStage $Context 22
             Assert-OpenGeulFodSourcePins $Repo
+            Set-OpenGeulFodValidationStage $Context 23
             if((Get-OpenGeulFodSha $Context.Python.Path) -cne $Context.Python.Sha256){throw 'FoD exact Python executable changed.'}
             $Context.ReasonCode=8
             Assert-OpenGeulFodReadyGate $Context.Request $Worker $Context.Helper $Clock.Elapsed.TotalSeconds $Context.WorkEnd
@@ -239,6 +274,12 @@ function Invoke-OpenGeulFodTick($Context,$Worker,$Clock,$Binding,[string]$Repo) 
             Publish-OpenGeulFodAscii (Join-Path $Context.Control 'ready.json') $ready
             $Context.Ready=$true;$Context.ReasonCode=0
         }
+    }
+    } catch {
+        # Keep the original exception and failure path; only its typed HRESULT is supplemental.
+        $failure=$_
+        try {if($Context.ReasonCode -eq 4 -and $failure.Exception.HResult -is [int]){$Context.ValidationHresult=$failure.Exception.HResult}} catch { }
+        throw
     }
 }
 function Complete-OpenGeulFodWorker($Context,$Worker,$Clock) {
@@ -253,7 +294,10 @@ function Save-OpenGeulFodCustody($Context,$Worker,[string]$Out) {
     if(-not $Context.Offline){return}
     $helperRetired=$null;$helperExit=$null
     if($null -ne $Context.Helper){$helperRetired=$Context.Helper.Retired;$helperExit=$Context.Helper.ExitCode}
-    $row=[ordered]@{schemaVersion=1;diagnosticOnly=1;acceptanceEligible=0;generation=1;readyPublished=[bool]$Context.Ready;workerComplete=[bool]$Context.WorkerComplete;workerRetired=$Worker.Retired;helperRetired=$helperRetired;helperExitCode=$helperExit;reasonCode=[int]$Context.ReasonCode;custodyElapsedMs=$Context.CustodyElapsedMs;wholeScript600Claim=$false;productInputVerified=$false;sourceQualified=$false;storeQualified=$false}
+    $validationStage=0;$validationHresult=$null
+    if($Context.ValidationStageCode -is [int] -and $Context.ValidationStageCode -ge 0 -and $Context.ValidationStageCode -le 23){$validationStage=$Context.ValidationStageCode}
+    if($Context.ValidationHresult -is [int]){$validationHresult=$Context.ValidationHresult}
+    $row=[ordered]@{schemaVersion=1;diagnosticOnly=1;acceptanceEligible=0;generation=1;readyPublished=[bool]$Context.Ready;workerComplete=[bool]$Context.WorkerComplete;workerRetired=$Worker.Retired;helperRetired=$helperRetired;helperExitCode=$helperExit;reasonCode=[int]$Context.ReasonCode;validationStageCode=$validationStage;validationHresult=$validationHresult;custodyElapsedMs=$Context.CustodyElapsedMs;wholeScript600Claim=$false;productInputVerified=$false;sourceQualified=$false;storeQualified=$false}
     $json=$row|ConvertTo-Json -Compress
     if([Text.Encoding]::UTF8.GetByteCount($json) -gt 4096){throw 'FoD numeric custody receipt exceeded its bound.'}
     [IO.File]::WriteAllText((Join-Path $Out 'fod-custody.numeric.json'),$json,[Text.UTF8Encoding]::new($false))

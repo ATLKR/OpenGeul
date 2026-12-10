@@ -404,9 +404,10 @@ backend does not claim to enumerate or validate every Windows input method.
             if (type(pending) is tuple and len(pending)==2 and type(pending[0]) is object
                     and type(phase) is int and phase in (1,2)
                     and type(layout) is int and 0<layout<2**64):
-                numbers=dict(schemaVersion=1,phaseCode=phase,layout=layout,languageId=layout&0xffff,
+                numbers=dict(schemaVersion=2,phaseCode=phase,layout=layout,languageId=layout&0xffff,
                     guardStage=1,isImeObserved=0,isImeResult=0,filenameCallOccurred=0,bufferChars=0,
-                    actualCountObserved=0,actualCount=0,acceptanceEligible=0)
+                    actualCountObserved=0,actualCount=0,sizeQueryAttempted=0,sizeQueryReturned=0,
+                    sizeQueryCountObserved=0,sizeQueryCount=0,acceptanceEligible=0)
                 self._profile_observation=(pending[0],numbers)
         except BaseException:numbers=None
         def observe(**updates):
@@ -421,6 +422,15 @@ backend does not claim to enumerate or validate every Windows input method.
         observe(guardStage=3,filenameCallOccurred=1,bufferChars=len(name))
         count=int(self.imm.ImmGetIMEFileNameW(layout,name,len(name)))
         observe(guardStage=4,actualCountObserved=1,actualCount=count)
+        if count==0 and numbers is not None:
+            observe(sizeQueryAttempted=1)
+            try:
+                required=self.imm.ImmGetIMEFileNameW(layout,None,0)
+                observe(sizeQueryReturned=1)
+                if type(required) is int and 0<=required<2**32:
+                    observe(sizeQueryCountObserved=1,sizeQueryCount=required)
+            except BaseException:
+                pass  # Optional size observation cannot replace the original guard.
         if not 0<count<len(name)-1:raise AssertionError('Actual IME profile file name is unavailable')
         observe(guardStage=5)
         filename=name.value;self.imm.ImmGetDescriptionW(layout,description,len(description))
