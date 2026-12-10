@@ -18,7 +18,8 @@ class NativeMenuCompareTests(unittest.TestCase):
         prototype=C.CFUNCTYPE(C.c_int32,C.c_void_p,C.c_void_p,C.c_void_p,C.c_void_p)
         def native(client,left,right,out):
             state['calls']+=1;state['pointers']=(client,left,right)
-            C.cast(out,C.POINTER(C.c_int32))[0]=state['bits']
+            C.cast(out,C.POINTER(C.c_int32))[0]=(state['pair_compare'](left,right)
+                if 'pair_compare' in state else state['bits'])
             if state.get('late'):state['now']=6.
             if state.get('mutate'):state['mutate']()
             return state['hr']
@@ -88,6 +89,72 @@ class NativeMenuCompareTests(unittest.TestCase):
         self.assertEqual((state['calls'],state['wrapper']),(1,0))
         self.assertEqual(probe.interop['lastRoleComparisons'],[
             dict(roleCode=1,areSame=False,samePythonObject=True)])
+
+    def test_source_point_inner_budget_reaches_the_real_typed_comparison(self):
+        _,probe,left,right,state,_=self.fixture()
+        state['pair_compare']=lambda a,b:int(a==b)
+        kind=type(left)
+        probe._active_target='save'
+        probe._identity_refs={'file':kind(11),'bar':kind(12),'peer':kind(13),
+            'contrast-edit':kind(14),'target:save':left}
+        probe._require_provider_creator=lambda:dict(probe._provider_creator,sameThread=True)
+        right.CurrentControlType=50033;right.CurrentProcessId=88;right.CurrentNativeWindowHandle=99
+        probe._chrome=lambda *args,**kwargs:dict(rectangle=[0,0,100,100])
+        probe._popup_exposure=lambda *args:dict(hwnd=99,threadId=17,ownerChain=[99,56])
+        observed=[]
+        class ReachedInnerComparison(Exception):pass
+        def fresh(target):
+            before=state['calls']
+            self.assertEqual((target,probe.deadline,probe._identity_scope['deadline']),('save',2.5,6.))
+            self.assertTrue(probe._same(left,left))
+            observed.append((state['calls']-before,probe.deadline,probe._identity_scope['deadline']))
+            raise ReachedInnerComparison()
+        probe._fresh_proof_with_refs=fresh
+        # This check stops before the worker/admission boundary. Only the port's
+        # digest precheck is synthetic; deadline narrowing and CompareElements
+        # both execute their real shared helpers.
+        with patch('native_menu_msaa_hit._admission_words_v4',return_value=None):
+            with self.assertRaises(ReachedInnerComparison):
+                probe._provider_local_point_v4([50,70],left,right,
+                    admission=NS(admission_sha256='a'*64))
+        self.assertEqual(observed,[(1,2.5,6.)])
+        self.assertEqual(probe.deadline,6.)
+        self.assertEqual(state['wrapper'],0)
+
+    def test_stricter_deadline_preserves_original_scope_and_hresult_bool_rules(self):
+        for bits in (0,1):
+            with self.subTest(bits=bits):
+                _,probe,left,right,state,_=self.fixture(bits=bits)
+                original=dict(probe._identity_scope,binding=dict(probe._identity_scope['binding']))
+                probe.deadline=2.5
+                self.assertIs(probe._same(left,right),bool(bits))
+                self.assertEqual((state['calls'],state['wrapper']),(1,0))
+                self.assertEqual(probe._identity_scope,original)
+                self.assertEqual(probe.deadline,2.5)
+
+    def test_inner_budget_cannot_extend_or_replace_original_source_scope(self):
+        for damage in ('extension','before-start','nonfinite','context','generation'):
+            with self.subTest(damage=damage):
+                _,probe,left,right,state,_=self.fixture()
+                probe.deadline=2.5
+                if damage=='extension':probe.deadline=6.1
+                elif damage=='before-start':probe.deadline=1.
+                elif damage=='nonfinite':probe.deadline=float('nan')
+                elif damage=='context':probe._menu_classification_context[0]['deadline']=2.5
+                else:probe._source_generation_binding['engineCreationTime']+=1
+                with self.assertRaises(AssertionError):probe._same(left,right)
+                self.assertEqual((state['calls'],state['wrapper']),(0,0))
+
+    def test_inner_deadline_cannot_change_during_a_native_comparison(self):
+        for changed in (2.,3.,6.):
+            with self.subTest(changed=changed):
+                _,probe,left,right,state,_=self.fixture()
+                probe.deadline=2.5
+                state['mutate']=lambda:setattr(probe,'deadline',changed)
+                with self.assertRaises(AssertionError):probe._same(left,right)
+                self.assertEqual((state['calls'],state['wrapper']),(1,0))
+                self.assertIs(probe.interop['lastComparison']['areSameObserved'],False)
+                self.assertEqual(probe.interop['lastComparison']['nativeComparison']['boolObserved'],0)
 
     def test_unknown_abi_or_foreign_pointer_has_no_native_call(self):
         for case in ('flags','bool-width','unknown-prefix','null','wrong-element','creator','source'):

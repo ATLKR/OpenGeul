@@ -35,7 +35,10 @@ def compare(probe,left,right,observation):
     scope_copy=dict(scope,binding=dict(scope['binding']));generation_copy=dict(generation)
     handles_copy=dict(handles);creator_copy=dict(creator);context_copy=dict(context[0],binding=dict(context[0]['binding']))
     timeout=timeout_copy=None
-    assert (scope['deadline']==deadline and scope['version']==1
+    # Source-point measurement narrows the action budget to its 1.5-second
+    # lifetime. Keep its original owner scope while allowing only a tighter
+    # deadline; budget() still requires this captured deadline to stay fixed.
+    assert (scope['startedAt']<deadline<=scope['deadline'] and scope['version']==1
         and all(context_copy[key]==scope_copy[key] for key in context_copy)
         and all(generation[key]==scope['binding'][key] for key in ('document','parent','child','officePid'))
         and (generation['shellPid'],generation['shellCreationTime'],generation['engineCreationTime'])==
