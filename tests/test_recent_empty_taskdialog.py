@@ -151,7 +151,8 @@ class RecentEmptyTaskDialogTests(unittest.TestCase):
             if len(result)!=value['beforeBytes'] or hashlib.sha256(result).hexdigest()!=value['beforeSha256']:
                 raise ValueError('Original driver guard differs')
             return result
-        raw=(ROOT/'e2e/driver.py').read_bytes()
+        from test_clipboard_callback_observation import before_native_cdp_defaults_source
+        raw=before_native_cdp_defaults_source()
         self.assertEqual(hashlib.sha256(restore(raw)).hexdigest(),value['beforeSha256'])
         for damaged in (raw+b'\n',raw.replace(b'operation=operation)',b'operation=None)',1),
                         raw+b''.join(line.encode() for line in hunk['afterLines'])):

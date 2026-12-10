@@ -1,4 +1,4 @@
-import importlib.util,json,tempfile,sys
+import contextlib,importlib.util,io,json,tempfile,sys,types
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -111,7 +111,8 @@ def driver():
         if p not in sys.path:sys.path.insert(0,p)
     spec=importlib.util.spec_from_file_location('candidate_browser_driver',E2E/'driver.py');m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 class DriverTests(unittest.TestCase):
-    def exercise(self,*,failure=True,event='crash',sink_failure=False,sink_exception=None,cancel_phase=None,cancel_error=None):
+    def exercise(self,*,failure=True,event='crash',sink_failure=False,sink_exception=None,cancel_phase=None,cancel_error=None,
+                 mode='browser',connect_error=None,late_page=False,architecture='x64'):
         d=driver();calls=[]
         real_observer=d.LifecycleObserver;held={}
         def make_observer(**kwargs):
@@ -132,6 +133,8 @@ class DriverTests(unittest.TestCase):
             def wait_for(self,*a,**kw):calls.append('textarea-ready')
         class Page(Emitter):
             timeout=None;wait_timeout=None
+            cdp_calls=[];launch_calls=[]
+            def is_closed(self):calls.append('page-closed-check');return False
             def set_default_timeout(self,value):self.timeout=value;calls.append('default-timeout')
             def locator(self,*a,**kw):return Locator()
             def goto(self,*a,**kw):calls.append('goto')
@@ -146,18 +149,29 @@ class DriverTests(unittest.TestCase):
             def stop(self,*a,**kw):calls.append('trace-stop')
         class Context(Emitter):
             tracing=Tracing()
+            pages=[] if late_page else [page]
+            def wait_for_event(self,event,*,timeout):
+                self_assert=(event,timeout)==('page',30000)
+                if not self_assert:raise AssertionError('Changed native page budget')
+                calls.append('wait-native-page');return page
             def add_init_script(self,*a,**kw):calls.append('init-script')
             def new_page(self):calls.append('page');return page
         context=Context()
         class Browser(Emitter):
             version='synthetic'
+            @property
+            def contexts(self):calls.append('default-context');return [context]
             def new_context(self,*a,**kw):calls.append('context');return context
             def close(self):calls.append('browser-close');page.emit('close',page);context.emit('close',context);self.emit('disconnected',self)
         browser=Browser()
         class BrowserType:
-            def launch(self,*a,**kw):calls.append('launch');return browser
+            def launch(self,*a,**kw):calls.append('launch');page.launch_calls.append((a,kw));return browser
+            def connect_over_cdp(self,*a,**kw):
+                calls.append('connect-cdp');page.cdp_calls.append((a,kw))
+                if connect_error is not None:raise connect_error
+                return browser
         class Playwright:
-            webkit=BrowserType()
+            webkit=chromium=BrowserType()
             def start(self):calls.append('start');return self
             def stop(self):calls.append('playwright-stop')
         class Expect:
@@ -166,19 +180,82 @@ class DriverTests(unittest.TestCase):
         def writer(*args):raise sink_exception if sink_exception is not None else OSError()
         with tempfile.TemporaryDirectory()as folder:
             output=Path(folder)/'session';fixture=Path(folder)/'synthetic.hwpx';fixture.write_bytes(b'synthetic-only')
-            with patch.object(d,'sync_playwright',return_value=Playwright()),patch.object(d,'expect',return_value=Expect()),patch.object(d,'LifecycleObserver',side_effect=make_observer):
+            executable=Path(folder)/'synthetic.exe';executable.write_bytes(b'synthetic-only')
+            with contextlib.ExitStack() as stack:
+                if mode=='native':
+                    class Process:
+                        pid=123;_handle=456;running=True
+                        def poll(self):return None if self.running else 0
+                        def wait(self,*,timeout):
+                            if timeout!=10:raise AssertionError('Changed process cleanup budget')
+                            calls.append('process-wait')
+                        def kill(self):raise AssertionError('Unexpected second process cleanup')
+                    process=Process()
+                    def spawn(arguments,*,cwd,env,stdout,stderr):
+                        if (arguments,cwd,env)!=(list(map(str,(executable,fixture))),executable.parent,{
+                                'E2E_ARCHITECTURE':architecture,'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS':'synthetic-debug',
+                                'WEBVIEW2_USER_DATA_FOLDER':str(Path(folder)/'profile')}):
+                            raise AssertionError('Changed native process launch')
+                        calls.append('process-start');return process
+                    def taskkill(arguments,*,capture_output,timeout):
+                        if (arguments,capture_output,timeout)!=(['taskkill','/PID','123','/T','/F'],True,20):
+                            raise AssertionError('Changed native process cleanup')
+                        calls.append('taskkill');process.running=False
+                    def record(name,result=None):
+                        def action(*arguments,**options):calls.append(name);return result
+                        return action
+                    class Socket:
+                        def __enter__(self):return self
+                        def __exit__(self,*unused):pass
+                        def bind(self,address):
+                            if address!=('127.0.0.1',0):raise AssertionError('Changed local endpoint binding')
+                            calls.append('socket-bind')
+                        def getsockname(self):return ('127.0.0.1',12345)
+                    class Opener:
+                        def open(self,url,*,timeout):
+                            if (url,timeout)!=('http://127.0.0.1:12345/json/version',1):
+                                raise AssertionError('Changed native readiness probe')
+                            calls.append('endpoint-read');return io.StringIO('{"webSocketDebuggerUrl":"synthetic"}')
+                    def ready(check,timeout):
+                        if timeout!=60 or check() is not True:raise AssertionError('Changed native readiness budget')
+                        calls.append('endpoint-ready')
+                    def verify(kind,expected,result=None):
+                        def action(*arguments,**options):
+                            if arguments!=expected:raise AssertionError('Changed native architecture binding')
+                            if kind=='verify-process' and options!={'handle':456}:raise AssertionError('Changed process handle')
+                            calls.append(kind);return result
+                        return action
+                    substitutions={
+                        'os':types.SimpleNamespace(name='nt',environ={'E2E_ARCHITECTURE':architecture}),
+                        'ctypes':types.SimpleNamespace(windll=types.SimpleNamespace(shell32=types.SimpleNamespace(IsUserAnAdmin=lambda:False))),
+                        'socket':types.SimpleNamespace(socket=Socket),
+                        'subprocess':types.SimpleNamespace(Popen=spawn,run=taskkill,STDOUT=-2),
+                        'tempfile':types.SimpleNamespace(mkdtemp=record('profile',str(Path(folder)/'profile'))),
+                        'urllib':types.SimpleNamespace(request=types.SimpleNamespace(build_opener=lambda handler:Opener(),ProxyHandler=lambda options:options)),
+                        'debug_arguments':verify('debug-arguments',(12345,),'synthetic-debug'),
+                        'require_architecture':verify('require-architecture',(architecture,),architecture),
+                        'verify_executable':verify('verify-executable',(executable,architecture)),
+                        'verify_host':verify('verify-host',(architecture,)),
+                        'verify_process':verify('verify-process',(123,executable,architecture),{'architecture':architecture}),
+                        'verify_webview2':verify('verify-webview2',(123,architecture),{'synthetic':True}),
+                        'until':ready,
+                    }
+                    for name,value in substitutions.items():stack.enter_context(patch.object(d,name,value))
+                for name,value in (('sync_playwright',Playwright()),('expect',Expect())):
+                    stack.enter_context(patch.object(d,name,return_value=value))
+                stack.enter_context(patch.object(d,'LifecycleObserver',side_effect=make_observer))
                 if sink_failure:
                     owner=sys.modules['lifecycle_observer'].LifecycleObserver
                     with patch.object(owner,'_write',side_effect=writer):
                         try:d.Session('browser',output,fixture,browser='webkit')
                         except BaseException as error:self.assertIs(error,original)
-                elif failure:
+                elif failure or connect_error is not None:
                     caught=None
-                    try:d.Session('browser',output,fixture,browser='webkit')
+                    try:d.Session(mode,output,fixture,browser='webkit',executable=executable if mode=='native' else None)
                     except BaseException as error:caught=error
-                    self.assertIs(caught,original)
+                    self.assertIs(caught,connect_error if connect_error is not None else original)
                 else:
-                    session=d.Session('browser',output,fixture,browser='webkit')
+                    session=d.Session(mode,output,fixture,browser='webkit',executable=executable if mode=='native' else None)
                     if cancel_error is None:session.close()
                     else:
                         caught=None
@@ -210,6 +287,43 @@ class DriverTests(unittest.TestCase):
             with self.subTest(kind=type(error).__name__):
                 calls,_,data,_=self.exercise(sink_failure=True,sink_exception=error)
                 self.assertIsNone(data);self.assertEqual(calls.count('browser-close'),1);self.assertEqual(calls.count('playwright-stop'),1)
+
+    def test_native_cdp_disables_defaults_before_original_initialization_and_architecture_checks(self):
+        for architecture in ('x64','arm64'):
+            with self.subTest(architecture=architecture):
+                calls,page,data,runtime=self.exercise(failure=False,mode='native',architecture=architecture)
+                self.assertEqual(page.cdp_calls,[(('http://127.0.0.1:12345',),{'no_defaults':True})])
+                self.assertEqual(page.launch_calls,[]);self.assertTrue(runtime);self.assertIsNone(data)
+                self.assertEqual(page.registered,['console','pageerror','request','dialog'])
+                self.assertEqual((page.timeout,page.wait_timeout),(15000,60000))
+                self.assertEqual(calls,['start','require-architecture','verify-executable','verify-host','socket-bind',
+                    'debug-arguments','profile','process-start','verify-process','endpoint-read','endpoint-ready',
+                    'connect-cdp','default-context','page-closed-check','trace-start','default-timeout','wait-loaded',
+                    'style-ready','textarea-ready','verify-webview2','screenshot','trace-stop','browser-close',
+                    'taskkill','process-wait','playwright-stop'])
+
+    def test_native_late_page_keeps_original_wait_after_cdp_connection(self):
+        calls,page,_,runtime=self.exercise(failure=False,mode='native',late_page=True)
+        self.assertTrue(runtime)
+        self.assertEqual(page.cdp_calls,[(('http://127.0.0.1:12345',),{'no_defaults':True})])
+        self.assertEqual(calls[calls.index('connect-cdp'):calls.index('trace-start')],
+                         ['connect-cdp','default-context','wait-native-page'])
+
+    def test_native_connection_failure_propagates_without_default_or_browser_fallback(self):
+        for error in (TypeError('synthetic unsupported keyword'),KeyboardInterrupt()):
+            with self.subTest(kind=type(error).__name__):
+                calls,page,data,runtime=self.exercise(failure=False,mode='native',connect_error=error)
+                self.assertEqual(page.cdp_calls,[(('http://127.0.0.1:12345',),{'no_defaults':True})])
+                self.assertEqual(page.launch_calls,[]);self.assertFalse(runtime);self.assertIsNone(data)
+                self.assertEqual(calls[-4:],['connect-cdp','taskkill','process-wait','playwright-stop'])
+                for blocked in ('default-context','trace-start','goto','wait-loaded','browser-close'):
+                    self.assertNotIn(blocked,calls)
+
+    def test_browser_constructor_keeps_headless_launch_without_cdp_options(self):
+        calls,page,data,runtime=self.exercise(failure=False)
+        self.assertEqual(page.cdp_calls,[])
+        self.assertEqual(page.launch_calls,[((),{'headless':True})])
+        self.assertTrue(runtime);self.assertIsNotNone(data)
 
 class DeferredCancellationTests(unittest.TestCase):
     def make(self,**kwargs):return load().LifecycleObserver(clock=Clock(),**kwargs)

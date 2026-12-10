@@ -723,6 +723,9 @@ def previous_document_source():
 
 # Exact failure-only driver addendum; retain every original V2 source byte guard.
 INFORMATION_FAILURE_POSTIMAGE_SHA256 = '46b9ab26ab82d0108260136b3e48d13dc3d1d59c30b2d267e8d5598c6590dbed'
+NATIVE_CDP_DEFAULTS_INVERSE_PATH = ROOT / 'tests/fixtures/native-cdp-defaults-inverse-20261210.json'
+NATIVE_CDP_DEFAULTS_INVERSE_SHA256 = 'a20302ce1d21585891505093c3a70a80257070cfb230ca4d4afe998835ba6400'
+NATIVE_CDP_DEFAULTS_PREIMAGE_SHA256 = 'e2a485b528463ab661f89bc46fa0830218a05970fc4a4e36e1229526674c334b'
 RECENT_INFORMATION_INVERSE_PATH = ROOT / 'tests/fixtures/native-recent-information-inverse-20261210.json'
 RECENT_INFORMATION_INVERSE_SHA256 = 'f87e5b03f3c80f008b0e29a0ebbd8eab3d81cd84430a63ab7da2ab21fdb01fc5'
 INFORMATION_FAILURE_ADDITIONS = (
@@ -747,6 +750,40 @@ INFORMATION_FAILURE_ADDITIONS = (
 
 ''',
 )
+
+
+def without_reviewed_native_cdp_defaults(name,raw):
+    """Undo only the pinned native CDP keyword; keep all older byte guards."""
+    if name!='driver.py':return raw
+    encoded=NATIVE_CDP_DEFAULTS_INVERSE_PATH.read_bytes()
+    if (type(raw)is not bytes or not 0<len(raw)<=1024*1024 or not 0<len(encoded)<=32768
+            or hashlib.sha256(encoded).hexdigest()!=NATIVE_CDP_DEFAULTS_INVERSE_SHA256):
+        raise ValueError('Unreviewed native CDP inverse')
+    row=json.loads(encoded)
+    if (type(row)is not dict or set(row)!={'schemaVersion','file','beforeBytes','beforeSha256','afterBytes','afterSha256','hunks'}
+            or type(row['schemaVersion'])is not int or row['schemaVersion']!=1 or row['file']!='driver.py'
+            or row['beforeSha256']!=NATIVE_CDP_DEFAULTS_PREIMAGE_SHA256
+            or any(type(row[key])is not int or not 0<row[key]<=1024*1024 for key in ('beforeBytes','afterBytes'))
+            or len(raw)!=row['afterBytes'] or hashlib.sha256(raw).hexdigest()!=row['afterSha256']
+            or type(row['hunks'])is not list or len(row['hunks'])!=1):
+        raise ValueError('Unreviewed native CDP context')
+    hunk=row['hunks'][0]
+    before=b'                self.browser=self.pw.chromium.connect_over_cdp(endpoint)\n'
+    after=b'                self.browser=self.pw.chromium.connect_over_cdp(endpoint,no_defaults=True)\n'
+    if (type(hunk)is not dict or set(hunk)!={'afterStart','beforeLines','afterLines'}
+            or type(hunk['afterStart'])is not int or hunk['afterStart']!=91
+            or hunk['beforeLines']!=[before.decode()] or hunk['afterLines']!=[after.decode()]):
+        raise ValueError('Unreviewed native CDP keyword hunk')
+    lines=raw.splitlines(keepends=True)
+    if raw.count(after)!=1 or lines[91:92]!=[after]:raise ValueError('Native CDP inverse slice differs')
+    lines[91:92]=[before];restored=b''.join(lines)
+    if len(restored)!=row['beforeBytes'] or hashlib.sha256(restored).hexdigest()!=NATIVE_CDP_DEFAULTS_PREIMAGE_SHA256:
+        raise ValueError('Original native CDP source differs')
+    return restored
+
+
+def before_native_cdp_defaults_source():
+    return without_reviewed_native_cdp_defaults('driver.py',(E2E/'driver.py').read_bytes())
 
 
 def without_reviewed_recent_information(name,raw):
@@ -780,7 +817,7 @@ def without_reviewed_recent_information(name,raw):
 
 
 def before_recent_information_source():
-    return without_reviewed_recent_information('driver.py',(E2E/'driver.py').read_bytes())
+    return without_reviewed_recent_information('driver.py',before_native_cdp_defaults_source())
 
 
 def without_reviewed_information_failure(name, raw):
@@ -808,6 +845,7 @@ def without_pre_snapshot_document_changes(name, raw):
 
 
 def without_reviewed_document_changes(name, raw):
+    raw=without_reviewed_native_cdp_defaults(name,raw)
     raw=without_reviewed_recent_information(name,raw)
     return without_pre_snapshot_document_changes(name, without_reviewed_focus_snapshot(name,
         without_reviewed_taskdialog_semantics(name,raw)))
@@ -1398,7 +1436,7 @@ class ReviewedTaskDialogSemanticsInverseTests(unittest.TestCase):
 class ReviewedRecentInformationInverseTests(unittest.TestCase):
     def test_exact_driver_addendum_restores_original_information_and_v2(self):
         raw=(E2E/'driver.py').read_bytes()
-        prior=without_reviewed_recent_information('driver.py',raw)
+        prior=without_reviewed_recent_information('driver.py',without_reviewed_native_cdp_defaults('driver.py',raw))
         self.assertEqual(hashlib.sha256(prior).hexdigest(),INFORMATION_FAILURE_POSTIMAGE_SHA256)
         self.assertEqual(hashlib.sha256(without_reviewed_document_changes('driver.py',raw)).hexdigest(),
                          V2_UNCHANGED_FILE_SHA256['driver.py'])
@@ -1416,7 +1454,7 @@ class ReviewedRecentInformationInverseTests(unittest.TestCase):
 
     def test_rehashed_recent_fixture_cannot_change_scope_position_or_preimage(self):
         from unittest import mock
-        raw=(E2E/'driver.py').read_bytes();original=json.loads(RECENT_INFORMATION_INVERSE_PATH.read_bytes())
+        raw=before_native_cdp_defaults_source();original=json.loads(RECENT_INFORMATION_INVERSE_PATH.read_bytes())
         for kind in ('scope','position','preimage','duplicate','extra'):
             row=copy.deepcopy(original)
             if kind=='scope':row['file']='native_document_windows.py'
@@ -1432,6 +1470,54 @@ class ReviewedRecentInformationInverseTests(unittest.TestCase):
     def test_recent_inverse_has_no_route_for_other_source(self):
         raw=b'other source remains opaque'
         self.assertIs(without_reviewed_recent_information('native_document_windows.py',raw),raw)
+
+
+class ReviewedNativeCdpDefaultsInverseTests(unittest.TestCase):
+    def test_exact_single_keyword_restores_original_driver_and_all_previous_guards(self):
+        raw=(E2E/'driver.py').read_bytes();original=bytes(raw)
+        restored=without_reviewed_native_cdp_defaults('driver.py',raw)
+        self.assertEqual(hashlib.sha256(restored).hexdigest(),NATIVE_CDP_DEFAULTS_PREIMAGE_SHA256)
+        self.assertEqual(hashlib.sha256(without_reviewed_document_changes('driver.py',raw)).hexdigest(),
+                         V2_UNCHANGED_FILE_SHA256['driver.py'])
+        self.assertEqual(raw,original)
+        row=json.loads(NATIVE_CDP_DEFAULTS_INVERSE_PATH.read_bytes())
+        self.assertEqual((len(row['hunks']),len(row['hunks'][0]['beforeLines']),len(row['hunks'][0]['afterLines'])),(1,1,1))
+
+    def test_missing_false_duplicate_or_changed_browser_route_is_rejected(self):
+        raw=(E2E/'driver.py').read_bytes()
+        line=b'                self.browser=self.pw.chromium.connect_over_cdp(endpoint,no_defaults=True)\n'
+        for changed in (before_native_cdp_defaults_source(),raw.replace(b'no_defaults=True',b'no_defaults=False',1),
+                raw.replace(line,line+line,1),raw+b'\n',
+                raw.replace(b'.launch(headless=True)',b'.launch(headless=True,no_defaults=True)',1),
+                raw.replace(b'.launch(headless=True)',b'.launch(headless=False)',1)):
+            self.assertNotEqual(raw,changed)
+            with self.subTest(size=len(changed)),self.assertRaises(ValueError):
+                without_reviewed_document_changes('driver.py',changed)
+
+    def test_rehashed_fixture_cannot_expand_native_keyword_scope(self):
+        from unittest import mock
+        raw=(E2E/'driver.py').read_bytes();original=json.loads(NATIVE_CDP_DEFAULTS_INVERSE_PATH.read_bytes())
+        for kind in ('scope','position','preimage','duplicate','extra','keyword'):
+            row=copy.deepcopy(original)
+            if kind=='scope':row['file']='native_document_windows.py'
+            elif kind=='position':row['hunks'][0]['afterStart']+=1
+            elif kind=='preimage':row['hunks'][0]['beforeLines']=['pass\n']
+            elif kind=='duplicate':row['hunks'].append(copy.deepcopy(row['hunks'][0]))
+            elif kind=='keyword':row['hunks'][0]['afterLines']=[row['hunks'][0]['afterLines'][0].replace('True','False')]
+            else:row['extra']=True
+            encoded=json.dumps(row).encode()
+            with self.subTest(kind=kind),mock.patch.object(Path,'read_bytes',return_value=encoded), \
+                    mock.patch(__name__+'.NATIVE_CDP_DEFAULTS_INVERSE_SHA256',hashlib.sha256(encoded).hexdigest()),self.assertRaises(ValueError):
+                without_reviewed_native_cdp_defaults('driver.py',raw)
+
+    def test_modified_fixture_and_other_source_do_not_gain_an_inverse_route(self):
+        from unittest import mock
+        raw=(E2E/'driver.py').read_bytes()
+        encoded=NATIVE_CDP_DEFAULTS_INVERSE_PATH.read_bytes()+b'\n'
+        with mock.patch.object(Path,'read_bytes',return_value=encoded),self.assertRaises(ValueError):
+            without_reviewed_native_cdp_defaults('driver.py',raw)
+        other=b'other source remains opaque'
+        self.assertIs(without_reviewed_native_cdp_defaults('native_document_windows.py',other),other)
 
 
 if __name__ == '__main__':

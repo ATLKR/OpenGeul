@@ -89,7 +89,7 @@ class Session:
                             return bool(json.load(response).get('webSocketDebuggerUrl'))
                     except OSError: return False
                 until(ready,60)
-                self.browser=self.pw.chromium.connect_over_cdp(endpoint)
+                self.browser=self.pw.chromium.connect_over_cdp(endpoint,no_defaults=True)
                 self.context=self.browser.contexts[0]
                 self.page=next((p for p in self.context.pages if not p.is_closed()),None)
                 if self.page is None:
