@@ -1,4 +1,4 @@
-# Revalidate the unchanged qualified x64 source after its input is no longer listed.
+# Revalidate the unchanged qualified x64 input after expiration; 2026-12-10.
 name: OpenGeul native x64 Office engine source build
 'on':
   push:
