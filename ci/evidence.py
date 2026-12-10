@@ -51,15 +51,17 @@ def measure(roots,limit):
 
 def safe_trace(path):
     if path.name!='trace.zip':return False
-    with zipfile.ZipFile(path) as archive:
-        items=archive.infolist()
-        if len(items)>2000 or sum(i.file_size for i in items)>32*1024*1024:return False
-        for item in items:
-            name=Path(item.filename)
-            if name.suffix.lower() in FONT_SUFFIX|{'.pfx','.pem','.key'}:return False
-            if item.is_dir():continue
-            with archive.open(item) as stream:
-                if stream.read(4) in FONT_MAGIC:return False
+    try:
+        with zipfile.ZipFile(path) as archive:
+            items=archive.infolist()
+            if len(items)>2000 or sum(i.file_size for i in items)>32*1024*1024:return False
+            for item in items:
+                name=Path(item.filename)
+                if name.suffix.lower() in FONT_SUFFIX|{'.pfx','.pem','.key'}:return False
+                if item.is_dir():continue
+                with archive.open(item) as stream:
+                    if stream.read(4) in FONT_MAGIC:return False
+    except zipfile.BadZipFile:return False
     return True
 
 
