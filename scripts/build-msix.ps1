@@ -55,7 +55,8 @@ function Set-NativeSkiaToolchain {
         }
         $summary = $numeric | ConvertTo-Json -Depth 4 -Compress
         if ($summary.Length -gt 4096) { throw 'Invalid tool observation.' }
-        $overrideKeys = @($selection.override.PSObject.Properties.Name | Sort-Object)
+        if ($selection.override -isnot [System.Management.Automation.PSCustomObject]) { throw 'Invalid tool observation.' }
+        $overrideKeys = @($selection.override.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
         if ($numeric.overrideSelected -eq 0) {
             if ($overrideKeys.Count -ne 0) { throw 'Invalid tool observation.' }
             Write-Host $summary

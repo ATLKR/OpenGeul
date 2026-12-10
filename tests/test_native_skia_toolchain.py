@@ -267,6 +267,13 @@ $saved=Set-NativeSkiaToolchain
 foreach($name in $names) { if([Environment]::GetEnvironmentVariable($name,'Process') -cne 'synthetic-new') {throw 'Not applied.'} }
 Restore-NativeSkiaToolchain $saved
 foreach($name in $names) { if([Environment]::GetEnvironmentVariable($name,'Process') -cne 'synthetic-original') {throw 'Not restored.'} }
+$noOverride=@{schemaVersion=1;reasonCode=6;overrideSelected=0;currentKnown=0;candidateCount=0;candidates=@();sourceQualified=0;buildQualified=0}
+foreach($empty in @(@{},0,@(),$null)) {
+    $script:Control=@{summary=$noOverride;override=$empty;helperSha256=$hash}|ConvertTo-Json -Depth 5 -Compress
+    $saved=Set-NativeSkiaToolchain
+    if($null -ne $saved) {throw 'No-override response returned settings.'}
+    foreach($name in $names) { if([Environment]::GetEnvironmentVariable($name,'Process') -cne 'synthetic-original') {throw 'No-override response mutated settings.'} }
+}
 $script:Control=@{summary=$row;override=$replacement;helperSha256=('0'*64)}|ConvertTo-Json -Depth 5 -Compress
 $saved=Set-NativeSkiaToolchain
 if($null -ne $saved) {throw 'Foreign source applied.'}
@@ -277,7 +284,7 @@ if($null -ne $saved) {throw 'Malformed response applied.'}
 $script:ExitCode=1
 $saved=Set-NativeSkiaToolchain
 if($null -ne $saved) {throw 'Failed response applied.'}
-Write-Output '{"syntheticChecks":4,"passed":1}'
+Write-Output '{"syntheticChecks":8,"passed":1}'
 ''')
             result=subprocess.run([str(pwsh),'-NoLogo','-NoProfile','-File',str(script),
                                    str(ROOT/'scripts/build-msix.ps1'),str(temp)],
@@ -288,7 +295,10 @@ Write-Output '{"syntheticChecks":4,"passed":1}'
             self.assertNotIn(b'synthetic-new',result.stdout)
             self.assertNotIn(b'synthetic-marker',result.stdout)
             lines=result.stdout.decode().splitlines()
-            self.assertEqual(json.loads(lines[-1]),{'syntheticChecks':4,'passed':1})
+            self.assertEqual(json.loads(lines[-1]),{'syntheticChecks':8,'passed':1})
+            reasons=[json.loads(line)['reasonCode'] for line in lines[:-1]]
+            self.assertEqual(reasons,[1,6,5,5,5,5,5,5],
+                             'Valid empty object must preserve reason 6; malformed overrides must stay rejected')
 
 
 if __name__ == '__main__': unittest.main()
