@@ -87,6 +87,8 @@ def original_normal_oracle_text(normal):
     if type(normal) is not str:
         raise ValueError('Historical normal-job oracle requires text')
     normal = _without_engine_summary_artifacts(normal)
+    if 'engine-branding-control' in normal:
+        normal = _without_engine_branding_control(normal)
     normal = _without_bundled_clang_probe(normal)
     changes = ((CURRENT_NORMAL_IF, '    if: github.event.repository.private == false\n'),
         (EXACT_SDK_SETUP, ''),
@@ -130,6 +132,28 @@ def _without_bundled_clang_probe(normal):
             block.count('    - name:') != 3):
         raise ValueError('Reviewed bundled Clang observation delta differs')
     return normal[:start]
+
+
+ENGINE_BRANDING_CONTROL_START = '    - name: Prepare exact ARM engine branding controls\n'
+ENGINE_BRANDING_CONTROL_SHA256 = '883eb5dcaa3a72ac84152a0b759bb7d02e200f4219e6230b38338aa5f1866594'
+
+
+def _without_engine_branding_control(normal):
+    import hashlib
+    if type(normal) is not str or normal.count(ENGINE_BRANDING_CONTROL_START) != 1:
+        raise ValueError('Exactly one reviewed ARM branding control tail is required')
+    start = normal.index(ENGINE_BRANDING_CONTROL_START)
+    block = normal[start:]
+    prefix = normal[:start]
+    upload = '    - name: Preserve only the closed bundled Clang numeric observation\n'
+    if (not prefix.endswith('\n\n') or prefix.count(BUNDLED_CLANG_PROBE_START) != 1
+            or prefix.count(upload) != 1 or prefix.rfind('    - name:') != prefix.index(upload)
+            or hashlib.sha256(prefix[prefix.index(BUNDLED_CLANG_PROBE_START):-1].encode()).hexdigest()
+               != BUNDLED_CLANG_PROBE_SHA256
+            or block.count('    - name:') != 7
+            or hashlib.sha256(block.encode()).hexdigest() != ENGINE_BRANDING_CONTROL_SHA256):
+        raise ValueError('Reviewed ARM branding control position or exact bytes differ')
+    return prefix[:-1]
 
 
 # Exact supplemental metadata-only collection; all original job bytes remain.

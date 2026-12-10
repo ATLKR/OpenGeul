@@ -1337,6 +1337,100 @@ jobs:
         retention-days: 1
         if-no-files-found: warn
 
+    - name: Prepare exact ARM engine branding controls
+      id: engine-branding-control-setup
+      if: "!cancelled() && github.ref == 'refs/heads/work/opengeul-office-arm64' && env.OPENGEUL_SUITE_RUN_MODE == 'acceptance' && matrix.architecture == 'arm64' && steps.suite-unit-shell.outcome == 'success' && steps.source-engine.outcome == 'success' && steps.build.outcome == 'success' && steps.worker-runtime.outcome == 'success' && steps.native31-privacy-prepare.outcome == 'success' && steps.fixtures.outcome == 'failure' && steps.engine-summary-first-validation.outcome == 'success'"
+      timeout-minutes: 16
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        python -B suite/scripts/engine-branding-control.py prepare --run-id $env:GITHUB_RUN_ID --source-commit $env:GITHUB_SHA
+        if ($LASTEXITCODE -ne 0) { throw 'Exact ARM branding control preparation rejected its inputs.' }
+        python -B suite/scripts/engine-branding-control.py validate --run-id $env:GITHUB_RUN_ID --source-commit $env:GITHUB_SHA
+        if ($LASTEXITCODE -ne 0) { throw 'ARM branding control setup receipt is not closed.' }
+        $receipt = Get-Content -LiteralPath '.work/suite-engine-branding-control-public/receipt.numeric.json' -Raw | ConvertFrom-Json
+        $ready = 0
+        if ($receipt.applicable -ceq $true -and $receipt.setupCompleted -ceq $true) { $ready = 1 }
+        "ready=$ready" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+    - name: Run original six-module CLI on the branded ARM control
+      id: engine-branding-control-b
+      if: "!cancelled() && github.ref == 'refs/heads/work/opengeul-office-arm64' && env.OPENGEUL_SUITE_RUN_MODE == 'acceptance' && matrix.architecture == 'arm64' && steps.engine-branding-control-setup.outcome == 'success' && steps.engine-branding-control-setup.outputs.ready == '1'"
+      timeout-minutes: 16
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $false
+        $adapter = [IO.Path]::GetFullPath('.work/suite-engine-branding-control/B000 휴대용 검증')
+        $output = [IO.Path]::GetFullPath('.work/suite-engine-branding-control/evidence-B')
+        & "$adapter/Office/program/python.exe" suite/e2e/engine_smoke.py --suite $adapter --output $output
+        $originalExit = $LASTEXITCODE
+        if ($originalExit -cnotin @(0, 1)) { throw 'Branded original CLI did not return its normal exit domain.' }
+        python -B suite/scripts/engine-branding-control.py returned --arm B --exit-code $originalExit --run-id $env:GITHUB_RUN_ID --source-commit $env:GITHUB_SHA
+        if ($LASTEXITCODE -ne 0) { throw 'Branded original CLI return marker was not recorded.' }
+        exit $originalExit
+
+    - name: Collect branded ARM control and require owned quiescence
+      id: engine-branding-control-collect-b
+      if: "!cancelled() && github.ref == 'refs/heads/work/opengeul-office-arm64' && env.OPENGEUL_SUITE_RUN_MODE == 'acceptance' && matrix.architecture == 'arm64' && steps.engine-branding-control-setup.outputs.ready == '1' && (steps.engine-branding-control-b.outcome == 'success' || steps.engine-branding-control-b.outcome == 'failure')"
+      timeout-minutes: 2
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        python -B suite/scripts/engine-branding-control.py collect --arm B --run-id $env:GITHUB_RUN_ID --source-commit $env:GITHUB_SHA
+        if ($LASTEXITCODE -ne 0) { throw 'Branded control collection is unavailable.' }
+        python -B suite/scripts/engine-branding-control.py validate --run-id $env:GITHUB_RUN_ID --source-commit $env:GITHUB_SHA
+        if ($LASTEXITCODE -ne 0) { throw 'Branded control receipt is not closed.' }
+        $receipt = Get-Content -LiteralPath '.work/suite-engine-branding-control-public/receipt.numeric.json' -Raw | ConvertFrom-Json
+        $safe = 0
+        if ($receipt.safeToContinue -ceq $true) { $safe = 1 }
+        "safe=$safe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+    - name: Run original six-module CLI on the unbranded ARM control
+      id: engine-branding-control-u
+      if: "!cancelled() && github.ref == 'refs/heads/work/opengeul-office-arm64' && env.OPENGEUL_SUITE_RUN_MODE == 'acceptance' && matrix.architecture == 'arm64' && steps.engine-branding-control-collect-b.outcome == 'success' && steps.engine-branding-control-collect-b.outputs.safe == '1'"
+      timeout-minutes: 16
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $false
+        $adapter = [IO.Path]::GetFullPath('.work/suite-engine-branding-control/U000 휴대용 검증')
+        $output = [IO.Path]::GetFullPath('.work/suite-engine-branding-control/evidence-U')
+        & "$adapter/Office/program/python.exe" suite/e2e/engine_smoke.py --suite $adapter --output $output
+        $originalExit = $LASTEXITCODE
+        if ($originalExit -cnotin @(0, 1)) { throw 'Unbranded original CLI did not return its normal exit domain.' }
+        python -B suite/scripts/engine-branding-control.py returned --arm U --exit-code $originalExit --run-id $env:GITHUB_RUN_ID --source-commit $env:GITHUB_SHA
+        if ($LASTEXITCODE -ne 0) { throw 'Unbranded original CLI return marker was not recorded.' }
+        exit $originalExit
+
+    - name: Collect unbranded ARM control without qualifying the Suite
+      id: engine-branding-control-collect-u
+      if: "!cancelled() && github.ref == 'refs/heads/work/opengeul-office-arm64' && env.OPENGEUL_SUITE_RUN_MODE == 'acceptance' && matrix.architecture == 'arm64' && steps.engine-branding-control-collect-b.outputs.safe == '1' && (steps.engine-branding-control-u.outcome == 'success' || steps.engine-branding-control-u.outcome == 'failure')"
+      timeout-minutes: 2
+      shell: pwsh
+      run: |
+        python -B suite/scripts/engine-branding-control.py collect --arm U --run-id $env:GITHUB_RUN_ID --source-commit $env:GITHUB_SHA
+        if ($LASTEXITCODE -ne 0) { throw 'Unbranded control collection is unavailable.' }
+
+    - name: Validate only the closed ARM branding diagnostic receipt
+      id: engine-branding-control-report
+      if: "!cancelled() && github.ref == 'refs/heads/work/opengeul-office-arm64' && env.OPENGEUL_SUITE_RUN_MODE == 'acceptance' && matrix.architecture == 'arm64' && steps.engine-branding-control-setup.outcome == 'success' && steps.engine-branding-control-setup.outputs.ready == '1'"
+      timeout-minutes: 2
+      shell: pwsh
+      run: |
+        python -B suite/scripts/engine-branding-control.py validate --run-id $env:GITHUB_RUN_ID --source-commit $env:GITHUB_SHA
+        if ($LASTEXITCODE -ne 0) { throw 'ARM branding diagnostic receipt is not closed.' }
+
+    - name: Preserve only the closed ARM branding diagnostic receipt
+      if: "!cancelled() && github.ref == 'refs/heads/work/opengeul-office-arm64' && env.OPENGEUL_SUITE_RUN_MODE == 'acceptance' && matrix.architecture == 'arm64' && steps.engine-branding-control-report.outcome == 'success'"
+      timeout-minutes: 2
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: opengeul-engine-branding-control-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+        path: .work/suite-engine-branding-control-public/receipt.numeric.json
+        retention-days: 1
+        if-no-files-found: warn
+
   writer-server-observer:
     if: >-
       github.event.repository.private == false && (

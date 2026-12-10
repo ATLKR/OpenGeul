@@ -124,7 +124,7 @@ class WorkflowScopeTests(unittest.TestCase):
                 self.assertNotEqual(changed,normal)
                 self.assertNotEqual(hashlib.sha256(original_normal_oracle_text(changed).encode()).hexdigest(),expected)
         # The exact probe tail is sealed; appended steps fail before hashing.
-        with self.assertRaisesRegex(ValueError, 'Reviewed bundled Clang observation delta differs'):
+        with self.assertRaisesRegex(ValueError, 'Reviewed (?:bundled Clang observation delta differs|ARM branding control position or exact bytes differ)'):
             original_normal_oracle_text(normal+'    - run: unreviewed_gate\n')
 
     def test_both_original_ui_install_routes_pin_the_observed_comtypes_version(self):
@@ -187,12 +187,15 @@ class OriginalAcceptanceViewTests(unittest.TestCase):
         self.source=(root/'.github/workflows/office-suite.yml').read_text()
 
     def test_exact_tail_view_restores_original_delivery_without_changing_full_view(self):
-        from suite.tests.reviewed_normal_workflow import BUNDLED_CLANG_PROBE_START, _without_engine_summary_artifacts
-        header,normal=self.scope.suite_workflow_sections(self.source)
+        from suite.tests.reviewed_normal_workflow import (
+            BUNDLED_CLANG_PROBE_START, _without_engine_summary_artifacts, _without_engine_branding_control)
+        header,full_normal=self.scope.suite_workflow_sections(self.source)
+        normal=_without_engine_branding_control(full_normal)
         with_summaries=normal[:normal.index(BUNDLED_CLANG_PROBE_START)]
         original=_without_engine_summary_artifacts(with_summaries)
         self.assertEqual(self.view(self.source),header+'jobs:\n'+original)
-        self.assertEqual(self.scope.normal_suite_source(self.source),header+'jobs:\n'+normal)
+        self.assertEqual(self.scope.normal_suite_source(self.source),header+'jobs:\n'+full_normal)
+        self.assertEqual(full_normal.count('    - name:')-normal.count('    - name:'),7)
         self.assertEqual(normal.count('    - name:' )-with_summaries.count('    - name:'),3)
         self.assertEqual(with_summaries.count('    - name:' )-original.count('    - name:'),4)
         self.assertEqual(normal.count('      id: engine-summary-'),4)

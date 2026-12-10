@@ -59,8 +59,11 @@ def original_acceptance_source(source):
     import hashlib
     from suite.tests.reviewed_normal_workflow import (
         BUNDLED_CLANG_PROBE_START, _without_bundled_clang_probe, _without_engine_summary_artifacts,
+        _without_engine_branding_control,
         original_normal_oracle_text)
     header,normal=suite_workflow_sections(source)
+    if 'engine-branding-control' in normal:
+        normal=_without_engine_branding_control(normal)
     if normal.count(BUNDLED_CLANG_PROBE_START)!=1:
         raise ValueError('Exactly one reviewed observation tail is required')
     original=_without_engine_summary_artifacts(_without_bundled_clang_probe(normal))
