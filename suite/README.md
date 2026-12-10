@@ -91,21 +91,25 @@ Base는 데이터베이스 URL·현재 연결·등록된 드라이버와 Java �
 ## Windows에서 빌드
 
 PowerShell 7, Python 3.12 이상, .NET SDK 10.0.404, Git과 인터넷 연결이 필요합니다.
-Suite는 .NET Windows Desktop 10.0.15와 고정한 Office 26.8.1.1 x64 입력을 사용합니다.
-공식 배포의 SHA256과 HWP 원본 개발 패키지의 SHA256은 아키텍처별
-`config/runtime.lock.json`과 `config/runtime.arm64.lock.json`에 고정되어 있습니다. 새 작업 폴더와 새 출력 경로를 사용해야 합니다.
+Suite는 .NET Windows Desktop 10.0.15와 Office 26.8.2.2의 x64·ARM64 소스 빌드 ZIP을 사용합니다.
+엔진 ZIP·생산자·receipt와 HWP 원본 개발 패키지의 출처·SHA256은 아키텍처별
+`config/runtime.lock.json`과 `config/runtime.arm64.lock.json`에 고정되어 있습니다.
+새 작업 폴더와 새 출력 경로를 사용해야 합니다. 아래 x64 예제의 인증 다운로드 준비는
+[엔진 입력 안내](engine-build/README.md#build-deadlines-and-authenticated-ingestion)를 따릅니다.
 
 ```powershell
-python -m unittest discover -s suite/tests -v
+python -m suite.scripts.run_unit_checks -s suite/tests -v
 dotnet run --project suite/shell-tests/OpenGeul.Office.Tests.csproj -c Release
-./suite/scripts/build-suite.ps1 -Architecture x64
+./suite/scripts/fetch-source-engine.ps1 -SourceLockPath suite/config/runtime.lock.json -Output .work/source-engine-input
+./suite/scripts/build-suite.ps1 -Architecture x64 -EngineArchive .work/source-engine-input/OpenGeul-Office-engine-x64.zip -EngineReceipt .work/source-engine-input/source-build-receipt.json
 ```
 
-기본 x64 빌드는 MSI를 관리자 설치 이미지로 **추출**하며 사용자 PC에 LibreOffice를
-설치하지 않습니다. MSI의 원래 cabinet에서 선택한 아키텍처의 정확한 File ID를 찾아 VC++ 구성 요소를 app-local로
-준비합니다. 서로 다른 아키텍처나 기존 출력과 충돌하면 거부합니다. Office 런타임은
+현재 두 아키텍처는 인증한 소스 빌드 ZIP을 사용하며 사용자 PC에 LibreOffice를 설치하지 않습니다.
+별도의 `format=msi` 입력 경로는 MSI를 관리자 설치 이미지로 추출하고 원래 cabinet의
+정확한 File ID로 VC++ 구성 요소를 app-local로 준비합니다.
+서로 다른 아키텍처나 기존 출력과 충돌하면 거부합니다. Office 런타임은
 공유하므로 모듈마다 전체 엔진을 중복 배포하지 않습니다.
-ARM64 소스 빌드 ZIP의 인증 다운로드·입력 경로와 빌드 기한·실패 증거는
+x64·ARM64 소스 빌드 ZIP의 인증 다운로드·입력 경로와 빌드 기한·실패 증거는
 [엔진 빌드 안내](engine-build/README.md#build-deadlines-and-authenticated-ingestion)를 참고하세요.
 
 출력 ZIP에는 제품 설정, 모든 파일의 inventory, 런타임 입력·브랜딩 증거, 정확한
