@@ -172,6 +172,9 @@ def composition_failure_events(events):
     """Project the already-returned fixed-case events, retaining no input text."""
     row=dict(eventsKnown=0,eventCountKnown=0,eventCount=0,invalidEventCount=0,
         startCount=0,updateCount=0,endCount=0,beforeInputCount=0,inputCount=0,unknownTypeCount=0,
+        trustedStartCount=0,untrustedStartCount=0,trustedUpdateCount=0,untrustedUpdateCount=0,
+        trustedEndCount=0,untrustedEndCount=0,trustedBeforeInputCount=0,untrustedBeforeInputCount=0,
+        trustedInputCount=0,untrustedInputCount=0,
         trustedCount=0,untrustedCount=0,expectedDataMatchCount=0,sequenceKnown=0,sequenceInvalidCount=0,
         liveActiveKnown=0,liveActive=0,pendingKnown=0,pendingLength=0,pendingExpectedMatch=0,
         committedKnown=0,committedLength=0,committedExpectedMatch=0,combinedKnown=0,combinedExpectedMatch=0)
@@ -187,7 +190,9 @@ def composition_failure_events(events):
             row['invalidEventCount']+=1;continue
         if kind not in kinds:
             row['invalidEventCount']+=1;row['unknownTypeCount']+=1;continue
-        row[kinds[kind]]+=1;row['trustedCount' if trusted else 'untrustedCount']+=1
+        count=kinds[kind];trust='trusted' if trusted else 'untrusted'
+        row[count]+=1;row[trust+'Count']+=1
+        row[trust+count[0].upper()+count[1:]]+=1
         row['expectedDataMatchCount']+=int(data=='한글')
         if kind=='compositionstart':
             row['sequenceInvalidCount']+=int(active);active=True;pending=None
@@ -209,7 +214,7 @@ def composition_failure_events(events):
 
 def composition_failure_packet(observation,*,entries,entry_start,cached_focus,stage_code):
     """Failure-only cached numbers; no new DOM, focus, profile or input calls."""
-    row=dict(schemaVersion=1,diagnosticOnly=1,acceptanceEligible=0,sourceQualified=0,
+    row=dict(schemaVersion=2,diagnosticOnly=1,acceptanceEligible=0,sourceQualified=0,
         stageCode=stage_code,cachedAfterObservation=0,failureInstantObservation=0,
         readCountersKnown=0,readAttemptCount=0,readReturnCount=0,lastReadReturned=0,
         cachedPhaseCode=0,cachedReadOrdinal=0,cachedOverflowKnown=0,cachedOverflow=0,
@@ -238,8 +243,13 @@ def composition_failure_packet(observation,*,entries,entry_start,cached_focus,st
         row.update(cachedAfterObservation=returned,cachedOverflowKnown=returned,
                    lastReadOverflowKnown=observation['lastReadReturned'])
         cached=observation['events']
+        kinds=('Start','Update','End','BeforeInput','Input')
         if (_composition_builtin_dict(cached,len(empty)) and set(cached)==set(empty)
-                and all(type(v) is int and 0<=v<=65536 for v in cached.values())):row.update(cached)
+                and all(type(v) is int and 0<=v<=65536 for v in cached.values())
+                and all(cached['trusted'+kind+'Count']+cached['untrusted'+kind+'Count']
+                    ==cached[kind[0].lower()+kind[1:]+'Count'] for kind in kinds)
+                and all(sum(cached[trust+kind+'Count'] for kind in kinds)==cached[trust+'Count']
+                    for trust in ('trusted','untrusted'))):row.update(cached)
     if (type(entries) is list and len(entries)<=256 and type(entry_start) is int
             and 0<=entry_start<=len(entries)):
         selected=entries[entry_start:];requested=sent=0;agree=True

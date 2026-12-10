@@ -31,6 +31,9 @@ LIVE=[event('compositionstart'),event('compositionupdate','한글')]
 COMMIT=LIVE+[event('compositionend','한글')]
 FOCUS={'foreground':11,'root':11,'focusRoot':11,'layout':0x04120412,
        'visible':True,'enabled':True,'guiFlags':0,'menuOwner':0}
+TRUST_KINDS={'compositionstart':'Start','compositionupdate':'Update','compositionend':'End',
+             'beforeinput':'BeforeInput','input':'Input'}
+TRUST_FIELDS=tuple(trust+kind+'Count' for kind in TRUST_KINDS.values() for trust in ('trusted','untrusted'))
 
 
 class Primary(Exception):
@@ -120,6 +123,73 @@ class Projection(unittest.TestCase):
         return dict(readAttemptCount=1,readReturnCount=1,lastReadReturned=1,cachedPhaseCode=2,
                     cachedReadOrdinal=1,events=IME.composition_failure_events(LIVE))
 
+    def test_each_kind_and_exact_trust_has_one_distinct_numeric_counter(self):
+        for kind,label in TRUST_KINDS.items():
+            for trusted in (True,False):
+                with self.subTest(kind=kind,trusted=trusted):
+                    value=IME.composition_failure_events([event(kind,'SYNTHETIC_PRIVATE',trusted)])
+                    selected=('trusted' if trusted else 'untrusted')+label+'Count'
+                    self.assertEqual({key:value[key] for key in TRUST_FIELDS},
+                                     {key:int(key==selected) for key in TRUST_FIELDS})
+                    self.assertEqual((value['trustedCount'],value['untrustedCount']),(int(trusted),int(not trusted)))
+
+    def test_trust_type_totals_reconcile_with_existing_kind_and_trust_counts(self):
+        rows=[event(kind,trusted=trusted) for kind in TRUST_KINDS for trusted in (True,False)]
+        value=IME.composition_failure_events(rows)
+        for label in TRUST_KINDS.values():
+            self.assertEqual(value['trusted'+label+'Count']+value['untrusted'+label+'Count'],
+                             value[label[0].lower()+label[1:]+'Count'])
+        for trust in ('trusted','untrusted'):
+            self.assertEqual(sum(value[trust+label+'Count'] for label in TRUST_KINDS.values()),value[trust+'Count'])
+
+    def test_invalid_and_unknown_events_never_enter_trust_type_counts(self):
+        rows=[event('unknown'),event('input',trusted=1),event('input',Opaque()),
+              event(Opaque()),event('input','x'*257),Opaque()]
+        value=IME.composition_failure_events(rows)
+        self.assertEqual((value['invalidEventCount'],value['unknownTypeCount']),(6,1))
+        self.assertEqual(sum(value[key] for key in TRUST_FIELDS),0)
+        self.assertEqual((value['trustedCount'],value['untrustedCount']),(0,0))
+
+    def test_histogram_boundaries_preserve_integer_packet_cap_and_closed_v2_shape(self):
+        for count in (0,256,257):
+            observation=self.observation()
+            observation['events']=IME.composition_failure_events([event('input',trusted=False)]*count)
+            raw=IME.composition_failure_packet(observation,entries=[],entry_start=0,cached_focus=FOCUS,stage_code=2)
+            value=json.loads(raw)
+            self.assertEqual(value['schemaVersion'],2)
+            self.assertEqual(value['untrustedInputCount'],count if count<=256 else 0)
+            self.assertTrue(all(type(number) is int for number in value.values()))
+            self.assertLessEqual(len(raw),4096)
+            self.assertEqual((value['acceptanceEligible'],value['sourceQualified']),(0,0))
+        observation=self.observation()
+        for key in TRUST_FIELDS:observation['events'].pop(key)
+        value=json.loads(IME.composition_failure_packet(observation,entries=[],entry_start=0,cached_focus=FOCUS,stage_code=2))
+        self.assertEqual((value['schemaVersion'],value['eventsKnown']),(2,0))
+        self.assertEqual(sum(value[key] for key in TRUST_FIELDS),0)
+
+    def test_malformed_cached_histogram_is_unknown_without_coercion_or_schema_promotion(self):
+        for mutation in ({'trustedStartCount':Opaque()},{'trustedStartCount':True},
+                         {'untrustedInputCount':65537},{'schemaVersion':1}):
+            with self.subTest(fields=tuple(mutation)):
+                observation=self.observation();observation['events'].update(mutation)
+                value=json.loads(IME.composition_failure_packet(observation,entries=[],entry_start=0,
+                    cached_focus=FOCUS,stage_code=2))
+                self.assertEqual((value['schemaVersion'],value['eventsKnown']),(2,0))
+                self.assertEqual(sum(value[key] for key in TRUST_FIELDS),0)
+
+    def test_packet_rejects_each_kind_total_and_both_trust_total_mismatches(self):
+        # Keep the untrusted grand total consistent to isolate each kind guard.
+        mutations=[{'untrusted'+label+'Count':1,'untrustedCount':1} for label in TRUST_KINDS.values()]
+        mutations.extend(({'trustedCount':3},{'untrustedCount':1}))
+        empty=IME.composition_failure_events(None)
+        for mutation in mutations:
+            with self.subTest(fields=tuple(mutation)):
+                observation=self.observation();observation['events'].update(mutation)
+                value=json.loads(IME.composition_failure_packet(observation,entries=[],entry_start=0,
+                    cached_focus=FOCUS,stage_code=2))
+                self.assertEqual({key:value[key] for key in empty},empty)
+                self.assertEqual((value['schemaVersion'],value['readCountersKnown'],value['readReturnCount']),(2,1,1))
+
     def test_no_events_wrong_pending_and_expected_composition_are_distinct(self):
         empty=IME.composition_failure_events([])
         wrong=IME.composition_failure_events([event('compositionstart'),event('compositionupdate','SYNTHETIC_PRIVATE')])
@@ -139,6 +209,8 @@ class Projection(unittest.TestCase):
         self.assertEqual(rows,before)
         self.assertEqual((value['combinedExpectedMatch'],value['pendingExpectedMatch'],value['untrustedCount']),(1,0,1))
         self.assertEqual((value['startCount'],value['updateCount'],value['endCount']),(2,2,1))
+        with self.assertRaisesRegex(AssertionError,'Synthetic or unbounded'):
+            IME.inspect_live_composition(rows,'한글')
 
     def test_nonbuiltin_or_oversized_events_do_not_coerce_values(self):
         class Rows(list):
@@ -187,6 +259,7 @@ class EntryPoint(unittest.TestCase):
             self.assertEqual(result.order.count('read'),2)
             self.assertIn(('observer-close',2,True),result.order)
             value=json.loads((Path(folder)/FIXED).read_bytes())
+            self.assertEqual(value['schemaVersion'],2)
             self.assertEqual((value['stageCode'],value['eventsKnown'],value['eventCount']),(2,1,0))
             self.assertEqual((value['readAttemptCount'],value['readReturnCount'],value['lastReadReturned']),(2,2,1))
             self.assertEqual((value['entryCount'],value['requestedEventsTotal'],value['sentEventsTotal']),(1,12,12))
