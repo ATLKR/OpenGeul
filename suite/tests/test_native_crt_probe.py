@@ -273,7 +273,7 @@ def _compile_windows_serializer(root, source, plan):
                 linkerSha256=link['sha256'],commandProcessorSha256=command['sha256'],
                 testModuleSha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                 **observation,processObservation={key:state[key] for key in ('cleanupReserveMilliseconds','beforeCleanup','cleanup') if key in state}),
-                separators=(',',':')),flush=True)
+                separators=(',',':')),flush=True,file=sys.stderr)
         except BaseException:pass
         redacted=subprocess.TimeoutExpired('owned-native-serializer',60)
         redacted._opengeul_serializer_timeout=state
@@ -666,6 +666,42 @@ class NativeSerializerFixtureTests(unittest.TestCase):
                 self.assertEqual(value['linkerSha256'],plan['link']['sha256'])
                 self.assertNotIn(str(root),payload)
                 self.assertEqual(value['timeoutSeconds'],60)
+
+    def test_timeout_numeric_prefix_survives_profile_language_stdout_redirection(self):
+        import contextlib
+        import io
+        class Private:
+            def __str__(self):raise AssertionError('No private text conversion')
+            def __repr__(self):raise AssertionError('No private text representation')
+        root,source,plan=self.compile_inputs()
+        plan['privateUnrelatedValue']=Private()
+        original=subprocess.TimeoutExpired(Private(),60,output=Private(),stderr=Private())
+        original._opengeul_serializer_timeout={'phase':dict(phaseCode=3,phaseReadStatus=1,objectState=1,executableState=1)}
+        stderr=io.StringIO();compiler_output=root/'compiler.out'
+        with compiler_output.open('w',encoding='utf-8') as stdout,contextlib.redirect_stdout(stdout), \
+                contextlib.redirect_stderr(stderr), \
+                mock.patch.object(sys.modules[__name__],'_serializer_compile_process',side_effect=original) as compiled:
+            with self.assertRaises(subprocess.TimeoutExpired) as caught:
+                _compile_windows_serializer(root,source,plan)
+        self.assertEqual(compiled.call_count,1)
+        self.assertEqual(compiled.call_args.kwargs['timeout'],60)
+        self.assertEqual(caught.exception.cmd,'owned-native-serializer')
+        self.assertIsNot(caught.exception,original)
+        self.assertIsNone(caught.exception.stdout);self.assertIsNone(caught.exception.stderr)
+        self.assertEqual(compiler_output.stat().st_size,0,'Timeout diagnostic must escape caller stdout redirection')
+        lines=stderr.getvalue().splitlines()
+        self.assertTrue(len(lines)==1 and lines[0].startswith('native-serializer-timeout '),
+                        'Closed timeout prefix must remain visible on stderr')
+        value=json.loads(lines[0].split(' ',1)[1])
+        self.assertEqual(set(value),{'schemaVersion','timeoutSeconds','machine','phaseCode','phaseReadStatus',
+            'objectState','executableState','sourceSha256','compilerSha256','linkerSha256',
+            'commandProcessorSha256','testModuleSha256','processObservation'})
+        self.assertEqual((value['timeoutSeconds'],value['phaseCode']),(60,3))
+        for key in ('sourceSha256','compilerSha256','linkerSha256','commandProcessorSha256','testModuleSha256'):
+            self.assertRegex(value[key],r'^[0-9a-f]{64}$')
+        self.assertNotIn(str(root),stderr.getvalue())
+        self.assertNotIn('privateUnrelatedValue',stderr.getvalue())
+        self.assertEqual(value['processObservation'],{})
 
     def test_timeout_phase_read_is_bounded_ordered_and_rejects_links(self):
         observe=self.helper('_serializer_timeout_observation')
