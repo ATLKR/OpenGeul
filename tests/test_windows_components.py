@@ -30,6 +30,7 @@ import equation_dialog_focus
 import menu_clipboard
 import shape_creation_history
 import nested_line_navigation
+import desktop_print_profile
 import stored_lineseg_origin
 import picture_line_segment_owner
 import virtual_picture_layout_admission
@@ -80,7 +81,8 @@ class WindowsComponentsTests(unittest.TestCase):
         helpers = self.helper().configured()['helpers']
         self.assertTrue(name in helpers, 'Native advanced input stager must be included in component helpers')
         self.assertEqual(helpers[name], digest(ROOT/name))
-        self.assertEqual(len(helpers), 110)
+        self.assertEqual(len(helpers), 111)
+        self.assertEqual(helpers[desktop_print_profile.HELPER], digest(ROOT/desktop_print_profile.HELPER))
         skia = 'scripts/native_skia_toolchain.py'
         self.assertEqual(helpers[skia], digest(ROOT/skia))
         prerequisites = {
@@ -961,6 +963,112 @@ class WindowsComponentsTests(unittest.TestCase):
             c.capture('editor', self.payload('editor'), source, out, env=self.env)
         self.assertFalse(out.exists())
 
+    def test_desktop_print_source_inventory_and_public_proof_are_mandatory(self):
+        source = self.source(); c = self.helper()
+        self.assertEqual(desktop_print_profile.SOURCE_FILES, (
+            'apps/studio-host/src/ui/print-dialog.ts',
+            'apps/studio-host/src/ui/print-dialog.test.ts'))
+        self.assertTrue(set(desktop_print_profile.SOURCE_FILES) <= set(c.SOURCE_FILES))
+        config = c.configured()
+        self.assertEqual(config['helpers'][desktop_print_profile.HELPER],
+                         digest(ROOT/desktop_print_profile.HELPER))
+        _, contract = c.source_contract(source, config)
+        for name in desktop_print_profile.SOURCE_FILES:
+            self.assertEqual(contract['desktopPrintProfile']['afterSha256'][name], digest(source/name))
+        ledger_path = source/'.opengeul-overlay.json'
+        ledger = json.loads(ledger_path.read_bytes()); ledger.pop('desktopPrintProfile')
+        write_json(ledger_path, ledger)
+        out = self.root/'missing-desktop-print-proof'
+        with self.assertRaises(ValueError):
+            c.capture('editor', self.payload('editor'), source, out, env=self.env)
+        self.assertFalse(out.exists())
+
+    def test_desktop_print_capture_rejects_forged_proof_and_missing_or_rehashed_source(self):
+        source = self.source(); c = self.helper(); payload = self.payload('editor')
+        ledger_path = source/'.opengeul-overlay.json'
+        original = json.loads(ledger_path.read_bytes())
+        inputs = {name:(source/name).read_bytes() for name in desktop_print_profile.SOURCE_FILES}
+        cases = ['before', 'after', 'helper', 'extra-proof']
+        cases += [kind+':'+name for name in inputs
+                  for kind in ('missing-source', 'unreviewed-source', 'coherent-mutated-source', 'symlink-source')]
+        for index, change in enumerate(cases):
+            for name, data in inputs.items():
+                path = source/name
+                if path.is_symlink(): path.unlink()
+                path.write_bytes(data)
+            ledger = copy.deepcopy(original); proof = ledger['desktopPrintProfile']
+            if change == 'before': proof['beforeSha256'][next(iter(inputs))] = '0'*64
+            elif change == 'after': proof['afterSha256'][next(iter(inputs))] = '0'*64
+            elif change == 'helper': proof['helperSha256'] = '0'*64
+            elif change == 'extra-proof': proof['optional'] = True
+            else:
+                kind, name = change.split(':', 1)
+                if kind == 'missing-source': (source/name).unlink()
+                elif kind == 'symlink-source':
+                    target = self.root/('owned-print-source-'+str(index)); target.write_bytes(inputs[name])
+                    (source/name).unlink(); (source/name).symlink_to(target)
+                else:
+                    (source/name).write_bytes(inputs[name]+b'// unreviewed print replacement\n')
+                    if kind == 'coherent-mutated-source': proof['afterSha256'][name] = digest(source/name)
+            write_json(ledger_path, ledger); out = self.root/('invalid-desktop-print-'+str(index))
+            with self.subTest(change=change), self.assertRaises((ValueError, FileNotFoundError)):
+                c.capture('editor', payload, source, out, env=self.env)
+            self.assertFalse(out.exists())
+
+    def test_matching_components_cannot_omit_desktop_print_proof_or_source(self):
+        folders = self.pair()
+        originals = {role:json.loads((folder/'provenance.json').read_bytes())
+                     for role, folder in folders.items()}
+        self.assertEqual(originals['editor']['source']['desktopPrintProfile'],
+                         originals['cli']['source']['desktopPrintProfile'])
+        for change in ('proof', *desktop_print_profile.SOURCE_FILES):
+            for role, folder in folders.items():
+                value = copy.deepcopy(originals[role])
+                if change == 'proof': value['source'].pop('desktopPrintProfile')
+                else: value['source']['preparedFiles'].pop(change)
+                write_json(folder/'provenance.json', value)
+            with self.subTest(change=change): self.assert_rejected_without_outputs(folders)
+
+    def test_matching_components_reject_desktop_print_forgery_and_default_screen_pin(self):
+        folders = self.pair()
+        originals = {role:json.loads((folder/'provenance.json').read_bytes())
+                     for role, folder in folders.items()}
+        cases = ['before', 'after', 'helper', 'coherent-unreviewed', 'original-screen-pin']
+        cases += ['observed-hash:'+name for name in desktop_print_profile.SOURCE_FILES]
+        for change in cases:
+            for role, folder in folders.items():
+                value = copy.deepcopy(originals[role]); proof = value['source']['desktopPrintProfile']
+                name = desktop_print_profile.DIALOG
+                if change == 'before': proof['beforeSha256'][name] = '0'*64
+                elif change == 'after': proof['afterSha256'][name] = '0'*64
+                elif change == 'helper': proof['helperSha256'] = '0'*64
+                elif change.startswith('observed-hash:'):
+                    value['source']['preparedFiles'][change.split(':', 1)[1]] = '0'*64
+                else:
+                    legacy = (desktop_print_profile.INPUT_SOURCE_SHA256[name] if change == 'original-screen-pin'
+                              else hashlib.sha256(b'owned unreviewed print fixture\n').hexdigest())
+                    proof['afterSha256'][name] = legacy; value['source']['preparedFiles'][name] = legacy
+                write_json(folder/'provenance.json', value)
+            with self.subTest(change=change): self.assert_rejected_without_outputs(folders)
+
+    def test_rehashed_public_ledger_cannot_drop_or_replace_desktop_print_source_proof(self):
+        folders = self.pair(); parity_path = folders['editor']/'source-parity.json'
+        original_parity = json.loads(parity_path.read_bytes())
+        originals = {role:json.loads((folder/'provenance.json').read_bytes())
+                     for role, folder in folders.items()}
+        for change in ('missing', 'mismatch'):
+            parity = copy.deepcopy(original_parity)
+            if change == 'missing': parity.pop('desktopPrintProfile')
+            else: parity['desktopPrintProfile']['helperSha256'] = '0'*64
+            write_json(parity_path, parity)
+            for role, folder in folders.items():
+                value = copy.deepcopy(originals[role]); value['source']['ledgerSha256'] = digest(parity_path)
+                if role == 'editor':
+                    value['files']['source-parity.json'] = {'size':parity_path.stat().st_size, 'sha256':digest(parity_path)}
+                write_json(folder/'provenance.json', value)
+            with self.subTest(change=change):
+                self.assert_rejected_without_outputs(folders, 'Desktop print source/ledger proof mismatch')
+
     def test_nested_line_capture_rejects_forged_proof_and_missing_or_rehashed_source(self):
         source = self.source(); c = self.helper(); payload = self.payload('editor')
         ledger_path = source/'.opengeul-overlay.json'
@@ -1263,6 +1371,18 @@ class WindowsComponentsTests(unittest.TestCase):
         nested_proof = {'beforeSha256':dict(nested_line_navigation.INPUT_SOURCE_SHA256),
                         'afterSha256':nested_output,
                         'helperSha256':digest(ROOT/nested_line_navigation.HELPER)}
+        for name in desktop_print_profile.SOURCE_FILES:
+            path = source/name
+            if not path.is_file():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'owned desktop print transport source fixture\n')
+        print_output = {name:digest(source/name) for name in desktop_print_profile.SOURCE_FILES}
+        print_override = patch.object(desktop_print_profile, 'OUTPUT_SOURCE_SHA256', print_output)
+        print_override.start(); self.addCleanup(print_override.stop)
+        self.print_reference_path = self.root/'desktop-print-fixture-reference.json'
+        write_json(self.print_reference_path, print_output)
+        print_proof = {'beforeSha256':dict(desktop_print_profile.INPUT_SOURCE_SHA256),
+                       'afterSha256':print_output, 'helperSha256':digest(ROOT/desktop_print_profile.HELPER)}
         stored_output = {name:digest(source/name) for name in stored_lineseg_origin.SOURCE_FILES}
         stored_override = patch.object(stored_lineseg_origin, 'OUTPUT_SOURCE_SHA256', stored_output)
         stored_override.start(); self.addCleanup(stored_override.stop)
@@ -1328,6 +1448,7 @@ class WindowsComponentsTests(unittest.TestCase):
                   'menuClipboardPaste': menu_proof,
                   'shapeCreationHistory': shape_proof,
                   'nestedLineNavigation': nested_proof,
+                  'desktopPrintProfile': print_proof,
                   'storedLineSegmentOrigin': stored_proof,
                   'pictureLineSegmentOwner': picture_proof,
                   'virtualPictureLayoutAdmission': virtual_proof,
@@ -1410,7 +1531,7 @@ class WindowsComponentsTests(unittest.TestCase):
         # A subprocess cannot inherit a Python fixture constant. Substitute only
         # that immutable test input, then run the unchanged public argparse path.
         return [sys.executable, '-c',
-                "import json,runpy,sys,native_source_contract,com_source_contract,pdf_search_text,pdf_font_resolution,menu_clipboard,shape_creation_history,nested_line_navigation,stored_lineseg_origin,picture_line_segment_owner,virtual_picture_layout_admission,hwpx_persistence_verification,equation_dialog_focus,renderer_font_candidates;from pathlib import Path;"
+                "import json,runpy,sys,native_source_contract,com_source_contract,pdf_search_text,pdf_font_resolution,menu_clipboard,shape_creation_history,nested_line_navigation,stored_lineseg_origin,picture_line_segment_owner,virtual_picture_layout_admission,hwpx_persistence_verification,equation_dialog_focus,renderer_font_candidates,desktop_print_profile;from pathlib import Path;"
                 "native_source_contract.REFERENCE=json.loads(Path(sys.argv[1]).read_text());"
                 "com_source_contract.REFERENCE=json.loads(Path(sys.argv[2]).read_text());"
                 "pdf_fixture=json.loads(Path(sys.argv[3]).read_text());"
@@ -1429,11 +1550,12 @@ class WindowsComponentsTests(unittest.TestCase):
                 "pdf_font_resolution.OUTPUT_SOURCE_SHA256=font_fixture['after'];"
                 "equation_dialog_focus.OUTPUT_SOURCE_SHA256=json.loads(Path(sys.argv[12]).read_text());"
                 "renderer_font_candidates.OUTPUT_SOURCE_SHA256=json.loads(Path(sys.argv[13]).read_text());"
-                "sys.argv=sys.argv[14:];runpy.run_path(sys.argv[0],run_name='__main__')",
+                "desktop_print_profile.OUTPUT_SOURCE_SHA256=json.loads(Path(sys.argv[14]).read_text());"
+                "sys.argv=sys.argv[15:];runpy.run_path(sys.argv[0],run_name='__main__')",
                 str(self.native_reference_path),str(self.com_reference_path),str(self.pdf_reference_path),
                 str(self.menu_reference_path),str(self.shape_reference_path),str(self.nested_reference_path),
                 str(self.stored_reference_path),str(self.picture_reference_path),str(self.virtual_reference_path),
-                str(self.persistence_reference_path),str(self.pdf_font_reference_path),str(self.focus_reference_path),str(self.renderer_reference_path),str(HELPER),*arguments]
+                str(self.persistence_reference_path),str(self.pdf_font_reference_path),str(self.focus_reference_path),str(self.renderer_reference_path),str(self.print_reference_path),str(HELPER),*arguments]
 
     def payload(self, role, architecture='x64'):
         target = self.root/(role+'-payload')

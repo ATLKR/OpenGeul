@@ -70,6 +70,10 @@ class PrepareNativeManifestTests(unittest.TestCase):
         self.nested_navigation = nested_navigation.start()
         self.nested_navigation.return_value = {'testFixture': 'path-owned nested line navigation'}
         self.addCleanup(nested_navigation.stop)
+        desktop_print = patch.object(prepare_upstream, 'apply_desktop_print_profile')
+        self.desktop_print = desktop_print.start()
+        self.desktop_print.return_value = {'testFixture': 'explicit portable Print profile'}
+        self.addCleanup(desktop_print.stop)
         # 전체 vendor/shim 무결성은 test_native_activation에서 별도로 검사한다.
         activation = patch.object(prepare_upstream, 'apply_native_activation')
         self.activation = activation.start()
@@ -345,6 +349,23 @@ pub fn layer_trees_to_pdf_with_annotations(
     def test_nested_line_preparation_failure_cannot_publish_a_source_ledger(self):
         self.nested_navigation.side_effect = ValueError('Unreviewed nested cursor input')
         with self.assertRaisesRegex(ValueError, 'Unreviewed nested cursor input'):
+            prepare_upstream.patch(self.source, '1.1.5')
+        self.assertFalse((self.source/'.opengeul-overlay.json').exists())
+
+    def test_desktop_print_profile_is_required_before_source_ledger(self):
+        def print_boundary(source):
+            self.equation_focus.assert_called_once_with(source)
+            self.assertFalse((source/'.opengeul-overlay.json').exists())
+            return self.desktop_print.return_value
+        self.desktop_print.side_effect = print_boundary
+        prepare_upstream.patch(self.source, '1.1.5')
+        self.desktop_print.assert_called_once_with(self.source)
+        ledger = json.loads((self.source/'.opengeul-overlay.json').read_bytes())
+        self.assertEqual(ledger['desktopPrintProfile'], self.desktop_print.return_value)
+
+    def test_desktop_print_profile_failure_cannot_publish_a_source_ledger(self):
+        self.desktop_print.side_effect = ValueError('Unreviewed desktop print source')
+        with self.assertRaisesRegex(ValueError, 'Unreviewed desktop print source'):
             prepare_upstream.patch(self.source, '1.1.5')
         self.assertFalse((self.source/'.opengeul-overlay.json').exists())
 

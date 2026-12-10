@@ -29,6 +29,7 @@ import equation_dialog_focus
 import menu_clipboard
 import shape_creation_history
 import nested_line_navigation
+import desktop_print_profile
 import stored_lineseg_origin
 import picture_line_segment_owner
 import virtual_picture_layout_admission
@@ -82,7 +83,7 @@ COPIED_OVERLAYS = {
     'third_party/rhwp/src/parser/hwpx/opengeul_namespaces.rs': 'overlay/hwpx_namespaces.rs',
     'third_party/rhwp/rhwp-studio/src/engine/opengeul-composition-final.ts': 'overlay/composition-final.ts',
 }
-SOURCE_FILES = tuple(sorted(set(COPIED_OVERLAYS) | set(pdf_search_text.SOURCE_FILES) | set(pdf_font_resolution.SOURCE_FILES) | set(equation_dialog_focus.SOURCE_FILES) | set(menu_clipboard.SOURCE_FILES) | set(shape_creation_history.SOURCE_FILES) | set(nested_line_navigation.SOURCE_FILES) | set(stored_lineseg_origin.SOURCE_FILES) | set(picture_line_segment_owner.SOURCE_FILES) | set(virtual_picture_layout_admission.SOURCE_FILES) | set(hwpx_persistence_verification.SOURCE_FILES) | set(renderer_font_candidates.SOURCE_FILES) | {
+SOURCE_FILES = tuple(sorted(set(COPIED_OVERLAYS) | set(pdf_search_text.SOURCE_FILES) | set(pdf_font_resolution.SOURCE_FILES) | set(equation_dialog_focus.SOURCE_FILES) | set(menu_clipboard.SOURCE_FILES) | set(shape_creation_history.SOURCE_FILES) | set(nested_line_navigation.SOURCE_FILES) | set(desktop_print_profile.SOURCE_FILES) | set(stored_lineseg_origin.SOURCE_FILES) | set(picture_line_segment_owner.SOURCE_FILES) | set(virtual_picture_layout_admission.SOURCE_FILES) | set(hwpx_persistence_verification.SOURCE_FILES) | set(renderer_font_candidates.SOURCE_FILES) | {
     com_source_contract.LEDGER_PATH,
     'third_party/rhwp/src/main.rs', 'third_party/rhwp/src/mcp_serve.rs',
     native_source_contract.LEDGER_PATH,
@@ -409,6 +410,10 @@ def validate_ledger(ledger: dict, contract: dict, config: dict) -> None:
     if not isinstance(nested_proof, dict) or ledger.get('nestedLineNavigation') != nested_proof:
         raise ValueError('Nested line navigation source/ledger proof mismatch')
     nested_line_navigation.validate_contract(nested_proof, contract['preparedFiles'], config['helpers'])
+    print_proof = contract.get('desktopPrintProfile')
+    if not isinstance(print_proof, dict) or ledger.get('desktopPrintProfile') != print_proof:
+        raise ValueError('Desktop print source/ledger proof mismatch')
+    desktop_print_profile.validate_contract(print_proof, contract['preparedFiles'], config['helpers'])
     stored_proof = contract.get('storedLineSegmentOrigin')
     if not isinstance(stored_proof, dict) or ledger.get('storedLineSegmentOrigin') != stored_proof:
         raise ValueError('Stored line segment origin source/ledger proof mismatch')
@@ -507,6 +512,7 @@ def source_contract(source: Path, config: dict) -> tuple[bytes, dict]:
                 'menuClipboardPaste': ledger.get('menuClipboardPaste'),
                 'shapeCreationHistory':ledger.get('shapeCreationHistory'),
                 'nestedLineNavigation':ledger.get('nestedLineNavigation'),
+                'desktopPrintProfile':ledger.get('desktopPrintProfile'),
                 'storedLineSegmentOrigin':ledger.get('storedLineSegmentOrigin'),
                 'pictureLineSegmentOwner':ledger.get('pictureLineSegmentOwner'),
                 'virtualPictureLayoutAdmission':ledger.get('virtualPictureLayoutAdmission'),
@@ -723,7 +729,7 @@ def validate_component(folder: Path, role: str, current: dict, config: dict, *, 
         payload = {name.removeprefix('payload/'): record for name, record in content.items() if name.startswith('payload/')}
         validate_payload(folder/'payload', role, payload, architecture)
     contract = value['source']
-    if (not isinstance(contract, dict) or set(contract) != {'ledgerSha256','preparedFiles','coreSourceFiles','nativeTests','namespacePatch','wasmRebuild','compositionTextSha256','nativeActivation','comWorker','pdfSearchText','pdfFontResolution','equationDialogFocus','menuClipboardPaste','shapeCreationHistory','nestedLineNavigation','storedLineSegmentOrigin','pictureLineSegmentOwner','virtualPictureLayoutAdmission','hwpxPersistenceVerification','rendererFontCandidates'}
+    if (not isinstance(contract, dict) or set(contract) != {'ledgerSha256','preparedFiles','coreSourceFiles','nativeTests','namespacePatch','wasmRebuild','compositionTextSha256','nativeActivation','comWorker','pdfSearchText','pdfFontResolution','equationDialogFocus','menuClipboardPaste','shapeCreationHistory','nestedLineNavigation','desktopPrintProfile','storedLineSegmentOrigin','pictureLineSegmentOwner','virtualPictureLayoutAdmission','hwpxPersistenceVerification','rendererFontCandidates'}
             or any(not isinstance(contract[key], str) or not SHA.fullmatch(contract[key]) for key in ('ledgerSha256','compositionTextSha256'))):
         raise ValueError('Invalid prepared source contract')
     _hashes(contract['preparedFiles'], set(SOURCE_FILES) | set(NATIVE_FILES))
@@ -749,6 +755,7 @@ def validate_component(folder: Path, role: str, current: dict, config: dict, *, 
     menu_clipboard.validate_contract(contract['menuClipboardPaste'], contract['preparedFiles'], config['helpers'],shape_required=True)
     shape_creation_history.validate_contract(contract['shapeCreationHistory'],contract['preparedFiles'],config['helpers'])
     nested_line_navigation.validate_contract(contract['nestedLineNavigation'], contract['preparedFiles'], config['helpers'])
+    desktop_print_profile.validate_contract(contract['desktopPrintProfile'], contract['preparedFiles'], config['helpers'])
     stored_lineseg_origin.validate_contract(contract['storedLineSegmentOrigin'], contract['preparedFiles'], config['helpers'])
     picture_line_segment_owner.validate_contract(contract['pictureLineSegmentOwner'], contract['preparedFiles'], config['helpers'])
     virtual_picture_layout_admission.validate_contract(contract['virtualPictureLayoutAdmission'], contract['preparedFiles'], config['helpers'])
