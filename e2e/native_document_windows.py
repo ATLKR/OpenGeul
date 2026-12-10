@@ -98,6 +98,15 @@ class OwnedDocumentWindows:
     def _bind(self, key, page, row):
         if key in self.pages or row['hwnd'] in self.windows:
             raise AssertionError('Page/HWND mapping is duplicate')
+        # CDP defaults emulate every page as focused; native ownership needs actual focus.
+        cdp = self.session.context.new_cdp_session(page)
+        try:
+            cdp.send('Emulation.setFocusEmulationEnabled', {'enabled': False})
+        except BaseException:
+            try: cdp.detach()
+            except BaseException: pass
+            raise
+        cdp.detach()
         self.pages[key] = page
         window = BoundDocumentWindow(self, key, page, row)
         self.windows[row['hwnd']] = window

@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "file": "native_document_windows.py",
+  "beforeBytes": 26364,
+  "beforeSha256": "f4d7967617d5dbddad6fd152be9047b212fa6d8d00d6fa62d72c0fd62e9b72ba",
+  "afterBytes": 26742,
+  "afterSha256": "78d5ef457723a91198084d91fd464d74380065c3cad2df3d68825e0e702c87b3",
+  "hunks": [
+    {
+      "afterStart": 100,
+      "beforeLines": [
+        "        self.pages[key] = page\n"
+      ],
+      "afterLines": [
+        "        # CDP defaults emulate every page as focused; native ownership needs actual focus.\n",
+        "        cdp = self.session.context.new_cdp_session(page)\n",
+        "        try:\n",
+        "            cdp.send('Emulation.setFocusEmulationEnabled', {'enabled': False})\n",
+        "        except BaseException:\n",
+        "            try: cdp.detach()\n",
+        "            except BaseException: pass\n",
+        "            raise\n",
+        "        cdp.detach()\n",
+        "        self.pages[key] = page\n"
+      ]
+    }
+  ]
+}
