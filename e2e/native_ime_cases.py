@@ -11,7 +11,7 @@ from pathlib import Path
 
 from windows_ime import (WindowsKeyboard,MicrosoftKoreanTsfIme,CompositionObserver,
     require_korean_prerequisites,inspect_composition,inspect_cancelled_composition,
-    inspect_live_composition,inspect_mode_probe)
+    inspect_live_composition,inspect_mode_probe,composition_failure_events,composition_failure_packet)
 
 IME_CHECKS=('actual-Microsoft-profile','physical-ascii-korean-switch','trusted-composition-commit',
             'selected-replacement','single-undo-redo','actual-os-cancel-preserves-body-selection-history',
@@ -195,17 +195,46 @@ class NativeImeCases:
             keyboard.send(['A','S','C','I','I','SPACE','B','A','S','E','SPACE'],language=0x0412)
             self._ime_set_mode_by_key(ime,True,current)
             observer=CompositionObserver(current.page,keyboard)
+            observation=dict(readAttemptCount=0,readReturnCount=0,lastReadReturned=0,
+                             cachedPhaseCode=0,cachedReadOrdinal=0,events=None)
+            entry_start=-1;stage=1
+            try:
+                if type(keyboard.entries) is list and len(keyboard.entries)<=256:entry_start=len(keyboard.entries)
+            except BaseException:pass
+            def observed():
+                try:
+                    observation['readAttemptCount']=min(observation['readAttemptCount']+1,65535)
+                    observation['lastReadReturned']=0
+                except BaseException:pass
+                rows=observer.read()
+                try:
+                    observation.update(readReturnCount=min(observation['readReturnCount']+1,65535),lastReadReturned=1,
+                        cachedPhaseCode=stage,cachedReadOrdinal=observation['readAttemptCount'],events=None)
+                    observation['events']=composition_failure_events(rows)
+                except BaseException:pass
+                return rows
             try:
                 keyboard.send(list('gksrmf'),language=0x0412)
-                until(lambda: inspect_live_composition(observer.read(),'한글'),timeout=10,
+                stage=2
+                until(lambda: inspect_live_composition(observed(),'한글'),timeout=10,
                       pump=lambda seconds:current.page.wait_for_timeout(seconds*1000))
                 # A real OS navigation key asks the installed IME to commit.
+                stage=3
                 keyboard.send(['RIGHT'],language=0x0412)
-                events=until(lambda: inspect_composition(observer.read(),'한글'),timeout=10,
+                stage=4
+                events=until(lambda: inspect_composition(observed(),'한글'),timeout=10,
                              pump=lambda seconds:current.page.wait_for_timeout(seconds*1000))
+                stage=5
                 self._ime_receipt('actual-gksrmf-commit.json',{
-                    'source':keyboard.binding,'inspection':events,'events':observer.read(),
+                    'source':keyboard.binding,'inspection':events,'events':observed(),
                     'OSKeys':keyboard.entries,'IME':ime.records,'sourceQualified':False})
+            except BaseException:
+                try:
+                    data=composition_failure_packet(observation,entries=keyboard.entries,entry_start=entry_start,
+                                                    cached_focus=keyboard.last_observation,stage_code=stage)
+                    with (self.folder/'ime-composition-failure.numeric.json').open('xb') as stream:stream.write(data)
+                except BaseException:pass
+                raise
             finally:observer.close()
             self.checked('trusted-composition-commit')
             self._ime_set_mode_by_key(ime,False,current)

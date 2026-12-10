@@ -164,6 +164,109 @@ def inspect_live_composition(events,expected):
     return {'pending':pending,'committed':''.join(committed),'events':len(events)}
 
 
+def _composition_builtin_dict(value,limit):
+    return type(value) is dict and len(value)<=limit and all(type(key) is str for key in value)
+
+
+def composition_failure_events(events):
+    """Project the already-returned fixed-case events, retaining no input text."""
+    row=dict(eventsKnown=0,eventCountKnown=0,eventCount=0,invalidEventCount=0,
+        startCount=0,updateCount=0,endCount=0,beforeInputCount=0,inputCount=0,unknownTypeCount=0,
+        trustedCount=0,untrustedCount=0,expectedDataMatchCount=0,sequenceKnown=0,sequenceInvalidCount=0,
+        liveActiveKnown=0,liveActive=0,pendingKnown=0,pendingLength=0,pendingExpectedMatch=0,
+        committedKnown=0,committedLength=0,committedExpectedMatch=0,combinedKnown=0,combinedExpectedMatch=0)
+    if type(events) is not list or len(events)>256:return row
+    row.update(eventCountKnown=1,eventCount=len(events))
+    kinds={'compositionstart':'startCount','compositionupdate':'updateCount','compositionend':'endCount',
+           'beforeinput':'beforeInputCount','input':'inputCount'}
+    active=False;pending=None;committed=''
+    for event in events:
+        if not _composition_builtin_dict(event,16):row['invalidEventCount']+=1;continue
+        kind=event.get('type');trusted=event.get('isTrusted');data=event.get('data')
+        if type(kind) is not str or type(trusted) is not bool or type(data) is not str or len(data)>256:
+            row['invalidEventCount']+=1;continue
+        if kind not in kinds:
+            row['invalidEventCount']+=1;row['unknownTypeCount']+=1;continue
+        row[kinds[kind]]+=1;row['trustedCount' if trusted else 'untrustedCount']+=1
+        row['expectedDataMatchCount']+=int(data=='한글')
+        if kind=='compositionstart':
+            row['sequenceInvalidCount']+=int(active);active=True;pending=None
+        elif kind=='compositionupdate':
+            row['sequenceInvalidCount']+=int(not active)
+            if active:pending=data
+        elif kind=='compositionend':
+            row['sequenceInvalidCount']+=int(not active)
+            if active:active=False;pending=None;committed+=data
+    known=int(row['invalidEventCount']==0)
+    row.update(eventsKnown=known,sequenceKnown=known)
+    if known and row['sequenceInvalidCount']==0:
+        row.update(liveActiveKnown=1,liveActive=int(active),pendingKnown=int(pending is not None),
+            pendingLength=len(pending) if pending is not None else 0,pendingExpectedMatch=int(pending=='한글'),
+            committedKnown=1,committedLength=len(committed),committedExpectedMatch=int(committed=='한글'),
+            combinedKnown=1,combinedExpectedMatch=int(committed+(pending or '')=='한글'))
+    return row
+
+
+def composition_failure_packet(observation,*,entries,entry_start,cached_focus,stage_code):
+    """Failure-only cached numbers; no new DOM, focus, profile or input calls."""
+    row=dict(schemaVersion=1,diagnosticOnly=1,acceptanceEligible=0,sourceQualified=0,
+        stageCode=stage_code,cachedAfterObservation=0,failureInstantObservation=0,
+        readCountersKnown=0,readAttemptCount=0,readReturnCount=0,lastReadReturned=0,
+        cachedPhaseCode=0,cachedReadOrdinal=0,cachedOverflowKnown=0,cachedOverflow=0,
+        lastReadOverflowKnown=0,lastReadOverflow=0,entriesKnown=0,entryCount=0,
+        countFieldsKnownCount=0,entryCountsKnown=0,requestedEventsTotal=0,sentEventsTotal=0,
+        countAgreementKnown=0,allRequestedSentAgree=0,cachedFocusKnown=0,cachedFocusIsFailureInstant=0,
+        cachedForegroundRootMatch=0,cachedFocusRootMatch=0,cachedKoreanLayout=0,
+        cachedVisible=0,cachedEnabled=0,cachedGuiIdle=0)
+    if type(stage_code) is not int or stage_code not in (1,2,3,4,5):raise ValueError()
+    empty=composition_failure_events(None);row.update(empty)
+    keys={'readAttemptCount','readReturnCount','lastReadReturned','cachedPhaseCode','cachedReadOrdinal','events'}
+    if (_composition_builtin_dict(observation,6) and set(observation)==keys
+            and all(type(observation[k]) is int and 0<=observation[k]<=65535 for k in keys-{'events'})
+            and observation['lastReadReturned'] in (0,1) and observation['cachedPhaseCode'] in (0,2,4,5)
+            and observation['readReturnCount']<=observation['readAttemptCount']
+            and observation['lastReadReturned']<=min(1,observation['readReturnCount'])
+            and ((observation['readReturnCount']==0 and observation['cachedPhaseCode']==0
+                  and observation['cachedReadOrdinal']==0)
+                 or (observation['readReturnCount']>0 and 0<observation['cachedPhaseCode']<=stage_code
+                     and observation['readReturnCount']<=observation['cachedReadOrdinal']<=observation['readAttemptCount']))
+            and (not observation['lastReadReturned'] or observation['cachedReadOrdinal']==observation['readAttemptCount'])
+            and (observation['lastReadReturned'] or not observation['readReturnCount']
+                 or observation['cachedReadOrdinal']<observation['readAttemptCount'])):
+        row.update({k:observation[k] for k in keys-{'events'}});row['readCountersKnown']=1
+        returned=int(observation['readReturnCount']>0)
+        row.update(cachedAfterObservation=returned,cachedOverflowKnown=returned,
+                   lastReadOverflowKnown=observation['lastReadReturned'])
+        cached=observation['events']
+        if (_composition_builtin_dict(cached,len(empty)) and set(cached)==set(empty)
+                and all(type(v) is int and 0<=v<=65536 for v in cached.values())):row.update(cached)
+    if (type(entries) is list and len(entries)<=256 and type(entry_start) is int
+            and 0<=entry_start<=len(entries)):
+        selected=entries[entry_start:];requested=sent=0;agree=True
+        row.update(entriesKnown=1,entryCount=len(selected))
+        for entry in selected:
+            if not _composition_builtin_dict(entry,16):continue
+            wanted=entry.get('requestedEvents');actual=entry.get('sentEvents')
+            if any(type(value) is not int or not 0<=value<=4096 for value in (wanted,actual)):continue
+            row['countFieldsKnownCount']+=1;requested+=wanted;sent+=actual;agree=agree and wanted==actual
+        if row['countFieldsKnownCount']==len(selected):
+            row.update(entryCountsKnown=1,requestedEventsTotal=requested,sentEventsTotal=sent,
+                       countAgreementKnown=int(bool(selected)),allRequestedSentAgree=int(bool(selected) and agree))
+    if _composition_builtin_dict(cached_focus,24):
+        numbers=[cached_focus.get(k) for k in ('foreground','root','focusRoot','layout','guiFlags','menuOwner')]
+        visible=cached_focus.get('visible');enabled=cached_focus.get('enabled')
+        if (all(type(value) is int and 0<=value<2**64 for value in numbers)
+                and all(numbers[index]>0 for index in (1,2,3)) and numbers[4]<=0xffffffff
+                and type(visible) is bool and type(enabled) is bool):
+            foreground,root,focus_root,layout,flags,menu=numbers
+            row.update(cachedFocusKnown=1,cachedForegroundRootMatch=int(foreground==root),
+                cachedFocusRootMatch=int(focus_root==root),cachedKoreanLayout=int(layout&0xffff==0x0412),
+                cachedVisible=int(visible),cachedEnabled=int(enabled),cachedGuiIdle=int(not (flags&0x1c or menu)))
+    data=json.dumps(row,ensure_ascii=True,allow_nan=False,separators=(',',':')).encode('ascii')
+    if len(data)>4096:raise ValueError()
+    return data
+
+
 def inspect_mode_probe(events,body_text):
     """Initial mode established by real physical gks+RIGHT and exact saved XML.
 
