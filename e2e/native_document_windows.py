@@ -204,16 +204,31 @@ class BoundDocumentWindow:
         focus_rows = None
         focus_read_count = 0
         focus_evaluation_completed = False
+        focus_native = [None, None]
+
+        def native_snapshot():
+            try:
+                from native_focus_snapshot import snapshot
+                return snapshot(self, focus_deadline)
+            except BaseException:
+                return None
 
         def focus_ready():
             nonlocal focus_rows, focus_read_count, focus_evaluation_completed
             focus_read_count += 1
             focus_rows = None
             focus_evaluation_completed = False
-            focus_rows = self.owner._focus_rows()
+            focus_native[:] = [None, None]  # Never attach an earlier attempt's OS reads.
+            focus_native[0] = native_snapshot()
+            try:
+                focus_rows = self.owner._focus_rows()
+            finally:
+                focus_native[1] = native_snapshot()
             focus_evaluation_completed = True
             return require_focus_map(self.key, focus_rows)
 
+        import time
+        focus_deadline = time.monotonic() + 10
         try:
             until(focus_ready, timeout=10,
                   pump=lambda seconds: self.page.wait_for_timeout(seconds*1000))
@@ -222,6 +237,13 @@ class BoundDocumentWindow:
                 from native_document_policy import focus_map_failure_observation
                 self.owner._record('focus-map-failure-numeric', focus_map_failure_observation(
                     self.key, focus_rows, focus_read_count, focus_evaluation_completed))
+            except BaseException:
+                pass
+            try:
+                from native_focus_snapshot import failure_observation
+                numeric = failure_observation(*focus_native, focus_read_count, focus_evaluation_completed)
+                if numeric is not None:
+                    self.owner._record('focus-map-native-around-dom-numeric', numeric)
             except BaseException:
                 pass
             raise

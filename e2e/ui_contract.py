@@ -95,7 +95,7 @@ HELPERS = (
     'e2e/webview_debug.py', 'e2e/requirements.txt',
     'e2e/uia_snapshot.py', 'scripts/releasekit.py', 'scripts/windows_arch.py',
     'scripts/equation_dialog_focus.py', 'scripts/prepare_upstream.py',
-) + NATIVE_TSF_HELPERS
+) + NATIVE_TSF_HELPERS + ('e2e/native_focus_snapshot.py',)
 
 
 def manifest(mode):

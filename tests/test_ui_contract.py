@@ -185,7 +185,7 @@ class UiContractTests(unittest.TestCase):
         self.assertEqual(len(BASELINE_COMMON), 10)
         self.assertEqual(len(BASELINE_NATIVE), 6)
         self.assertEqual(EXPECTED_COUNTS, {'browser': 21, 'native': 42})
-        self.assertEqual(len(HELPERS),41)  # Original34 plus seven explicit native TSF QA dependencies; cases remain21/42.
+        self.assertEqual(len(HELPERS),42)  # Original34 + TSF7 + one focus observer; cases remain21/42.
         self.assertEqual(set(BASELINE_NATIVE_CHECKS),{'test_multiple_windows_use_real_native_creation'})
         for mode in EXPECTED_COUNTS:
             payload, xml = evidence(mode)
@@ -199,11 +199,30 @@ class UiContractTests(unittest.TestCase):
             'e2e/native_tsf_profile/protocol.py','e2e/native_tsf_profile/build.py',
             'suite/e2e/native_compiler_tools.py')
         self.assertEqual(NATIVE_TSF_HELPERS,expected)
-        self.assertEqual(HELPERS[-7:],expected);self.assertEqual(len(HELPERS[:-7]),34)
+        self.assertEqual(HELPERS[34:41],expected);self.assertEqual(len(HELPERS[:34]),34)
+        self.assertEqual(HELPERS[41:],('e2e/native_focus_snapshot.py',))
         for name in expected:
             with self.subTest(name=name):
                 payload,xml=evidence('native');payload['helperSha256'][name]='0'*64
                 with self.assertRaises(ValueError):self.validate(payload,xml,mode='native')
+
+    def test_focus_snapshot_source_is_bound_before_after_and_in_both_payload_modes(self):
+        name = 'e2e/native_focus_snapshot.py'
+        self.assertEqual(HELPERS.count(name), 1)
+        for mode in ('browser', 'native'):
+            for change in ('missing', 'payload', 'before', 'after'):
+                payload, xml = evidence(mode)
+                before = helper_hashes(ROOT)
+                changed = dict(before); changed[name] = '0' * 64
+                if change == 'missing': payload['helperSha256'].pop(name)
+                elif change == 'payload': payload['helperSha256'][name] = '0' * 64
+                elif change == 'before': before = changed
+                with self.subTest(mode=mode, change=change), self.assertRaisesRegex(ValueError, 'helper'):
+                    if change == 'after':
+                        with patch('ui_contract.helper_hashes', return_value=changed):
+                            self.validate(payload, xml, mode=mode, before=before)
+                    else:
+                        self.validate(payload, xml, mode=mode, before=before)
 
     def test_actual_discovered_suite_matches_manifest_without_starting_product(self):
         # Import/discover only. No setUp/browser/Session is executed.

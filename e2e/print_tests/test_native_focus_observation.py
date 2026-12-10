@@ -86,7 +86,7 @@ def exercise(sequence, *, helper_failure=False, writer_failure=False):
         raise primary
 
     def record(operation, value):
-        calls.append('record')
+        if operation != 'focus-map-native-around-dom-numeric': calls.append('record')
         if operation == 'focus-map-failure-numeric' and writer_failure:
             raise KeyboardInterrupt()
         records.append((operation, value))
