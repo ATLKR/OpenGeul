@@ -143,7 +143,7 @@ class ActionContracts(unittest.TestCase):
         state={k:process[k] for k in ('createdFileTime','sessionId','processMachine','nativeMachine','exitCode')}
         probe=SimpleNamespace(user=user,kernel=kernel,dwm=dwm,
             session_id=lambda:1,windows_directory=lambda:r'C:\Windows',
-            census=lambda:({'foregroundHwnd':12,'windows':[copy.deepcopy(window)],'truncated':False},[],True),
+            census=lambda **kwargs:({'foregroundHwnd':12,'windows':[copy.deepcopy(window)],'truncated':False},[],True),
             target=lambda hwnd:copy.deepcopy(target),window=lambda hwnd:copy.deepcopy(window),
             process_identity=lambda handle,pid:copy.deepcopy(raw),
             startup_process_state=lambda handle,pid:copy.deepcopy(state),
@@ -283,7 +283,7 @@ class ActionContracts(unittest.TestCase):
                 probe.identity=lambda:copy.deepcopy(host)
                 post_window={**observed['foreground'],'hwnd':99,'processId':300,'threadId':301,'title':'Program Manager','className':'Progman'}
                 old_census,old_target=probe.census,probe.target
-                def full_census():
+                def full_census(**kwargs):
                     value,errors,ok=({'foregroundHwnd':99,'windows':[post_window],'truncated':False},[],True) if sent else old_census()
                     value=copy.deepcopy(value);row=value['windows'][0]
                     value['windows'].extend({**row,'hwnd':1000+i,'visible':False} for i in range(255))
@@ -336,6 +336,32 @@ class ActionContracts(unittest.TestCase):
             self.assertEqual(sent,[]);self.assertEqual(session.actions,[])
             receipt=json.loads((session.evidence.path/'p24-close-cleanup.json').read_text())
             self.assertEqual(receipt['primaryFailure']['type'],'TimeoutError')
+
+    def test_one_owned_close_then_transient_foreground_uses_only_readiness_queries(self):
+        with tempfile.TemporaryDirectory() as temp:
+            session,observed,process,sent,closed=self.session(temp)
+            clock=pointer_fixture.Clock();clock.now=0.
+            session.budget=m.Budget(clock=clock);deadline=session.budget.deadline
+            with self.image_patches(process):session.close(self.candidate)
+            probe=session.probe;pending=[0,0,99];seen=[]
+            def foreground():
+                value=pending.pop(0) if len(pending)>1 else pending[0]
+                seen.append(value);return value
+            row={**observed['foreground'],'hwnd':99,'title':'Program Manager','className':'Progman'}
+            probe.user.GetForegroundWindow.action=foreground
+            probe.user.EnumWindows.action=lambda callback,_:callback(99,0)
+            probe.callback=lambda callback:callback
+            probe.window=lambda hwnd:copy.deepcopy(row)
+            probe.census=m.Probe.census.__get__(probe)
+            probe.target=lambda hwnd:dict(row,style=0,exStyle=0,rootHwnd=99,ownerHwnd=0,ownerAbsent=True)
+            probe.taskbar=lambda:dict(actualPointHwnd=99,actualRootHwnd=99)
+            screen=SimpleNamespace(width=100,height=100,save=lambda stream,format:stream.write(b'fake-bounded-screen'))
+            with patch.dict('sys.modules',{'PIL':SimpleNamespace(ImageGrab=SimpleNamespace(grab=lambda all_screens:screen))}), \
+                 patch.object(m.time,'sleep',side_effect=clock.pause):session.post_state()
+            self.assertEqual(seen,[0,0,99]);self.assertEqual(clock.pauses,[.05,.05])
+            self.assertEqual((len(sent),session.close_requests,session.pointer_invocations,session.inputs),(1,1,0,0))
+            self.assertEqual(session.budget.deadline,deadline)
+            self.assertFalse(session.summary()['privacyPreparationQualified'])
 
     def test_post_send_primary_timeout_survives_legacy_catch_and_handle_cleanup(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -619,5 +645,104 @@ class ChromeReadRaceContracts(unittest.TestCase):
             self.assertEqual(session.summary()['postCloseTextRecheck']['recovered'],0)
             self.assertTrue(raised.exception.cleanup_failures)
             self.assertEqual(len(sent),1);self.assertFalse(session.summary()['privacyPreparationQualified'])
+
+class PostStateForegroundContracts(unittest.TestCase):
+    def fixture(self, folder, values):
+        clock=pointer_fixture.Clock();clock.now=0.
+        row=dict(hwnd=12,processId=200,threadId=201,title='Program Manager',
+            className='Progman',visible=True,enabled=True,rectangle=[0,0,100,100])
+        calls=[];pending=list(values);user=fixture.FakeDpiAPI()
+        def foreground():
+            value=pending.pop(0) if len(pending)>1 else pending[0]
+            calls.append(('foreground',value));return value
+        user.GetForegroundWindow=foreground
+        user.EnumWindows=lambda callback,_:calls.append(('enumerate',)) or callback(12,0)
+        probe=object.__new__(m.Probe);probe.user=user;probe.callback=lambda callback:callback
+        probe.window=lambda hwnd:calls.append(('window',hwnd)) or copy.deepcopy(row)
+        probe.target=lambda hwnd:calls.append(('target',hwnd)) or dict(row,
+            style=0,exStyle=0,rootHwnd=12,ownerHwnd=0,ownerAbsent=True)
+        probe.taskbar=lambda:calls.append(('taskbar',)) or dict(actualPointHwnd=12,actualRootHwnd=12)
+        evidence=m.Evidence.create(Path(folder)/'capture',Path(folder),max_files=72)
+        session=p.PreparationSession(m,probe,evidence,m.Budget(clock=clock),{},
+            {'status':'privacy-absent-observed'})
+        session.identity_source=lambda:calls.append(('source',)) or {}
+        screen=SimpleNamespace(width=100,height=100,save=lambda stream,format:stream.write(b'fake-bounded-screen'))
+        return session,clock,calls,screen
+
+    def post_state(self, session, clock, screen):
+        with patch.dict('sys.modules',{'PIL':SimpleNamespace(ImageGrab=SimpleNamespace(grab=lambda all_screens:screen))}), \
+             patch.object(m.time,'sleep',side_effect=clock.pause):
+            return session.post_state()
+
+    def test_default_zero_foreground_still_fails_without_window_or_enum_queries(self):
+        with tempfile.TemporaryDirectory() as temp:
+            session,clock,calls,screen=self.fixture(temp,[0])
+            for options in ({},{'allow_transient_foreground':False},{'allow_transient_foreground':1}):
+                calls.clear()
+                with self.assertRaisesRegex(ValueError,'Foreground unavailable/transient'):session.probe.census(**options)
+                self.assertEqual(calls,[('foreground',0)])
+            calls.clear()
+            with self.assertRaises(TypeError):session.probe.census(True)
+            self.assertEqual(calls,[])
+
+    def test_opt_in_zero_is_pending_and_positive_native_query_trace_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as temp:
+            session,clock,calls,screen=self.fixture(temp,[0,12])
+            self.assertIsNone(session.probe.census(allow_transient_foreground=True))
+            self.assertEqual(calls,[('foreground',0)])
+            calls.clear();expected=session.probe.census();original=list(calls);calls.clear()
+            self.assertEqual(session.probe.census(allow_transient_foreground=True),expected)
+            self.assertEqual(calls,original)
+
+    def test_real_post_state_waits_for_nonzero_before_complete_census_and_taskbar(self):
+        with tempfile.TemporaryDirectory() as temp:
+            session,clock,calls,screen=self.fixture(temp,[0,0,12]);deadline=session.budget.deadline
+            self.post_state(session,clock,screen)
+            self.assertEqual(calls[:5],[('foreground',0),('foreground',0),('foreground',12),('window',12),('enumerate',)])
+            self.assertEqual(clock.pauses,[.05,.05]);self.assertEqual(session.budget.deadline,deadline)
+            census=json.loads((session.evidence.path/'p31-post-census.json').read_text())
+            self.assertEqual(census['foregroundHwnd'],12);self.assertTrue(census['enumerationSucceeded'])
+            self.assertEqual((session.close_requests,session.pointer_invocations,session.inputs),(0,0,0))
+            self.assertFalse(session.summary()['privacyPreparationQualified']);self.assertIsNone(session.probe.user.context)
+
+    def test_persistent_zero_is_bounded_and_never_becomes_ready(self):
+        with tempfile.TemporaryDirectory() as temp:
+            session,clock,calls,screen=self.fixture(temp,[0]);deadline=session.budget.deadline
+            with self.assertRaises(TimeoutError):self.post_state(session,clock,screen)
+            self.assertEqual(calls,[('foreground',0)]*101)
+            self.assertTrue(all(0<value<=.05 for value in clock.pauses))
+            self.assertFalse((session.evidence.path/'p31-post-census.json').exists())
+            self.assertEqual(session.budget.deadline,deadline);self.assertIsNone(session.probe.user.context)
+            self.assertEqual((session.close_requests,session.pointer_invocations,session.inputs),(0,0,0))
+
+    def test_foreground_window_and_enumeration_query_failures_are_not_retried(self):
+        for stage in ('foreground','window','enumerate','enum-incomplete','callback'):
+            with self.subTest(stage=stage),tempfile.TemporaryDirectory() as temp:
+                session,clock,calls,screen=self.fixture(temp,[12])
+                def fail():raise OSError('synthetic native query failure')
+                if stage=='foreground':session.probe.user.GetForegroundWindow=lambda:calls.append(('foreground-error',)) or fail()
+                elif stage=='window':session.probe.window=lambda hwnd:calls.append(('window-error',hwnd)) or fail()
+                elif stage=='enumerate':session.probe.user.EnumWindows=lambda *args:calls.append(('enumerate-error',)) or fail()
+                elif stage=='enum-incomplete':session.probe.user.EnumWindows=lambda *args:calls.append(('enumerate-incomplete',)) or False
+                else:
+                    session.probe.user.EnumWindows=lambda callback,_:calls.append(('enumerate',)) or callback(99,0)
+                    window=session.probe.window
+                    session.probe.window=lambda hwnd:window(hwnd) if hwnd==12 else fail()
+                with self.assertRaises((OSError,ValueError)):self.post_state(session,clock,screen)
+                self.assertEqual(sum(row[0].startswith('foreground') for row in calls),1)
+                self.assertEqual(clock.pauses,[]);self.assertFalse(any(row[0]=='taskbar' for row in calls))
+                self.assertIsNone(session.probe.user.context)
+
+    def test_late_positive_census_cannot_spend_the_original_cleanup_reserve(self):
+        with tempfile.TemporaryDirectory() as temp:
+            session,clock,calls,screen=self.fixture(temp,[12]);deadline=session.budget.deadline
+            native=session.probe.user.GetForegroundWindow
+            def late():clock.now=118.;return native()
+            session.probe.user.GetForegroundWindow=late
+            with self.assertRaises(TimeoutError):self.post_state(session,clock,screen)
+            self.assertFalse(any(row[0]=='taskbar' for row in calls))
+            self.assertFalse((session.evidence.path/'p31-post-census.json').exists())
+            self.assertEqual(session.budget.deadline,deadline);self.assertIsNone(session.probe.user.context)
+
 
 if __name__=='__main__':unittest.main()

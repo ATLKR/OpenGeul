@@ -552,9 +552,10 @@ class Probe(legacy.WindowsProbe):
         row['ownerAbsent'] = row['ownerHwnd'] == 0
         return row
 
-    def census(self):
+    def census(self, *, allow_transient_foreground=False):
         foreground = int(self.user.GetForegroundWindow() or 0)
         # A zero result can represent a transient activation, so cannot prove absence.
+        if not foreground and allow_transient_foreground is True:return None
         require(foreground, 'Foreground unavailable/transient')
         rows = [self.window(foreground)]; errors = []; truncated = False
         def callback(hwnd, _):

@@ -8,6 +8,7 @@ import ctypes
 import copy
 import importlib.util
 import io
+import time
 
 WINDOW_FIELDS = ('hwnd', 'processId', 'threadId', 'title', 'className', 'visible', 'enabled', 'rectangle')
 
@@ -155,7 +156,16 @@ class PreparationSession:
         c, probe, out = self.c, self.probe, self.evidence
         self.budget.remaining(3)
         with c.physical_queries(probe, out, 'p33-post-dpi'):
-            census, errors, enumerated = probe.census()
+            # Closing the owned privacy surface may briefly leave no foreground.
+            # Only that pre-enumeration state is pending, never a census error.
+            for sample in range(101):
+                self.budget.remaining(3)
+                observation = probe.census(allow_transient_foreground=True)
+                self.budget.remaining(3)
+                if observation is not None:break
+                if sample < 100:time.sleep(min(.05, self.budget.remaining(3)))
+            else:raise TimeoutError('Post-state foreground readiness observation bound exhausted')
+            census, errors, enumerated = observation
             out.write('p31-post-census', {**census, 'errors': errors, 'enumerationSucceeded': enumerated})
             c.validate_census(census)
             c.require(enumerated and not errors and not census['truncated'], 'Post-state census incomplete')
