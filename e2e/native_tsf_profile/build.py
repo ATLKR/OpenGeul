@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import struct
+import stat
 import subprocess
 import sys
 import time
@@ -38,8 +39,11 @@ MAX_CAPTURE = 1024*1024
 
 
 class BuildError(RuntimeError):
-    def __init__(self, code):
+    def __init__(self, code, *, file_role_code=0, read_guard_code=0, stat_mismatch_mask=0):
         self.code = int(code)
+        self.file_role_code=file_role_code
+        self.read_guard_code=read_guard_code
+        self.stat_mismatch_mask=stat_mismatch_mask
         super().__init__('native_tsf_build_'+str(self.code))
 
 
@@ -74,19 +78,40 @@ def plain(value):
     return path
 
 
-def read(path, cap, check=lambda:None):
-    path=plain(path); check(); before=path.stat()
-    need(path.is_file() and 0 < before.st_size <= cap, 4)
-    identity=lambda st: tuple(getattr(st,n) for n in ('st_dev','st_ino','st_size','st_mtime_ns','st_ctime_ns'))
-    chunks=[]; total=0
+def read(path, cap, check=lambda:None, *, file_role=0):
+    # Roles: 0 unknown/public QA input, 1 native Python, 2 cmd.exe, 3 vswhere.
+    need(type(file_role)is int and 0<=file_role<=3)
+    def require_read(value, guard, mask=0):
+        if not value:raise BuildError(4,file_role_code=file_role,read_guard_code=guard,stat_mismatch_mask=mask)
+    def identity(info, *, same_kind=False):
+        # Windows Python3.12 path ctime is creation; fstat ctime is change time.
+        # Birthtime joins path/FD identities; each API's ctime must remain stable.
+        fields=('st_dev','st_ino','st_size','st_mtime_ns',
+                'st_birthtime_ns' if os.name=='nt' else 'st_ctime_ns')
+        if same_kind and os.name=='nt':fields+=('st_ctime_ns',)
+        try:values=tuple(getattr(info,name) for name in fields)
+        except (AttributeError,TypeError):require_read(False,8)
+        require_read(all(type(v)is int for v in values),8)
+        return values
+    def unchanged(first, second, guard):
+        mask=sum(1<<index for index,(a,b) in enumerate(zip(first,second)) if a!=b)
+        require_read(len(first)==len(second) and mask==0,guard,mask)
+    path=plain(path);check();before=path.stat()
+    require_read(path.is_file(),1)
+    require_read(0<before.st_size<=cap,2)
+    original=identity(before,same_kind=True)
+    chunks=[];total=0
     with path.open('rb') as stream:
-        held=os.fstat(stream.fileno());need(identity(held)==identity(before),4)
+        held=os.fstat(stream.fileno());require_read(stat.S_ISREG(held.st_mode),1)
+        unchanged(identity(before),identity(held),3)
+        held_identity=identity(held,same_kind=True)
         while True:
-            check(); raw=stream.read(min(1024*1024, cap+1-total))
-            if not raw: break
-            total+=len(raw);need(total<=cap,4);chunks.append(raw)
-        need(identity(os.fstat(stream.fileno()))==identity(held),4)
-    check();need(identity(path.stat())==identity(before) and total==before.st_size,4)
+            check();raw=stream.read(min(1024*1024,cap+1-total))
+            if not raw:break
+            total+=len(raw);require_read(total<=cap,7);chunks.append(raw)
+        unchanged(held_identity,identity(os.fstat(stream.fileno()),same_kind=True),4)
+    check();unchanged(original,identity(path.stat(),same_kind=True),5)
+    require_read(total==before.st_size,6)
     return b''.join(chunks)
 
 
@@ -134,8 +159,8 @@ def pe(raw, architecture, *, dll):
     except Exception: raise BuildError(5) from None
 
 
-def image_pin(path, architecture, *, dll=False, check=lambda:None):
-    path=plain(path);raw=read(path,MAX_IMAGE,check)
+def image_pin(path, architecture, *, dll=False, check=lambda:None, file_role=0):
+    path=plain(path);raw=read(path,MAX_IMAGE,check,file_role=file_role)
     result=pe(raw,architecture,dll=dll)
     return {'path':str(path),'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest(),'machine':result['machine']}
 
@@ -195,7 +220,7 @@ def require_prepared(receipt_path, *, architecture, native_python, binding, chec
     expected_checks=dict(compile=1,link=1,exports=1,negativeSmoke=1,retired=1)
     need(type(value['checks'])is dict and value['checks']==expected_checks
          and all(type(v)is int for v in value['checks'].values()),8)
-    need(value['python']==image_pin(native_python,architecture,check=check),8)
+    need(value['python']==image_pin(native_python,architecture,check=check,file_role=1),8)
     library=root/'profile_query.dll'
     need(value['library']==image_pin(library,architecture,dll=True,check=check),8)
     for key,name in (('compiler','cl.exe'),('linker','link.exe')):
@@ -328,7 +353,7 @@ def prepare(architecture, progress=None):
     progress['stageCode']=2
     binding=binding_from_environment(architecture);sources=source_pins(budget.check)
     progress['stageCode']=3
-    python=image_pin(sys.executable,architecture,check=budget.check)
+    python=image_pin(sys.executable,architecture,check=budget.check,file_role=1)
     env=environment();kernel=C.WinDLL('kernel32',use_last_error=True)
     kernel.GetCurrentProcess.argtypes=[];kernel.GetCurrentProcess.restype=C.c_void_p
     kernel.IsWow64Process2.argtypes=[C.c_void_p,C.POINTER(C.c_uint16),C.POINTER(C.c_uint16)]
@@ -337,9 +362,9 @@ def prepare(architecture, progress=None):
     need(kernel.IsWow64Process2(kernel.GetCurrentProcess(),C.byref(process),C.byref(native))
          and process.value==0 and native.value==MACHINES[architecture],9)
     command=plain(Path(env['SystemRoot'])/'System32/cmd.exe')
-    command_pin=image_pin(command,architecture,check=budget.check)
+    command_pin=image_pin(command,architecture,check=budget.check,file_role=2)
     vswhere=plain(Path(env['ProgramFiles(x86)'])/'Microsoft Visual Studio/Installer/vswhere.exe')
-    read(vswhere,16*1024*1024,budget.check)  # vswhere may be x86; it is discovery, never the admitted compiler.
+    read(vswhere,16*1024*1024,budget.check,file_role=3)  # vswhere may be x86; it is discovery, never the admitted compiler.
     progress['stageCode']=4
     runner=NativeRunner()
     component='Microsoft.VisualStudio.Component.VC.Tools.'+('ARM64' if architecture=='arm64' else 'x86.x64')
@@ -364,14 +389,14 @@ def prepare(architecture, progress=None):
     # CMD /s /c needs this additional quoted pair around the owned batch path.
     command_line='"'+str(command)+'" /d /v:off /s /c ""'+str(batch)+'""'
     progress['stageCode']=6
-    need(command_pin==image_pin(command,architecture,check=budget.check),13)
+    need(command_pin==image_pin(command,architecture,check=budget.check,file_role=2),13)
     code,raw=runner.capture(command,command_line,cwd=root,env=env,budget=budget,limit=120,output=root/'compile.capture')
     if code:
         codes=sorted({int(m) for m in re.findall(rb'\b(?:C|LNK)([0-9]{4})\b',raw)})[:16]
         print(json.dumps(dict(schemaVersion=1,buildCode=13,exitCode=code,diagnosticCodes=codes),separators=(',',':')),flush=True)
         raise BuildError(13)
     need(read(root/'compile.phase',16,budget.check).splitlines()==[b'1',b'2',b'3'],13)
-    need(command_pin==image_pin(command,architecture,check=budget.check),13)
+    need(command_pin==image_pin(command,architecture,check=budget.check,file_role=2),13)
     need(hashlib.sha256(read(devcmd,1024*1024,budget.check)).hexdigest()==dev_hash,13)
     for name in tools:
         need(tools[name]==pin_native_tool(binary/(name+'.exe'),architecture,check=budget.check,compiler_mode='msvc'),13)
@@ -386,7 +411,7 @@ def prepare(architecture, progress=None):
     try:smoke=json.loads(raw.decode('ascii'))
     except Exception:raise BuildError(14) from None
     need(code==0 and type(smoke)is dict and smoke==expected and all(type(v)is int for v in smoke.values()),14)
-    need(source_pins(budget.check)==sources and python==image_pin(sys.executable,architecture,check=budget.check)
+    need(source_pins(budget.check)==sources and python==image_pin(sys.executable,architecture,check=budget.check,file_role=1)
          and library_pin==image_pin(library,architecture,dll=True,check=budget.check),15)
     value=dict(schemaVersion=1,architecture=architecture,machine=MACHINES[architecture],binding=binding,sources=sources,
         python=python,library=library_pin,compiler=tools['cl'],linker=tools['link'],exports=sorted(EXPORTS),
@@ -410,7 +435,10 @@ def main():
         print(json.dumps(dict(schemaVersion=1,buildCode=error.code if isinstance(error,BuildError) else 99,
             stageCode=progress['stageCode'],errorTypeCode=1 if isinstance(error,BuildError) else 2 if isinstance(error,OSError) else 3,
             errno=numeric(error.errno) if isinstance(error,OSError) else 0,
-            winerror=numeric(getattr(error,'winerror',None)) if isinstance(error,OSError) else 0),separators=(',',':')),flush=True)
+            winerror=numeric(getattr(error,'winerror',None)) if isinstance(error,OSError) else 0,
+            fileRoleCode=error.file_role_code if isinstance(error,BuildError) else 0,
+            readGuardCode=error.read_guard_code if isinstance(error,BuildError) else 0,
+            statMismatchMask=error.stat_mismatch_mask if isinstance(error,BuildError) else 0),separators=(',',':')),flush=True)
         return 1
     return 0
 

@@ -1,6 +1,8 @@
 """Portable QA build contracts; Windows compile/query proof is separate."""
 import copy
 import importlib.util
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -57,6 +59,64 @@ class NativeTsfBuildTests(unittest.TestCase):
         with mock.patch.object(build.os, 'environ', Synthetic()):
             self.assertEqual(build.environment(), {'SystemRoot':'synthetic', 'PATH':'synthetic'})
         self.assertFalse(set(build.ENV_NAMES) & {'GH_TOKEN','GITHUB_TOKEN','BWS_ACCESS_TOKEN','PROTON_PASS_PERSONAL_ACCESS_TOKEN','PYTHONPATH','PYTHONHOME','CL','_CL_'})
+
+
+    def stat_read(self, *, platform='nt', path_changes=None, fd_changes=None, opened_changes=None, missing_birth=False, file_role=None):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'synthetic';path.write_bytes(b'abc')
+            base=dict(st_dev=11,st_ino=22,st_size=3,st_mtime_ns=40,st_ctime_ns=10,
+                      st_birthtime_ns=10,st_mode=0x8000)
+            before=NS(**base)
+            opened=NS(**{**base,'st_ctime_ns':30,**(opened_changes or {})})
+            after_fd=NS(**{**vars(opened),**(fd_changes or {})})
+            final=NS(**{**base,**(path_changes or {})})
+            if missing_birth:
+                for row in (before,opened,after_fd,final):del row.st_birthtime_ns
+            count=[0];actual_stat=Path.stat
+            def fstat(fd):
+                count[0]+=1
+                return opened if count[0]==1 else after_fd
+            def path_stat(current,*args,**kwargs):
+                if current==path:return final if count[0]>=2 else before
+                return actual_stat(current,*args,**kwargs)
+            with mock.patch.object(build,'plain',lambda value:Path(value)), \
+                 mock.patch.object(build,'os',NS(name=platform,fstat=fstat)), \
+                 mock.patch.object(Path,'stat',path_stat):
+                if file_role is None:return build.read(path,128)
+                return build.read(path,128,file_role=file_role)
+
+    def test_windows_path_creation_ctime_and_fd_change_ctime_are_not_cross_compared(self):
+        self.assertEqual(self.stat_read(),b'abc')
+
+    def test_windows_each_same_kind_ctime_mutation_still_rejects(self):
+        for changed in ({'path_changes':{'st_ctime_ns':11}}, {'fd_changes':{'st_ctime_ns':31}}):
+            with self.subTest(kind=next(iter(changed))),self.assertRaises(build.BuildError):self.stat_read(**changed)
+
+    def test_windows_missing_birth_or_cross_kind_identity_drift_is_rejected(self):
+        with self.assertRaises(build.BuildError):self.stat_read(missing_birth=True)
+        for name,value in (('st_dev',12),('st_ino',23),('st_size',4),('st_mtime_ns',41),('st_birthtime_ns',11)):
+            with self.subTest(field=name),self.assertRaises(build.BuildError):
+                self.stat_read(opened_changes={name:value})
+        for changes in ('path_changes','fd_changes'):
+            with self.subTest(kind=changes),self.assertRaises(build.BuildError):
+                self.stat_read(**{changes:{'st_birthtime_ns':11}})
+
+    def test_posix_retains_cross_kind_ctime_identity(self):
+        with self.assertRaises(build.BuildError):self.stat_read(platform='posix')
+
+    def test_read_failure_records_only_file_role_guard_and_numeric_mismatch_mask(self):
+        with self.assertRaises(build.BuildError) as caught:
+            self.stat_read(fd_changes={'st_ctime_ns':31},file_role=2)
+        error=caught.exception
+        self.assertEqual((error.code,error.file_role_code,error.read_guard_code,error.stat_mismatch_mask),(4,2,4,32))
+        output=io.StringIO()
+        def fail(architecture,progress):progress['stageCode']=3;raise error
+        with mock.patch.object(build,'prepare',fail),mock.patch.object(build.sys,'argv',['build.py','--architecture','x64']),contextlib.redirect_stdout(output):
+            self.assertEqual(build.main(),1)
+        row=json.loads(output.getvalue())
+        self.assertEqual(row,dict(schemaVersion=1,buildCode=4,stageCode=3,errorTypeCode=1,errno=0,winerror=0,
+            fileRoleCode=2,readGuardCode=4,statMismatchMask=32))
+        self.assertTrue(all(type(v)is int for v in row.values()))
 
     def test_native_pe_and_exact_exports_for_both_machines(self):
         for arch, machine in build.MACHINES.items():
