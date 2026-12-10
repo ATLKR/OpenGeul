@@ -87,7 +87,10 @@ class DiagnosticFixtureRetentionTests(unittest.TestCase):
                     self.assertEqual(result['failure'],{'stage':'load-factory','category':'TimeoutError'})
                     self.assertEqual(len(result['finalizationFailures']),2)
                     self.assertEqual(result['cleanupErrorCount'],23)
-                    self.assertEqual(set(result['cleanup']),{'gracefulQualified','forcedTermination','jobEmptyVerified','launcherExitCode','errors','errorsTruncated'})
+                    self.assertEqual(set(result['cleanup']),{'gracefulQualified','forcedTermination','jobEmptyVerified','launcherExitCode','errors','errorsTruncated','desktopLifetime','originalEngine'})
+                    # No registered lease or retained-handle proof was supplied.
+                    self.assertIsNone(result['cleanup']['desktopLifetime'])
+                    self.assertIsNone(result['cleanup']['originalEngine'])
                     self.assertTrue(all(set(e)=={'stage','category'} for e in result['cleanup']['errors']))
                     self.assertEqual(len(result['cleanup']['errors']),16)
                     self.assertTrue(result['cleanup']['errorsTruncated'])
