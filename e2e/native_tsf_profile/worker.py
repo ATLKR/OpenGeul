@@ -65,6 +65,10 @@ def run_query(request, port, dll_path):
         for field, cleanup in (('mappingClosed',port.close_mapping),('dllReleased',port.release_dll),('handlesClosed',port.close_handles)):
             try: row[field]=int(cleanup())
             except BaseException: fail(8)
+        try:
+            diagnostics=port.hook_diagnostics()
+            for key in ('win32ApiCode','win32ErrorKnown','win32Error'): row[key]=diagnostics[key]
+        except BaseException: fail(8)
         try: row['finishedTick']=port.tick()
         except BaseException: fail(9)
     if not request['startedTick'] <= row['finishedTick'] < request['deadlineTick']: fail(10)
@@ -73,6 +77,7 @@ def run_query(request, port, dll_path):
     if row['nativePhase'] != 2 or (row['callbackPid'],row['callbackTid']) != (request['focusPid'],request['focusTid']): fail(7)
     if any(row[key] != 1 for key in ('hookInstalled','dispatchReturned','hookRemoved','quiescent',
             'mappingClosed','dllReleased','handlesClosed','targetCleanupAck')): fail(8)
+    if (row['win32ApiCode'],row['win32ErrorKnown'],row['win32Error'])!=(0,1,0): fail(8)
     row['cleanupAck']=int(row['status']==0)
     return row
 
@@ -102,6 +107,7 @@ class WinPort:
         if os.name != 'nt' or C.sizeof(C.c_void_p) != 8: raise Failure(2)
         self.deadline=deadline;self.handles=[];self.dll=None;self.mapping=0;self.view=0;self.state=None
         self.hook=0;self.config=None;self.target_cleanup=0;self.machine=0
+        self._win32_failure=False;self._win32_api=0;self._win32_known=0;self._win32_error=0
         self.kernel=C.WinDLL('kernel32',use_last_error=True)
         self.user=C.WinDLL('user32',use_last_error=True)
         h=C.c_void_p;u=C.c_uint32;q=C.c_uint64;i=C.c_int32
@@ -135,6 +141,26 @@ class WinPort:
         self.alive();value=self.handle(function(*args));self.alive();return value
     def acquire_slot(self, name, function, *args):
         self.alive();value=function(*args);setattr(self,name,value);self.alive();return value
+    def _observe_hook_result(self, api, succeeded):
+        # WinDLL(use_last_error=True) preserves the native error on this thread.
+        # Read it immediately on documented API failure, before any tick/API call.
+        known,error=1,0
+        if not succeeded:
+            try:
+                value=C.get_last_error()
+                if type(value) is int and 0<=value<2**32: error=value
+                else: known=0
+            except BaseException: known=0
+        if getattr(self,'_win32_failure',False): return
+        self._win32_api=0 if succeeded else api
+        self._win32_known=known;self._win32_error=error
+        self._win32_failure=not succeeded
+    def hook_diagnostics(self):
+        api=getattr(self,'_win32_api',0);known=getattr(self,'_win32_known',0);error=getattr(self,'_win32_error',0)
+        if (type(api) is not int or api not in (0,1,2) or type(known) is not int or known not in (0,1)
+                or type(error) is not int or not 0<=error<2**32 or ((not known or api==0) and error)):
+            api,known,error=0,0,0
+        return dict(win32ApiCode=api,win32ErrorKnown=known,win32Error=error)
     def creation(self, handle, thread=False):
         values=[FileTime() for unused in range(4)]
         fn=self.kernel.GetThreadTimes if thread else self.kernel.GetProcessTimes
@@ -234,7 +260,12 @@ class WinPort:
 
     def install_hook(self, request):
         address=C.cast(self.dll.OpenGeulTsfProfileHook,C.c_void_p)
-        self.acquire_slot('hook',self.user.SetWindowsHookExW,4,address,C.c_void_p(self.dll._handle),request['focusTid'])
+        def invoke():
+            value=self.user.SetWindowsHookExW(4,address,C.c_void_p(self.dll._handle),request['focusTid'])
+            self.hook=value  # Retain acquisition even if diagnostics/budget subsequently fail.
+            self._observe_hook_result(1,bool(value))
+            return value
+        self.acquire_slot('hook',invoke)
         if not self.hook: raise Failure(5)
     def _send(self, hwnd, message, first, second):
         remaining=self.deadline-self.tick()-250
@@ -249,6 +280,7 @@ class WinPort:
         before=self.tick()<self.deadline
         removed=bool(self.user.UnhookWindowsHookEx(self.hook))
         if removed: self.hook=0
+        self._observe_hook_result(2,removed)
         return removed and before and self.tick()<self.deadline
     def quiesce(self, request, dispatched):
         if not dispatched or self.hook: return False

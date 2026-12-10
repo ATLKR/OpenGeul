@@ -74,6 +74,53 @@ class AdapterContractTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.adapter.require_registered_readiness(row, self.binding)
 
+    def failure_record(self):
+        row=self.adapter.failure_observation_empty()
+        row.update(stageCode=7,failureCode=7,request=dict(self.request),workerPid=300,
+            workerCreated=1300,workerExitCodeKnown=1,workerExitCode=1,workerExitBeforeCleanup=1,
+            responseAttempted=1,response=dict(self.response),responseObservedTick=6100,
+            parentCleanupAttempted=1,parentCleanupCompleted=1)
+        return row
+
+    def test_failure_formatter_rechecks_all_request_echoes_worker_generation_and_cached_time(self):
+        baseline=self.failure_record()
+        mutations=[('response',key,baseline['response'][key]+1) for key in wire_fixture.p.REQUEST_FIELDS]
+        mutations += [('response','workerPid',301),('response','workerCreated',1301),
+            ('response','workerTid',self.request['focusTid']),('response','finishedTick',0),
+            (None,'responseObservedTick',35000)]
+        for target,key,value in mutations:
+            row=copy.deepcopy(baseline)
+            (row[target] if target else row)[key]=value
+            with self.subTest(field=key),self.assertRaises((ValueError,self.adapter.TsfProfileError)):
+                self.adapter.profile_failure_packet(row,phase=2)
+
+    def test_failure_formatter_is_closed_typed_and_never_qualifies_a_native_success(self):
+        row=self.failure_record()
+        packet=json.loads(self.adapter.profile_failure_packet(row,phase=2))
+        self.assertEqual(set(packet['nativeResponse']),set(wire_fixture.p.RESPONSE_FIELDS))
+        self.assertEqual((packet['sourceQualified'],packet['acceptanceEligible']),(0,0))
+        for mutation in ({'schemaVersion':True},{'workerExitCodeKnown':True},{'workerExitCode':2**32},
+                {'responseAttempted':0},{'parentCleanupFailureCode':2},{'private':'SYNTHETIC_PRIVATE'}):
+            bad={**row,**mutation}
+            with self.subTest(fields=tuple(mutation)),self.assertRaises(self.adapter.TsfProfileError):
+                self.adapter.profile_failure_packet(bad,phase=2)
+        for phase in (True,0,3):
+            with self.subTest(phase=phase),self.assertRaises(self.adapter.TsfProfileError):
+                self.adapter.profile_failure_packet(row,phase=phase)
+
+    def test_maximum_numeric_response_either_fits_or_is_replaced_by_an_unknown_prefix(self):
+        row=self.failure_record();request=row['request']
+        request.update(rootCreated=2**64-3,focusCreated=2**64-2,focusThreadCreated=2**64-1,
+            rootHwnd=2**64-1,focusHwnd=2**64-1,nonce0=2**64-1,nonce1=2**64-1,
+            startedTick=2**64-30002,deadlineTick=2**64-2)
+        row['response'].update(request);row['response'].update(finishedTick=2**64-4,
+            workerCreated=2**64-1,layout=2**64-1,profileLayout=2**64-1)
+        row.update(workerCreated=2**64-1,responseObservedTick=2**64-3)
+        raw=self.adapter.profile_failure_packet(row,phase=2);packet=json.loads(raw)
+        self.assertLessEqual(len(raw),4096)
+        self.assertEqual(bool(packet['knownMask']&4),bool(packet['nativeResponse']))
+        self.assertEqual((packet['sourceQualified'],packet['acceptanceEligible']),(0,0))
+
 
 class RuntimeBoundaryTests(unittest.TestCase):
     def setUp(self):
@@ -89,6 +136,7 @@ class RuntimeBoundaryTests(unittest.TestCase):
         self.expire_after_wait = False; self.response_mutation = {}; self.recheck_fault = False
         self.exitcode = 0
         self.nonce_counter = 0
+        self.raw_response = None; self.close_thread_fault = False
         def ready(**options):
             self.events.append('ready'); self.ready_count += 1
             self.assertEqual(options, {'language':0x0412})
@@ -121,6 +169,7 @@ class RuntimeBoundaryTests(unittest.TestCase):
                 self.budget.check(); world.events.append('worker-generation'); return 1300
             def close_thread(self, handle):
                 world.events.append('close-thread'); world.assertEqual(handle,77)
+                if world.close_thread_fault:raise RuntimeError('SYNTHETIC_CLOSE_FAILED')
         class Child:
             def __init__(self, argv, **options):
                 world.events.append('spawn'); self.pid=300; self.returncode=None; self.waited=0
@@ -137,7 +186,8 @@ class RuntimeBoundaryTests(unittest.TestCase):
                                     ('profile',world.readiness['profile']['profileGuid'])):
                     response.update({prefix+str(i):word for i,word in enumerate(wire_fixture.p.guid_words(text))})
                 response.update(world.response_mutation)
-                options['stdout'].write(wire_fixture.p.encode_response(response));options['stdout'].flush()
+                raw=wire_fixture.p.encode_response(response) if world.raw_response is None else world.raw_response
+                options['stdout'].write(raw);options['stdout'].flush()
             def wait(self, *, timeout):
                 self.waited+=1;world.events.append('wait')
                 world.assertGreater(timeout,0);world.assertLessEqual(timeout,30)
@@ -303,6 +353,69 @@ class RuntimeBoundaryTests(unittest.TestCase):
             native=self.adapter.WindowsRuntime(SimpleNamespace(check=check))
             with self.assertRaises(self.adapter.TsfProfileError):native.hold_thread(201,200)
         self.assertEqual(seen,[handle])
+
+    def observe_failure(self):
+        token=object();self.subject._failure_observation=(token,None)
+        with self.contexts(),self.assertRaises(BaseException) as caught:self.subject.active_profile()
+        pending=self.subject._failure_observation
+        self.assertIs(pending[0],token);self.assertIsNotNone(pending[1])
+        raw=self.adapter.profile_failure_packet(pending[1],phase=2)
+        self.assertLessEqual(len(raw),4096)
+        packet=json.loads(raw)
+        self.assertEqual(packet['phaseCode'],2)
+        self.assertEqual((packet['sourceQualified'],packet['acceptanceEligible']),(0,0))
+        return packet,caught.exception
+
+    def test_nonzero_exit_keeps_bound_native_failure_response_but_still_fails(self):
+        self.exitcode=1;self.response_mutation={'status':5,'nativeAck':0,'nativeStatus':-1,
+            'win32ApiCode':1,'win32ErrorKnown':1,'win32Error':5}
+        packet,error=self.observe_failure()
+        self.assertIsInstance(error,self.adapter.TsfProfileError);self.assertEqual(error.code,7)
+        self.assertEqual(packet['knownMask'],15)
+        self.assertEqual(packet['workerExitCode'],1)
+        self.assertEqual(packet['nativeResponse']['status'],5)
+        self.assertEqual(packet['nativeResponse']['workerPid'],300)
+        self.assertEqual(tuple(packet['nativeResponse'][key] for key in
+            ('win32ApiCode','win32ErrorKnown','win32Error')),(1,1,5))
+        self.assertEqual(packet['parentCleanupCompleted'],1)
+
+    def test_malformed_missing_and_foreign_responses_leave_only_the_closed_prefix(self):
+        for kind in ('malformed','missing','foreign'):
+            self.setUp();self.exitcode=1
+            if kind=='malformed':self.raw_response=b'SYNTHETIC_PRIVATE_DETAIL'
+            elif kind=='missing':self.raw_response=b''
+            else:self.response_mutation={'nonce0':123}
+            with self.subTest(kind=kind):
+                packet,error=self.observe_failure()
+                self.assertEqual(error.code,7);self.assertEqual(packet['knownMask'],11)
+                self.assertEqual(packet['nativeResponse'],{})
+                self.assertEqual(packet['responseReasonCode'],2 if kind=='foreign' else 1)
+                self.assertNotIn('PRIVATE',json.dumps(packet))
+
+    def test_expiry_retains_cached_exit_without_reading_the_response_or_target_again(self):
+        self.exitcode=1;self.expire_after_wait=True
+        packet,error=self.observe_failure()
+        self.assertEqual(error.code,12)
+        self.assertEqual(packet['responseAttempted'],0);self.assertEqual(packet['nativeResponse'],{})
+        self.assertEqual(packet['workerExitCode'],1)
+        self.assertEqual(self.ready_count,1);self.assertNotIn('check-thread',self.events)
+
+    def test_parent_cleanup_failure_is_observed_without_changing_native_success_to_case_success(self):
+        self.close_thread_fault=True
+        packet,error=self.observe_failure()
+        self.assertIsInstance(error,RuntimeError)
+        self.assertEqual(packet['stageCode'],11)
+        self.assertEqual(packet['parentCleanupCompleted'],0)
+        self.assertEqual(packet['parentCleanupFailureCode'],2)
+        self.assertEqual(packet['nativeResponse']['nativeAck'],1)
+        self.assertTrue(self.subject.unusable)
+
+    def test_a_rejected_repeat_gets_a_fresh_unknown_prefix_not_the_previous_reply(self):
+        self.exitcode=1
+        first,_=self.observe_failure()
+        self.assertEqual(first['knownMask'],15)
+        second,_=self.observe_failure()
+        self.assertEqual(second['knownMask'],0);self.assertEqual(second['nativeResponse'],{})
 
 
 if __name__ == '__main__': unittest.main()

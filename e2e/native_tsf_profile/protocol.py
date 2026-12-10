@@ -22,7 +22,11 @@ RESPONSE_FIELDS = (*REQUEST_FIELDS, 'status', 'workerPid', 'workerTid', 'workerC
     'managerHresult', 'activeHresult', 'profileType', 'languageId', 'layout', 'profileLayout',
     *(f'clsid{i}' for i in range(4)), *(f'profile{i}' for i in range(4)),
     'hookInstalled', 'dispatchReturned', 'hookRemoved', 'quiescent', 'mappingClosed',
-    'dllReleased', 'handlesClosed', 'targetCleanupAck', 'cleanupAck')
+    'dllReleased', 'handlesClosed', 'targetCleanupAck', 'cleanupAck',
+    'win32ApiCode', 'win32ErrorKnown', 'win32Error')
+# Hook API diagnostics: 0/0/0 is unobserved, 0/1/0 is observed success.
+# First failure freezes API 1 (SetWindowsHookExW) or 2 (UnhookWindowsHookEx),
+# with a captured DWORD when known. API 1/2 rejects even when that DWORD is zero.
 
 
 class WireConfig(C.Structure):
@@ -59,7 +63,7 @@ _U64 = frozenset(('rootCreated','rootHwnd','focusCreated','focusThreadCreated','
     'startedTick','deadlineTick','nonce0','nonce1','workerCreated','finishedTick','layout','profileLayout'))
 _SIGNED = frozenset(('managerHresult','activeHresult','nativeStatus'))
 _FLAGS = ('preChecked','postChecked','workerPreChecked','workerPostChecked','hookInstalled',
-    'dispatchReturned','hookRemoved','quiescent','mappingClosed','dllReleased','handlesClosed','targetCleanupAck','cleanupAck')
+    'dispatchReturned','hookRemoved','quiescent','mappingClosed','dllReleased','handlesClosed','targetCleanupAck','cleanupAck','win32ErrorKnown')
 
 
 def _fields(value, fields):
@@ -117,6 +121,8 @@ def _response(value):
     _fields(value, RESPONSE_FIELDS)
     _request({key:value[key] for key in REQUEST_FIELDS})
     if value['status'] > 10 or any(value[key] not in (0,1) for key in _FLAGS): _reject()
+    if value['win32ApiCode'] not in (0,1,2): _reject()
+    if (not value['win32ErrorKnown'] or value['win32ApiCode']==0) and value['win32Error']!=0: _reject()
     return value
 
 
@@ -133,6 +139,7 @@ def require_success(value, request, *, worker_pid, worker_created, expected_clsi
     if not value['workerTid'] or value['workerTid'] in (request['rootTid'],request['focusTid']): _reject()
     if type(now_tick) is not int or not request['startedTick'] <= value['finishedTick'] <= now_tick < request['deadlineTick']: _reject()
     if any(value[key] != 0 for key in ('status','nativeStatus','managerHresult','activeHresult','rejectionCount','activeCallbacks')): _reject()
+    if value['win32ApiCode']!=0 or value['win32Error']!=0: _reject()
     if any(value[key] != 1 for key in (*_FLAGS,'nativeAck','callbackCount')) or value['nativePhase'] != 2: _reject()
     if (value['callbackPid'],value['callbackTid']) != (request['focusPid'],request['focusTid']): _reject()
     if value['profileType'] != 1 or value['languageId'] != 0x0412 or value['layout'] & 0xffff != 0x0412: _reject()

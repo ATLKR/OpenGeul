@@ -499,6 +499,21 @@ class MicrosoftKoreanTsfIme:
             attestor=NativeTsfProfileAdapter.from_environment(keyboard)
         self.attestor=attestor
 
+    def begin_profile_observation(self, token, phase):
+        if type(token) is not object or type(phase) is not int or phase not in (1,2):raise ValueError()
+        native_token=object()
+        self._tsf_profile_observation=(token,phase,native_token)
+        self.attestor._failure_observation=(native_token,None)
+
+    def profile_failure_packet(self, token, phase):
+        from native_tsf_profile_adapter import failure_observation_empty,profile_failure_packet
+        pending=self._tsf_profile_observation
+        if not (type(pending) is tuple and len(pending)==3 and pending[0] is token
+                and type(phase) is int and phase==pending[1]):raise ValueError()
+        native=self.attestor._failure_observation
+        if not (type(native) is tuple and len(native)==2 and native[0] is pending[2]):raise ValueError()
+        return profile_failure_packet(failure_observation_empty() if native[1] is None else native[1],phase=phase)
+
     def active_profile(self):
         # The adapter owns both live keyboard observations and worker retirement
         # under its one deadline. Do not query again after that deadline here.

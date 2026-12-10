@@ -26,12 +26,22 @@ class NativeImeCases:
 
     def _ime_profile_call(self,ime,phase):
         if type(phase) is not int or phase not in (1,2):raise ValueError('Unknown fixed IME profile phase')
-        token=object();prepared=False
+        token=object();prepared=False;tsf_prepared=False
         try:ime._profile_observation=(token,None);prepared=True
+        except BaseException:pass
+        try:
+            if type(ime) is MicrosoftKoreanTsfIme:
+                ime.begin_profile_observation(token,phase);tsf_prepared=True
         except BaseException:pass
         try:
             return ime.select_installed_profile() if phase==1 else ime.active_profile()
         except BaseException:
+            try:
+                if tsf_prepared:
+                    data=ime.profile_failure_packet(token,phase)
+                    if type(data) is not bytes or not 0<len(data)<=4096:raise ValueError()
+                    with (self.folder/'tsf-profile-failure.numeric.json').open('xb') as stream:stream.write(data)
+            except BaseException:pass
             try:
                 pending=ime._profile_observation
                 if not (prepared and type(pending) is tuple and len(pending)==2 and pending[0] is token):raise ValueError()

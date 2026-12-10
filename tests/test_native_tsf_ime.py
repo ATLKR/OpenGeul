@@ -1,12 +1,16 @@
 """Synthetic selection routing; actual TSF authority belongs to the native adapter."""
 from pathlib import Path
+import json
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'e2e'))
 import windows_ime as ime_module
+from native_ime_cases import NativeImeCases
+import native_tsf_profile_adapter as profile_module
 
 HKL = 0x04120412
 
@@ -97,6 +101,67 @@ class TsfImeTests(unittest.TestCase):
         source=(ROOT/'e2e/native_ime_cases.py').read_text()
         self.assertEqual(source.count('ime=MicrosoftKoreanTsfIme(keyboard)'),3)
         self.assertNotIn('ime=MicrosoftKoreanIme(keyboard)',source)
+
+
+class TsfFailureArtifactTests(unittest.TestCase):
+    class Harness(NativeImeCases):
+        def __init__(self, folder): self.folder=Path(folder)
+
+    def subject(self, *, layouts=None, stale=False):
+        keyboard=Keyboard(layouts=layouts)
+        primary=RuntimeError('SYNTHETIC_PRIVATE_ERROR')
+        class ObservedAttestor:
+            def active_profile(self):
+                token,unused=self._failure_observation
+                row=profile_module.failure_observation_empty();row['stageCode']=7;row['failureCode']=7
+                self._failure_observation=(object() if stale else token,row)
+                raise primary
+        attestor=ObservedAttestor()
+        return ime_module.MicrosoftKoreanTsfIme(keyboard,attestor=attestor),primary
+
+    def test_real_case_writes_separate_bounded_numeric_tsf_artifact_and_preserves_primary(self):
+        for phase in (1,2):
+            with self.subTest(phase=phase),tempfile.TemporaryDirectory() as folder:
+                ime,primary=self.subject()
+                with self.assertRaises(RuntimeError) as caught:self.Harness(folder)._ime_profile_call(ime,phase)
+                self.assertIs(caught.exception,primary)
+                raw=(Path(folder)/'tsf-profile-failure.numeric.json').read_bytes()
+                self.assertLessEqual(len(raw),4096);self.assertNotIn(b'PRIVATE',raw)
+                row=json.loads(raw);self.assertEqual((row['phaseCode'],row['stageCode']),(phase,7))
+                self.assertEqual((row['sourceQualified'],row['acceptanceEligible']),(0,0))
+                self.assertFalse((Path(folder)/'ime-profile-failure.numeric.json').exists())
+
+    def test_pre_adapter_failure_cannot_reuse_a_previous_native_record(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ime,unused=self.subject(layouts=[])
+            previous=profile_module.failure_observation_empty();previous['stageCode']=9
+            ime.attestor._failure_observation=(object(),previous)
+            with self.assertRaises(AssertionError):self.Harness(folder)._ime_profile_call(ime,1)
+            row=json.loads((Path(folder)/'tsf-profile-failure.numeric.json').read_bytes())
+            self.assertEqual((row['phaseCode'],row['stageCode'],row['knownMask']),(1,0,0))
+
+    def test_stale_native_token_and_wrong_phase_never_emit_or_replace_primary(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ime,primary=self.subject(stale=True)
+            with self.assertRaises(RuntimeError) as caught:self.Harness(folder)._ime_profile_call(ime,2)
+            self.assertIs(caught.exception,primary)
+            self.assertFalse((Path(folder)/'tsf-profile-failure.numeric.json').exists())
+        ime,unused=self.subject();token=object();ime.begin_profile_observation(token,1)
+        with self.assertRaises(ValueError):ime.profile_failure_packet(token,2)
+        with self.assertRaises(ValueError):ime.profile_failure_packet(object(),1)
+
+    def test_artifact_is_exclusive_and_writer_fault_never_changes_the_primary(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target=Path(folder)/'tsf-profile-failure.numeric.json';target.write_bytes(b'first')
+            ime,primary=self.subject()
+            with self.assertRaises(RuntimeError) as caught:self.Harness(folder)._ime_profile_call(ime,2)
+            self.assertIs(caught.exception,primary);self.assertEqual(target.read_bytes(),b'first')
+
+    def test_success_writes_no_failure_packet(self):
+        keyboard=Keyboard();ime=ime_module.MicrosoftKoreanTsfIme(keyboard,attestor=Attestor(keyboard))
+        with tempfile.TemporaryDirectory() as folder:
+            self.Harness(folder)._ime_profile_call(ime,2)
+            self.assertEqual(list(Path(folder).iterdir()),[])
 
 
 if __name__ == '__main__': unittest.main()

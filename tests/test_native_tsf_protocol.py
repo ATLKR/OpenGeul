@@ -27,7 +27,8 @@ def response():
         preChecked=1, postChecked=1, workerPreChecked=1, workerPostChecked=1,
         profileType=1, languageId=0x0412, layout=0x04120412,
         hookInstalled=1, dispatchReturned=1, hookRemoved=1, quiescent=1, mappingClosed=1,
-        dllReleased=1, handlesClosed=1, targetCleanupAck=1, cleanupAck=1)
+        dllReleased=1, handlesClosed=1, targetCleanupAck=1, cleanupAck=1,
+        win32ApiCode=0,win32ErrorKnown=1,win32Error=0)
     row.update({f'clsid{i}': i+10 for i in range(4)})
     row.update({f'profile{i}': i+20 for i in range(4)})
     return row

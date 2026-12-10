@@ -52,10 +52,9 @@ class NativeSourceTests(unittest.TestCase):
         self.assertFalse(names&{'print','repr','eval'})
         self.assertFalse(attrs&{'communicate','PIPE','environ','SendInput','SetForegroundWindow','SetFocus'})
         hook=next(node for node in ast.walk(tree) if isinstance(node,ast.FunctionDef) and node.name=='install_hook')
-        call=next(node for node in ast.walk(hook) if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and node.func.attr=='acquire_slot')
+        call=next(node for node in ast.walk(hook) if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and node.func.attr=='SetWindowsHookExW')
         self.assertEqual(ast.dump(call.args[-1]),ast.dump(ast.parse("request['focusTid']",mode='eval').body))
-        self.assertEqual(call.args[0].value,'hook')
-        self.assertEqual(call.args[2].value,4)
+        self.assertEqual(call.args[0].value,4)
 
     def test_pipe_descriptor_and_oversized_regular_input_are_rejected(self):
         read,write=os.pipe()

@@ -29,6 +29,8 @@ class Port:
     def close_mapping(self): self.action('unmap');return True
     def release_dll(self): self.action('unload');return True
     def close_handles(self): self.action('handles');return True
+    def hook_diagnostics(self):
+        return dict(win32ApiCode=0,win32ErrorKnown=int('hook' in self.calls),win32Error=0)
 
 
 class WorkerOrderTests(unittest.TestCase):

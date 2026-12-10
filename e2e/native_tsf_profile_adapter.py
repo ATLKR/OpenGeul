@@ -94,6 +94,78 @@ def worker_environment():
     return {name:value for name in WORKER_ENV_NAMES if (value:=os.environ.get(name)) is not None}
 
 
+def failure_observation_empty():
+    return dict(schemaVersion=1, stageCode=0, failureCode=0, request={}, workerPid=0,
+        workerCreated=0, workerExitCodeKnown=0, workerExitCode=0, workerExitBeforeCleanup=0,
+        responseAttempted=0, responseReasonCode=0, response={}, responseObservedTick=0,
+        parentCleanupAttempted=0, parentCleanupCompleted=0, parentCleanupFailureCode=0)
+
+
+def _observe(row, **values):
+    # Optional diagnostics must never replace a primary exception or a guard.
+    try: row.update(values)
+    except BaseException: pass
+
+
+def _bound_response(response, request, worker_pid, worker_created, now_tick):
+    # Failed ACK/HRESULT fields are observations, not active-profile authority.
+    need(all(response[key] == request[key] for key in protocol.REQUEST_FIELDS), 8)
+    need((response['workerPid'], response['workerCreated']) == (worker_pid, worker_created)
+        and worker_pid > 0 and worker_created > 0
+        and worker_pid not in (request['rootPid'], request['focusPid']), 8)
+    need(response['workerTid'] > 0 and response['workerTid'] not in
+        (request['rootTid'], request['focusTid']), 8)
+    need(type(now_tick) is int and request['startedTick'] <= response['finishedTick']
+        <= now_tick < request['deadlineTick'], 8)
+
+
+def profile_failure_packet(row, *, phase):
+    """Format only a cached, per-call numeric prefix; never query an OS target."""
+    need(type(phase) is int and phase in (1, 2), 8)
+    empty = failure_observation_empty()
+    need(type(row) is dict and set(row) == set(empty), 8)
+    for key in set(empty)-{'request', 'response'}:
+        need(type(row[key]) is int, 8)
+    need(row['schemaVersion'] == 1 and 0 <= row['stageCode'] <= 12
+        and 0 <= row['failureCode'] <= 12 and 0 <= row['responseReasonCode'] <= 3
+        and 0 <= row['parentCleanupFailureCode'] <= 4, 8)
+    for key in ('workerExitCodeKnown', 'workerExitBeforeCleanup', 'responseAttempted',
+            'parentCleanupAttempted', 'parentCleanupCompleted'):
+        need(row[key] in (0, 1), 8)
+    need(0 <= row['workerPid'] < 2**32 and 0 <= row['workerCreated'] < 2**64
+        and 0 <= row['responseObservedTick'] < 2**64
+        and -(2**31) <= row['workerExitCode'] < 2**32, 8)
+    need(bool(row['workerPid']) == bool(row['workerCreated']), 8)
+    need(row['workerExitCodeKnown'] or row['workerExitCode'] == 0, 8)
+    need(row['workerExitCodeKnown'] >= row['workerExitBeforeCleanup'], 8)
+    need(row['parentCleanupCompleted'] <= row['parentCleanupAttempted']
+        and not (row['parentCleanupCompleted'] and row['parentCleanupFailureCode']), 8)
+    request, response = row['request'], row['response']
+    need(type(request) is dict and type(response) is dict, 8)
+    digest = (0,)*8
+    if request:
+        digest = protocol.sha256_words(hashlib.sha256(protocol.encode_request(request)).digest())
+    if response:
+        need(bool(request) and row['responseAttempted'] == 1 and row['responseReasonCode'] == 0, 8)
+        response = protocol.parse_response(protocol.encode_response(response))
+        _bound_response(response, request, row['workerPid'], row['workerCreated'], row['responseObservedTick'])
+    else: need(row['responseObservedTick'] == 0, 8)
+    packet = {key:row[key] for key in ('stageCode', 'failureCode', 'workerPid', 'workerCreated',
+        'workerExitCode', 'workerExitBeforeCleanup', 'responseAttempted', 'responseReasonCode',
+        'parentCleanupAttempted', 'parentCleanupCompleted', 'parentCleanupFailureCode')}
+    packet.update(schemaVersion=1, phaseCode=phase,
+        knownMask=int(bool(request)) | (2 if row['workerPid'] else 0)
+            | (4 if response else 0) | (8 if row['workerExitCodeKnown'] else 0),
+        sourceQualified=0, acceptanceEligible=0, nativeResponse=response)
+    packet.update({'requestHash'+str(i):word for i, word in enumerate(digest)})
+    data = json.dumps(packet, ensure_ascii=True, allow_nan=False, separators=(',', ':')).encode('ascii')
+    if len(data) > protocol.MAX_BYTES:
+        packet.update(nativeResponse={}, knownMask=packet['knownMask'] & ~4, responseReasonCode=1)
+        data = json.dumps(packet, ensure_ascii=True, allow_nan=False, separators=(',', ':')).encode('ascii')
+    need(len(data) <= protocol.MAX_BYTES, 8)
+    return data
+
+
 class _FileTime(C.Structure):
     _fields_ = [('low', C.c_uint32), ('high', C.c_uint32)]
 
@@ -185,6 +257,13 @@ class NativeTsfProfileAdapter:
         child.wait(timeout=budget.remaining())
         self.pending_worker = None; budget.check()
     def active_profile(self):
+        observation = failure_observation_empty()
+        try:
+            pending = self._failure_observation
+            if type(pending) is tuple and len(pending) == 2 and type(pending[0]) is object and pending[1] is None:
+                self._failure_observation = (pending[0], observation)
+        except BaseException: pass
+        _observe(observation, stageCode=1)
         need(not self.unusable and self.pending_worker is None and self.pending_thread is None
             and self.pending_directory is None, 11)
         budget = Budget(); runtime = WindowsRuntime(budget)
@@ -192,13 +271,17 @@ class NativeTsfProfileAdapter:
         budget.tick_limit = started+30000
         child = thread = directory = None; primary = None; result = None
         try:
+            _observe(observation, stageCode=2)
             prepared = self.prepared(budget.check)
+            _observe(observation, stageCode=3)
             registered = self.registered(budget.check); self.component(registered, budget.check)
+            _observe(observation, stageCode=4)
             budget.check(); before = self.keyboard.ready(language=0x0412); budget.check()
             root = self.keyboard.processes[before['rootPid']]
             focus = self.keyboard.processes[before['focusPid']]
             root_generation = (before['rootPid'], root['creation'])
             need(root_generation not in _UNPROVED_ROOTS and len(_UNPROVED_ROOTS) < MAX_UNPROVED_ROOTS, 11)
+            _observe(observation, stageCode=5)
             thread, thread_created = runtime.hold_thread(before['focusTid'], before['focusPid'])
             self.pending_thread = thread
             nonce = secrets.randbits(128)
@@ -211,6 +294,7 @@ class NativeTsfProfileAdapter:
             request.update({'dllHash'+str(i):word for i, word in enumerate(
                 protocol.sha256_words(prepared['receipt']['library']['sha256']))})
             encoded = protocol.encode_request(request)
+            _observe(observation, request=dict(request))
             directory = Path(tempfile.mkdtemp(prefix='opengeul-tsf-query-'))
             source = directory/'request.numeric.json'; target = directory/'response.numeric.json'
             source.write_bytes(encoded); budget.check()
@@ -220,19 +304,46 @@ class NativeTsfProfileAdapter:
                     need(root_generation not in _UNPROVED_ROOTS
                         and len(_UNPROVED_ROOTS) < MAX_UNPROVED_ROOTS, 11)
                     self.unusable = True; _UNPROVED_ROOTS.add(root_generation)
+                _observe(observation, stageCode=6)
                 child = subprocess.Popen([prepared['nativePython'],'-I','-B','-X','utf8',
                     prepared['worker'], prepared['dll']], stdin=incoming, stdout=outgoing,
                     stderr=subprocess.DEVNULL, env=worker_environment(), close_fds=True)
                 budget.check(); worker_created = runtime.worker_created(child)
                 need(child.pid not in (before['rootPid'], before['focusPid']), 6)
+                _observe(observation, workerPid=child.pid, workerCreated=worker_created, stageCode=7)
                 remaining = budget.remaining()-3
                 need(remaining > 0, 12)
                 child.wait(timeout=remaining); budget.check()
+            def read_response():
+                budget.check(); _observe(observation, responseAttempted=1)
+                try:
+                    row = protocol.parse_response(build.read(target, protocol.MAX_BYTES, budget.check))
+                except BaseException as error:
+                    _observe(observation, responseReasonCode=3 if type(error) is TsfProfileError and error.code == 12 else 1)
+                    raise
+                try:
+                    now = runtime.tick()
+                    _bound_response(row, request, child.pid, worker_created, now)
+                except BaseException as error:
+                    _observe(observation, responseReasonCode=3 if type(error) is TsfProfileError and error.code == 12 else 2)
+                    # Keep the original success validator and its exception;
+                    # a diagnostic binding failure supplies no native evidence.
+                    return row
+                _observe(observation, response=dict(row), responseObservedTick=now)
+                return row
+            if child.returncode != 0:
+                # Preserve the original exit failure even if the optional row
+                # is missing, malformed, foreign or too late to read.
+                try: read_response()
+                except BaseException: pass
             need(child.returncode == 0, 7)
-            response = protocol.parse_response(build.read(target, protocol.MAX_BYTES, budget.check))
+            _observe(observation, stageCode=8)
+            response = read_response()
+            _observe(observation, stageCode=9)
             profile = require_active_reply(response, request=request, worker_pid=child.pid,
                 worker_created=worker_created, before=before, readiness=registered, binding=self.binding,
                 now_tick=runtime.tick())
+            _observe(observation, stageCode=10)
             runtime.check_thread(thread, before['focusTid'], before['focusPid'], thread_created)
             budget.check(); after = self.keyboard.ready(language=0x0412); budget.check()
             need(after == before, 10)
@@ -242,32 +353,52 @@ class NativeTsfProfileAdapter:
             result = dict(source=dict(self.keyboard.binding), focus=before, profile=profile,
                 nativeObservation=dict(response), sourceQualified=False)
         except BaseException as error:
+            if type(error) is TsfProfileError: _observe(observation, failureCode=error.code)
             primary = error
             raise
         finally:
+            if child is not None and type(child.returncode) is int:
+                _observe(observation, workerExitCodeKnown=1, workerExitCode=child.returncode,
+                    workerExitBeforeCleanup=1)
+            _observe(observation, parentCleanupAttempted=1)
             cleanup_failure = None
             try: self._retire(child, budget)
-            except BaseException as error: cleanup_failure = error
+            except BaseException as error:
+                cleanup_failure = error; _observe(observation, parentCleanupFailureCode=1)
             if thread is not None:
                 try:
                     runtime.close_thread(thread); self.pending_thread = None
                 except BaseException as error:
-                    if cleanup_failure is None: cleanup_failure = error
+                    if cleanup_failure is None:
+                        cleanup_failure = error; _observe(observation, parentCleanupFailureCode=2)
             if child is not None and child.returncode is not None:
                 try:
                     handle = getattr(child, '_handle', None)
                     if handle is not None: handle.Close()
                 except BaseException as error:
-                    if cleanup_failure is None: cleanup_failure = error
+                    if cleanup_failure is None:
+                        cleanup_failure = error; _observe(observation, parentCleanupFailureCode=3)
             if directory is not None:
                 if child is None or child.returncode is not None:
                     try: shutil.rmtree(directory)
                     except BaseException as error:
-                        if cleanup_failure is None: cleanup_failure = error
+                        if cleanup_failure is None:
+                            cleanup_failure = error; _observe(observation, parentCleanupFailureCode=4)
                 else:
                     self.pending_directory = directory
-            if primary is None and cleanup_failure is not None: raise cleanup_failure
-        budget.check()
+            if child is not None and type(child.returncode) is int and not observation['workerExitCodeKnown']:
+                _observe(observation, workerExitCodeKnown=1, workerExitCode=child.returncode)
+            if cleanup_failure is None:
+                _observe(observation, parentCleanupCompleted=1)
+            if primary is None and cleanup_failure is not None:
+                _observe(observation, stageCode=11)
+                if type(cleanup_failure) is TsfProfileError: _observe(observation, failureCode=cleanup_failure.code)
+                raise cleanup_failure
+        try: budget.check()
+        except BaseException as error:
+            _observe(observation, stageCode=12)
+            if type(error) is TsfProfileError: _observe(observation, failureCode=error.code)
+            raise
         with _ROOT_LOCK: _UNPROVED_ROOTS.remove(root_generation)
         self.unusable = False
         return result
