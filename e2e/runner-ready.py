@@ -111,6 +111,73 @@ def focus_visibility_observation(owned, foreground, baseline, deadline, *, clock
     return record
 
 
+class _FocusGuiInfo(ctypes.Structure):
+    _fields_ = [('cbSize', ctypes.c_uint32), ('flags', ctypes.c_uint32),
+                ('hwndActive', ctypes.c_void_p), ('hwndFocus', ctypes.c_void_p),
+                ('hwndCapture', ctypes.c_void_p), ('hwndMenuOwner', ctypes.c_void_p),
+                ('hwndMoveSize', ctypes.c_void_p), ('hwndCaret', ctypes.c_void_p),
+                ('_caretRectangle', ctypes.c_int32 * 4)]
+
+
+def focus_owner_observation_empty():
+    return dict(schemaVersion=1, knownMask=0, errorCode=2, currentPid=0, currentTid=0,
+        windowPid=0, windowTid=0, ownerMatches=-1, guiFlags=0, focusCode=0,
+        capturePresent=-1, menuPresent=-1, moveSizePresent=-1, generationQualified=0)
+
+
+def focus_owner_input_observation(owned, expected_pid, expected_tid, deadline, *, clock=None):
+    """Supplemental own-thread state, never authority for a new input action."""
+    record = focus_owner_observation_empty()
+    class BudgetExpired(Exception): pass
+    try:
+        clock = time.monotonic if clock is None else clock
+        end = min(deadline, clock() + 5)
+        def call(function, *args):
+            if clock() >= end: raise BudgetExpired()
+            value = function(*args)
+            if clock() >= end: raise BudgetExpired()
+            return value
+        if clock() >= end: raise BudgetExpired()
+        if (ctypes.sizeof(ctypes.c_void_p) != 8 or ctypes.sizeof(_FocusGuiInfo) != 72
+            or type(owned) is not int or not 0 < owned < 2**64
+            or any(type(v) is not int or not 0 < v < 2**32 for v in (expected_pid, expected_tid))):
+            return record
+        user = ctypes.WinDLL('user32', use_last_error=True)
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        for function in (kernel.GetCurrentProcessId, kernel.GetCurrentThreadId):
+            function.argtypes = []; function.restype = ctypes.c_uint32
+        user.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        user.GetWindowThreadProcessId.restype = ctypes.c_uint32
+        user.GetGUIThreadInfo.argtypes = [ctypes.c_uint32, ctypes.POINTER(_FocusGuiInfo)]
+        user.GetGUIThreadInfo.restype = ctypes.c_int32
+        record['errorCode'] = 3
+        record['currentPid'] = int(call(kernel.GetCurrentProcessId)); record['knownMask'] |= 1
+        record['errorCode'] = 4
+        record['currentTid'] = int(call(kernel.GetCurrentThreadId)); record['knownMask'] |= 2
+        record['errorCode'] = 5
+        owner = ctypes.c_uint32()
+        record['windowTid'] = int(call(user.GetWindowThreadProcessId, owned, ctypes.byref(owner)))
+        record['windowPid'] = int(owner.value); record['knownMask'] |= 4
+        record['ownerMatches'] = int(record['currentPid'] == record['windowPid'] == expected_pid
+            and record['currentTid'] == record['windowTid'] == expected_tid)
+        if not record['ownerMatches']:
+            record['errorCode'] = 7
+            return record
+        record['errorCode'] = 6
+        gui = _FocusGuiInfo(cbSize=ctypes.sizeof(_FocusGuiInfo))
+        if not call(user.GetGUIThreadInfo, expected_tid, ctypes.byref(gui)): return record
+        record.update(guiFlags=int(gui.flags) & 0x1e,
+            focusCode=1 if gui.hwndFocus == owned else 2 if not gui.hwndFocus else 3,
+            capturePresent=int(bool(gui.hwndCapture)), menuPresent=int(bool(gui.hwndMenuOwner)),
+            moveSizePresent=int(bool(gui.hwndMoveSize)))
+        record['knownMask'] |= 8; record['errorCode'] = 0
+    except BudgetExpired:
+        record['errorCode'] = 1
+    except Exception:
+        pass  # No exception text, foreign UI queries or primary-result changes.
+    return record
+
+
 def integer(value, minimum=1):
     require(type(value) is int and minimum <= value < 2**64, '관찰 정수 형식이 다릅니다')
 
@@ -1254,7 +1321,8 @@ class WindowsProbe:
             hwnd = self.user.CreateWindowExW(0, name, 'OpenGeul CI owned focus probe', 0x00CF0000,
                                             20, 20, 360, 180, None, None, instance, None)
             require(hwnd, '소유 focus probe 창 생성 실패'); hwnd = int(hwnd); owner = W.DWORD()
-            self.user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner)); require(owner.value == pid, 'probe PID가 다릅니다')
+            original_tid = int(self.user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner)))
+            require(owner.value == pid, 'probe PID가 다릅니다')
             result.update({'hwnd': hwnd, 'foregroundBefore': int(self.user.GetForegroundWindow() or 0), **self.host()})
             self.wait_startup_foreground(hwnd, result)
             self.user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
@@ -1265,10 +1333,13 @@ class WindowsProbe:
             self.startup_native_call(self.user.ShowWindow, hwnd, 4, deadline=deadline)  # SW_SHOWNOACTIVATE.
             result['foregroundAtActivation'] = int(self.startup_native_call(self.user.GetForegroundWindow, deadline=deadline) or 0)
             result['foregroundObservation'] = focus_observation_empty()
+            result['focusOwnerObservation'] = focus_owner_observation_empty()
             try:
                 baseline = self._startup_activation_guard['baseline']
+                observation_end = min(deadline, time.monotonic() + 5)
                 result['foregroundObservation'] = focus_visibility_observation(hwnd, result['foregroundAtActivation'],
-                    baseline[0]['hwnd'] if baseline is not None else None, deadline)
+                    baseline[0]['hwnd'] if baseline is not None else None, observation_end)
+                result['focusOwnerObservation'] = focus_owner_input_observation(hwnd, pid, original_tid, observation_end)
             except Exception:
                 pass
             self.startup_activation_guard(hwnd)
