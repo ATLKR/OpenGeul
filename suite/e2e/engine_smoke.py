@@ -550,9 +550,20 @@ _ERROR_CATEGORIES = frozenset(('AssertionError', 'RuntimeError', 'ValueError', '
 
 def failure_summary(results):
     assert [r['module'] for r in results] == list(FILES), 'Fixed six-module receipt required'
+    uno_categories = {
+        'com.sun.star.lang.DisposedException': 'DisposedException',
+        'com.sun.star.io.IOException': 'IOException',
+        'com.sun.star.util.CloseVetoException': 'CloseVetoException',
+        'com.sun.star.connection.NoConnectException': 'NoConnectException',
+        'com.sun.star.lang.IllegalArgumentException': 'IllegalArgumentException',
+        'com.sun.star.deployment.DeploymentException': 'DeploymentException',
+    }
     def error(stage, value):
+        category = value.get('type')
+        if type(category) is str:
+            category = uno_categories.get(category, category)
         return dict(stage=stage if stage in _FAILURE_STAGES else 'unknown',
-                    category=value.get('type') if value.get('type') in _ERROR_CATEGORIES else 'unknown')
+                    category=category if category in _ERROR_CATEGORIES else 'unknown')
     def positive(value, bits):
         return type(value) is int and 0 < value < 2**bits
     def registered(value):
