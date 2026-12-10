@@ -12,6 +12,25 @@ sys.path.insert(0, str(ROOT/'scripts'))
 import pdf_search_text as pdf
 import pdf_font_resolution as fonts
 
+SVG_STROKE_HINT = '''        if self.axis_stroke_hint_allowed
+            && !style.preserve_fractional_position
+            && style.dash_pattern.is_none()
+        {
+            let source = super::render_tree::LineNode::new(x1, y1, x2, y2, style.clone());
+            let raster = super::raster_stroke::raster_line_geometry(
+                &source,
+                [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                self.profile,
+                width,
+            );
+            if raster.4 > width {
+                // 원본 벡터 좌표·선폭은 그대로 두고 Print의 가는 직교선에만
+                // 브라우저의 장치 픽셀 coverage 처리를 요청한다.
+                attrs.push_str(" shape-rendering=\\"crispEdges\\"");
+            }
+        }
+'''
+
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -55,6 +74,10 @@ class PdfSearchTextPreparationTests(unittest.TestCase):
                        '                                            face_index,\n'
                        '                            font.glyph_remapper.remap(g.id.0);\n}\n'),
         }
+        self.texts[pdf.SVG] += ('fn draw_line() {\n'
+            '        let width = if style.width > 0.0 { style.width } else { 1.0 };\n'
+            '        let endpoints = (lx1, ly1, lx2, ly2);\n'+SVG_STROKE_HINT+
+            '        // original stroke, clipping and dash attributes remain\n}\n')
         self.original = {name: text.encode() for name, text in self.texts.items()}
         self.licenses = {name: ('Original license: '+name+'\n').encode()
                          for name in pdf.PRESERVED_SHA256}
@@ -64,7 +87,15 @@ class PdfSearchTextPreparationTests(unittest.TestCase):
             path.write_bytes(data)
         # Replace only the immutable input/output references for this small,
         # owned fixture; execute the actual patching and validation functions.
-        outputs = pdf.patched_texts(self.texts)
+        # Compute this small fixture's pre-stroke stage with only the new pure
+        # transformation disabled. Tests/apply below use the real transform.
+        with patch.object(pdf,'preserve_svg_vector_strokes',side_effect=lambda text:text):
+            stroke_input=pdf.patched_texts(self.texts)[pdf.SVG]
+        stroke_pin=patch.object(pdf,'SVG_STROKE_INPUT_SHA256',digest(stroke_input.encode()))
+        stroke_pin.start();self.addCleanup(stroke_pin.stop)
+        with patch.object(pdf,'PATCHED_SHA256',{**pdf.PATCHED_SHA256,
+                pdf.SVG:digest(stroke_input.replace(SVG_STROKE_HINT,pdf.SVG_VECTOR_STROKES).encode())}):
+            outputs = pdf.patched_texts(self.texts)
         for name, value in (
             ('SOURCE_SHA256', {n: digest(d) for n, d in self.original.items()}),
             ('PRESERVED_SHA256', {n: digest(d) for n, d in self.licenses.items()}),
@@ -105,6 +136,25 @@ class PdfSearchTextPreparationTests(unittest.TestCase):
             files[name] = core[name] = digest((self.source/name).read_bytes())
         helpers[fonts.HELPER] = digest((ROOT/fonts.HELPER).read_bytes())
         return proof, successor, files, core, helpers
+
+    def test_svg_thin_vector_strokes_do_not_request_crisp_edges_from_printing(self):
+        original=self.texts[pdf.SVG].split('fn draw_line() {',1)[1]
+        pdf.apply(self.source)
+        output=(self.source/pdf.SVG).read_text()
+        actual=output.split('fn draw_line() {',1)[1]
+        self.assertNotIn('shape-rendering',actual)
+        self.assertEqual(original.replace(SVG_STROKE_HINT,''),
+                         actual.replace(pdf.SVG_VECTOR_STROKES,''))
+        self.assertIn('opengeul-layout-advance-',output)
+
+    def test_reviewed_svg_stroke_transform_is_idempotent_only_for_exact_output(self):
+        pdf.apply(self.source);output=(self.source/pdf.SVG).read_text()
+        transform=getattr(pdf,'preserve_svg_vector_strokes',None)
+        self.assertTrue(callable(transform))
+        self.assertEqual(transform(output),output)
+        for value in (output+'\n',output.replace('let endpoints','let changed_endpoints')):
+            with self.subTest(damage=len(value)),self.assertRaises(ValueError):transform(value)
+        with self.assertRaises(ValueError):transform(self.texts[pdf.SVG])
 
     def test_reviewed_font_successor_requires_explicit_handoff_and_actual_final_bytes(self):
         proof, successor, files, core, helpers = self.owned_font_successor()

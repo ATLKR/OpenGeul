@@ -10,6 +10,9 @@ sys.path.insert(0, str(FILE.parent))
 spec = importlib.util.spec_from_file_location('paired_renderer_admission_candidate', FILE)
 api = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(api)
+wasm_spec = importlib.util.spec_from_file_location('paired_actual_wasm_source', ROOT.parent / 'scripts/wasm_artifacts.py')
+wasm_api = importlib.util.module_from_spec(wasm_spec)
+wasm_spec.loader.exec_module(wasm_api)
 
 LEGACY = {
     'version': '1.1.4', 'sourceCommit': '131ccbf3ac10a82e1d6785b4c906fb836b912e73',
@@ -24,9 +27,9 @@ class RendererAdmissionTests(unittest.TestCase):
     def setUp(self):
         self.assertTrue(callable(getattr(api, 'legacy_assets', None)), 'legacy canonical-route admission is absent')
         self.assertTrue(callable(getattr(api, 'admit_current', None)), 'current same-run admission is absent')
-        self.upstream = {'rhwp': {'version': '0.9.1', 'commit': '981ce66b4183b13c1a3b5907e04a8969c8c42034'},
-                         'hop': {'version': '0.5.3', 'commit': 'c298160120c9ffbfca7e72f13dc2e7060ddff7fe'}}
-        self.wasm_source = {'upstream': self.upstream, 'namespaceHelper': '1' * 64, 'namespacePatcher': '2' * 64}
+        # Exercise the exact source closure passed by the actual run/evidence entries.
+        self.wasm_source = wasm_api.expected()
+        self.upstream = self.wasm_source['upstream']
         wasm = {**copy.deepcopy(self.wasm_source), 'generator': 'wasm-pack 0.14.0 --target web --release --no-opt --no-default-features --features console_error_panic_hook,wasm-api',
                 'artifacts': {name: '3' * 64 for name in ('rhwp.js', 'rhwp.d.ts', 'rhwp_bg.wasm', 'rhwp_bg.wasm.d.ts', 'package.json', 'LICENSE')}}
         editor = {'artifactName': 'opengeul-editor-component-17', 'runAttempt': '1', 'provenanceSha256': '4' * 64, 'runtime': 'OpenGeul.exe', 'size': 300, 'sha256': 'b' * 64}
@@ -93,6 +96,24 @@ class RendererAdmissionTests(unittest.TestCase):
     def test_current_wasm_source_closure_must_match_the_harness_expected_closure(self):
         self.value['sourceParity']['wasmRebuild']['namespaceHelper'] = '9' * 64
         with self.assertRaises(api.Rejected): self.current()
+
+    def test_current_source_closure_requires_the_exact_svg_patcher(self):
+        self.assertEqual(self.wasm_source['pdfSearchTextPatcher'],
+                         wasm_api.sha(ROOT.parent / 'scripts/pdf_search_text.py'))
+        self.current()
+
+    def test_previous_three_field_source_cannot_authorize_current_renderer(self):
+        del self.wasm_source['pdfSearchTextPatcher']
+        del self.value['sourceParity']['wasmRebuild']['pdfSearchTextPatcher']
+        with self.assertRaises(api.Rejected): self.current()
+
+    def test_missing_or_changed_svg_source_value_is_rejected(self):
+        for damage in ('missing', 'changed'):
+            with self.subTest(damage=damage):
+                wasm = self.value['sourceParity']['wasmRebuild']
+                if damage == 'missing': wasm.pop('pdfSearchTextPatcher', None)
+                else: wasm['pdfSearchTextPatcher'] = '0' * 64
+                with self.assertRaises(api.Rejected): self.current()
 
     def test_source_only_or_unknown_top_level_marker_is_rejected(self):
         self.value['publicQaOnly'] = True

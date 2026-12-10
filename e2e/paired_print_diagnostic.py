@@ -76,7 +76,7 @@ def admit_current(value, *, expected_source, run_id, attempt, expected_upstream,
     require(editor['sha256'] == runtime_sha256 and editor['size'] == runtime_bytes, 13)
     require(type(value['sourceParity']) is dict and 'wasmRebuild' in value['sourceParity'], 13)
     wasm = value['sourceParity']['wasmRebuild']
-    shape(expected_wasm_source, ('upstream', 'namespaceHelper', 'namespacePatcher'))
+    shape(expected_wasm_source, ('upstream', 'namespaceHelper', 'namespacePatcher', 'pdfSearchTextPatcher'))
     require(expected_wasm_source['upstream'] == expected_upstream, 13)
     shape(wasm, (*expected_wasm_source, 'artifacts', 'generator'))
     require(all(wasm[key] == expected for key, expected in expected_wasm_source.items())

@@ -3019,6 +3019,28 @@ class WindowsComponentsTests(unittest.TestCase):
             write_json(path, value)
         self.assert_rejected_without_outputs(folders, 'WASM')
 
+    def test_forged_svg_patcher_pin_in_both_components_cannot_supply_an_old_wasm(self):
+        self.reject_svg_patcher_pin('changed')
+
+    def test_missing_svg_patcher_pin_in_both_components_cannot_supply_an_old_wasm(self):
+        self.reject_svg_patcher_pin('missing')
+
+    def reject_svg_patcher_pin(self, damage):
+        folders = self.pair()
+        parity_path = folders['editor']/'source-parity.json'
+        parity = json.loads(parity_path.read_text())
+        if damage=='missing':parity['wasmRebuild'].pop('pdfSearchTextPatcher',None)
+        else:parity['wasmRebuild']['pdfSearchTextPatcher']='0'*64
+        write_json(parity_path,parity)
+        for role in folders:
+            path=folders[role]/'provenance.json';value=json.loads(path.read_text())
+            value['source']['wasmRebuild']=parity['wasmRebuild']
+            value['source']['ledgerSha256']=digest(parity_path)
+            if role=='editor':
+                value['files']['source-parity.json']={'size':parity_path.stat().st_size,'sha256':digest(parity_path)}
+            write_json(path,value)
+        self.assert_rejected_without_outputs(folders,'WASM')
+
     def test_unsafe_windows_paths_case_collisions_and_symlinks_are_rejected(self):
         c = self.helper()
         # JSON can carry a conflicting Windows name even when NTFS cannot create

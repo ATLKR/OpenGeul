@@ -37,6 +37,25 @@ class WasmArtifactsTests(unittest.TestCase):
         command = (ROOT/'scripts/build-wasm.sh').read_text()
         self.assertIn(' -- --locked --no-default-features --features console_error_panic_hook,wasm-api', command)
 
+    def test_current_wasm_requires_the_exact_svg_and_pdf_preparation_helper(self):
+        wasm.capture(self.folder)
+        record=json.loads((self.folder/'OPEN_GEUL_WASM.json').read_text())
+        self.assertEqual(record.get('pdfSearchTextPatcher'),wasm.sha(ROOT/'scripts/pdf_search_text.py'))
+
+    def test_old_or_forged_svg_helper_pin_is_rejected_before_installation(self):
+        for damage in ('missing','changed'):
+            with self.subTest(damage=damage):
+                wasm.capture(self.folder)
+                record=json.loads((self.folder/'OPEN_GEUL_WASM.json').read_text())
+                if damage=='missing':record.pop('pdfSearchTextPatcher',None)
+                else:record['pdfSearchTextPatcher']='0'*64
+                (self.folder/'OPEN_GEUL_WASM.json').write_text(json.dumps(record))
+                source=Path(self.temp.name)/damage;vendor=source/'apps/studio-host/vendor/rhwp-core'
+                vendor.mkdir(parents=True);(vendor/'PROVENANCE.json').write_text('{}')
+                (vendor/'rhwp.js').write_text('original runtime')
+                with self.assertRaisesRegex(ValueError,'source mismatch'):wasm.install(self.folder,source)
+                self.assertEqual((vendor/'rhwp.js').read_text(),'original runtime')
+
     def test_featureless_receipt_is_rejected_before_any_install_write(self):
         wasm.capture(self.folder)
         record = json.loads((self.folder/'OPEN_GEUL_WASM.json').read_text())

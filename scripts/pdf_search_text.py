@@ -2,6 +2,7 @@
 
 The original normalized svg2pdf API remains available for nested SVG images.
 All inputs are pinned before any write; font data and embedding policy are untouched.
+SVG vector strokes also retain antialiasing through Chromium's print path.
 """
 from __future__ import annotations
 
@@ -38,10 +39,34 @@ PATCHED_SHA256 = {
     RENDER: '9a6584c062b7986937e054c061bb74488a4b8cfd8be7e8d44fdc786ce8be94de',
     PDF: 'f977238341423c0e2d754ee461eba006f40672d1979298d5747d8f685867db39',
     PATCHES: '4a9765c5a806dd3e6e5e573266d7bf4bf4cc703c7072fc1071fcb3cd21b783ef',
-    SVG: '58ac3a5483934f957bc1a49add82f7015da02ca6ebc2c8865608032ec7cdec3a',
+    SVG: 'af11b804b9cc8fb82fd25ef06a0c8b52aeba52369f1066fb48c7642ab905508a',
     TEXT: '975437bc272d678997591d39741764080875c9560aad40949ea167f7b9e6b7bf',
 }
 SOURCE_FILES = tuple((*SOURCE_SHA256, *PRESERVED_SHA256))
+SVG_STROKE_INPUT_SHA256 = '58ac3a5483934f957bc1a49add82f7015da02ca6ebc2c8865608032ec7cdec3a'
+
+SVG_CRISP_STROKE_HINT = r'''        if self.axis_stroke_hint_allowed
+            && !style.preserve_fractional_position
+            && style.dash_pattern.is_none()
+        {
+            let source = super::render_tree::LineNode::new(x1, y1, x2, y2, style.clone());
+            let raster = super::raster_stroke::raster_line_geometry(
+                &source,
+                [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                self.profile,
+                width,
+            );
+            if raster.4 > width {
+                // 원본 벡터 좌표·선폭은 그대로 두고 Print의 가는 직교선에만
+                // 브라우저의 장치 픽셀 coverage 처리를 요청한다.
+                attrs.push_str(" shape-rendering=\"crispEdges\"");
+            }
+        }
+'''
+SVG_VECTOR_STROKES = '''        // Preserve vector stroke geometry in SVG. A crispEdges raster hint can
+        // discard subpixel strokes when Chromium records this SVG for printing.
+        // Canvas/Skia keep their separate device-pixel coverage calculation.
+'''
 
 ADDITIVE_API = '''
 /// Convert a tree into a root Form retaining its SVG width and height.
@@ -178,6 +203,19 @@ def _replace(text: str, old: str, new: str) -> str:
     return text.replace(old, new, 1)
 
 
+def preserve_svg_vector_strokes(text: str) -> str:
+    # apply() admits the whole original file before calling this pure transform.
+    # A repeated transform accepts only the exact reviewed whole-file output.
+    current = digest(text.encode('utf-8'))
+    if current == PATCHED_SHA256[SVG]:return text
+    if current != SVG_STROKE_INPUT_SHA256:
+        raise ValueError('SVG stroke reviewed input/output mismatch')
+    output = _replace(text, SVG_CRISP_STROKE_HINT, SVG_VECTOR_STROKES)
+    if digest(output.encode('utf-8')) != PATCHED_SHA256[SVG]:
+        raise ValueError('SVG stroke reviewed output mismatch')
+    return output
+
+
 def patched_texts(texts: dict[str, str]) -> dict[str, str]:
     lib = _replace(texts[LIB],
         'use crate::render::{tree_to_stream, tree_to_xobject};',
@@ -213,6 +251,7 @@ def patched_texts(texts: dict[str, str]) -> dict[str, str]:
                         self.output.len(), advance.to_bits(),
                     ));
                 }''')
+    svg = preserve_svg_vector_strokes(svg)
     text = _replace(texts[TEXT], '    let mut flags = FontFlags::empty();',
         ALIAS_FONT_WRITER + '    let mut flags = FontFlags::empty();')
     text = _replace(text, '    pub face_index: u32,',

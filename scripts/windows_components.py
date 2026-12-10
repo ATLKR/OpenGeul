@@ -457,6 +457,7 @@ def validate_ledger(ledger: dict, contract: dict, config: dict) -> None:
             or wasm.get('upstream') != config['upstream']
             or wasm.get('namespaceHelper') != config['helpers']['overlay/hwpx_namespaces.rs']
             or wasm.get('namespacePatcher') != config['helpers']['scripts/patch_namespaces.py']
+            or wasm.get('pdfSearchTextPatcher') != config['helpers']['scripts/pdf_search_text.py']
             or wasm.get('generator') != 'wasm-pack 0.14.0 --target web --release --no-opt --no-default-features --features console_error_panic_hook,wasm-api'):
         raise ValueError('Invalid WASM source ledger')
     _hashes(wasm.get('artifacts'), set(WASM_FILES))

@@ -51,6 +51,15 @@ class McpFixtureTests(unittest.TestCase):
         self.assertEqual((self.output/'password-fixtures/manifest.json').read_bytes(),(self.password/'manifest.json').read_bytes())
         self.assertTrue(m.verify(self.output,self.binding,self.wasm)['publicQaOnly'])
         self.assertFalse(proof['fullSourceQualified'])
+
+    def test_wasm_svg_preparation_pin_is_mandatory_and_exact(self):
+        m=self.module();self.assertEqual(self.wasm.get('pdfSearchTextPatcher'),self.digest(ROOT/'scripts/pdf_search_text.py'))
+        m.wasm_proof(self.wasm)
+        for damage in ('missing','changed'):
+            candidate=copy.deepcopy(self.wasm)
+            if damage=='missing':candidate.pop('pdfSearchTextPatcher',None)
+            else:candidate['pdfSearchTextPatcher']='0'*64
+            with self.subTest(damage=damage),self.assertRaises(ValueError):m.wasm_proof(candidate)
     def test_arm_qa_uses_distinct_producer_artifact_and_requires_same_architecture(self):
         m=self.module();proof=m.stage(self.basic,self.password,self.wasm_file,self.output,self.binding,architecture='arm64')
         self.assertEqual(proof['artifactName'],'opengeul-mcp-fixtures-arm64-12')

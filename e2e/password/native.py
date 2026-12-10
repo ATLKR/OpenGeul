@@ -27,6 +27,18 @@ def require(condition, message):
         raise AssertionError(message)
 
 
+def verify_fixture_source(root: Path, provenance: dict) -> dict:
+    expected = {
+        "upstream": json.loads((root / "config/upstream.lock.json").read_text()),
+        "namespaceHelper": sha(root / "overlay/hwpx_namespaces.rs"),
+        "namespacePatcher": sha(root / "scripts/patch_namespaces.py"),
+        "pdfSearchTextPatcher": sha(root / "scripts/pdf_search_text.py"),
+    }
+    for key, value in expected.items():
+        require(provenance.get(key) == value, f"Fixture source binding differs: {key}")
+    return expected
+
+
 def simple_file(folder: Path, name: str) -> Path:
     require(isinstance(name, str) and name not in ("", ".", "..")
             and not any(c in name for c in "/\\:"), "Fixture must be a basename")
@@ -58,13 +70,7 @@ class Qualification:
         self.manifest = json.loads((self.fixtures / "manifest.json").read_text(encoding="utf-8"))
         engine = self.manifest["engine"]
         require(engine["qualification"] == "final-source-bound", "Preliminary WASM cannot qualify the final payload")
-        expected = {
-            "upstream": json.loads((self.root / "config/upstream.lock.json").read_text()),
-            "namespaceHelper": sha(self.root / "overlay/hwpx_namespaces.rs"),
-            "namespacePatcher": sha(self.root / "scripts/patch_namespaces.py"),
-        }
-        for key, value in expected.items():
-            require(engine["provenance"].get(key) == value, f"Fixture source binding differs: {key}")
+        expected = verify_fixture_source(self.root, engine["provenance"])
         require(engine["wasmSha256"] == engine["provenance"]["artifacts"]["rhwp_bg.wasm"], "Fixture WASM hash mismatch")
         require(engine["jsSha256"] == engine["provenance"]["artifacts"]["rhwp.js"], "Fixture JS hash mismatch")
         self.password = self.manifest["password"]

@@ -129,6 +129,37 @@ class McpWorkerTests(unittest.TestCase):
         path=ROOT/'e2e/mcp_worker.py';self.assertTrue(path.is_file(),'실제 MCP qualification harness가 필요합니다')
         spec=importlib.util.spec_from_file_location('mcp_worker_tested',path)
         m=importlib.util.module_from_spec(spec);sys.modules[spec.name]=m;spec.loader.exec_module(m);return m
+    def password_fixture(self, m):
+        folder=self.folder/'password-source';folder.mkdir()
+        spec=importlib.util.spec_from_file_location('mcp_password_actual_wasm_source',ROOT/'scripts/wasm_artifacts.py')
+        wasm=importlib.util.module_from_spec(spec);spec.loader.exec_module(wasm)
+        provenance=wasm.expected();provenance['artifacts']={'rhwp_bg.wasm':'1'*64,'rhwp.js':'2'*64}
+        manifest={'engine':{'qualification':'final-source-bound','provenance':provenance,
+                  'wasmSha256':'1'*64,'jsSha256':'2'*64},'independentVerification':{'passed':True},
+                  'generation':{'generatorSha256':m.sha(ROOT/'e2e/password/generate-password-fixtures.mjs'),
+                  'verifierSha256':m.sha(ROOT/'e2e/password/verify-password-fixtures.py')},
+                  'password':'public-unit-QA','fixtures':[]}
+        for kind in ('hwp','hwpx'):
+            path=folder/('protected.'+kind);path.write_bytes(b'owned synthetic ciphertext')
+            manifest['fixtures'].append({'path':path.name,'format':kind,'bytes':path.stat().st_size,
+                'sha256':m.sha(path),'normalOpenRejected':True,'wrongPasswordRejected':True,'correctPasswordTextVerified':True})
+        (folder/'manifest.json').write_text(json.dumps(manifest));return folder,manifest
+
+    def test_password_fixture_actual_four_pin_source_is_accepted(self):
+        m=self.module();folder,manifest=self.password_fixture(m)
+        result,files,password=m.password_inputs(folder)
+        self.assertEqual(result,manifest);self.assertEqual(len(files),2);self.assertEqual(password,'public-unit-QA')
+
+    def test_password_fixture_missing_or_changed_svg_patcher_is_rejected(self):
+        m=self.module();folder,manifest=self.password_fixture(m)
+        for damage in ('missing','changed'):
+            with self.subTest(damage=damage):
+                proof=manifest['engine']['provenance']
+                if damage=='missing':proof.pop('pdfSearchTextPatcher',None)
+                else:proof['pdfSearchTextPatcher']='0'*64
+                (folder/'manifest.json').write_text(json.dumps(manifest))
+                with self.assertRaisesRegex(ValueError,'소스 출처'):m.password_inputs(folder)
+
     def client(self,mode='ok',**kwargs):
         client=self.module().McpClient([sys.executable,str(self.fake),mode],timeout=.35,**kwargs)
         self.addCleanup(client.close);return client

@@ -10,7 +10,8 @@ def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 def expected():
     return {'upstream':json.loads((ROOT/'config/upstream.lock.json').read_text()),
             'namespaceHelper':sha(ROOT/'overlay/hwpx_namespaces.rs'),
-            'namespacePatcher':sha(ROOT/'scripts/patch_namespaces.py')}
+            'namespacePatcher':sha(ROOT/'scripts/patch_namespaces.py'),
+            'pdfSearchTextPatcher':sha(ROOT/'scripts/pdf_search_text.py')}
 def validate(folder):
     for name in FILES:
         path=folder/name

@@ -71,7 +71,7 @@ def identity(binding):
             'QA source/run/attempt 바인딩이 없습니다')
 
 def wasm_proof(value):
-    exact(value,('upstream','namespaceHelper','namespacePatcher','artifacts','generator'))
+    exact(value,('upstream','namespaceHelper','namespacePatcher','pdfSearchTextPatcher','artifacts','generator'))
     require(all(value[k]==v for k,v in wasm_expected().items())
             and value['generator']=='wasm-pack 0.14.0 --target web --release --no-opt --no-default-features --features console_error_panic_hook,wasm-api','QA WASM 출처가 현재 소스와 다릅니다')
     exact(value['artifacts'],WASM_FILES)

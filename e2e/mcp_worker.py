@@ -297,7 +297,8 @@ def password_inputs(folder):
             '소스가 묶인 독립 검증 암호 fixture가 필요합니다')
     provenance=manifest['engine']['provenance'];lock=strict_json((ROOT/'config/upstream.lock.json').read_bytes())
     require(provenance.get('upstream')==lock and provenance.get('namespaceHelper')==sha(ROOT/'overlay/hwpx_namespaces.rs')
-            and provenance.get('namespacePatcher')==sha(ROOT/'scripts/patch_namespaces.py'),'암호 fixture engine의 현재 소스 출처가 다릅니다')
+            and provenance.get('namespacePatcher')==sha(ROOT/'scripts/patch_namespaces.py')
+            and provenance.get('pdfSearchTextPatcher')==sha(ROOT/'scripts/pdf_search_text.py'),'암호 fixture engine의 현재 소스 출처가 다릅니다')
     require(manifest['engine']['wasmSha256']==provenance['artifacts']['rhwp_bg.wasm']
             and manifest['engine']['jsSha256']==provenance['artifacts']['rhwp.js'],'암호 fixture WASM/JS 출처가 다릅니다')
     require(manifest['generation']['generatorSha256']==sha(ROOT/'e2e/password/generate-password-fixtures.mjs')

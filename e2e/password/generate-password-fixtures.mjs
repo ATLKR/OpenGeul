@@ -45,6 +45,8 @@ if (existsSync(join(wasmDir, 'OPEN_GEUL_WASM.json'))) {
     sha256(readFileSync(resolve('overlay/hwpx_namespaces.rs'))), 'source-bound namespace helper');
   assert.equal(provenance.namespacePatcher,
     sha256(readFileSync(resolve('scripts/patch_namespaces.py'))), 'source-bound namespace patcher');
+  assert.equal(provenance.pdfSearchTextPatcher,
+    sha256(readFileSync(resolve('scripts/pdf_search_text.py'))), 'source-bound SVG patcher');
   assert.equal(provenance.generator, 'wasm-pack 0.14.0 --target web --release --no-opt --no-default-features --features console_error_panic_hook,wasm-api', 'source-bound WASM build command');
   for (const name of artifactNames) {
     assert.equal(sha256(read(name)), provenance.artifacts?.[name], `source-bound ${name}`);

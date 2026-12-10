@@ -36,6 +36,7 @@ class PasswordFixtureSourceTests(unittest.TestCase):
             ('config/upstream.lock.json', (ROOT / 'config/upstream.lock.json').read_bytes()),
             ('overlay/hwpx_namespaces.rs', b'owned namespace helper'),
             ('scripts/patch_namespaces.py', b'owned namespace patcher'),
+            ('scripts/pdf_search_text.py', b'owned SVG vector stroke patcher'),
         ):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -58,6 +59,7 @@ class PasswordFixtureSourceTests(unittest.TestCase):
                 'upstream': json.loads((self.root / 'config/upstream.lock.json').read_text()),
                 'namespaceHelper': self.sha(self.root / 'overlay/hwpx_namespaces.rs'),
                 'namespacePatcher': self.sha(self.root / 'scripts/patch_namespaces.py'),
+                'pdfSearchTextPatcher': self.sha(self.root / 'scripts/pdf_search_text.py'),
                 'artifacts': hashes,
                 'generator': GENERATOR,
             }
@@ -142,13 +144,19 @@ class PasswordFixtureSourceTests(unittest.TestCase):
 
     def test_rebuild_lock_and_namespace_bytes_are_not_advisory(self):
         proof, value = self.proof(True)
-        mutations = ('upstream', 'namespaceHelper', 'namespacePatcher')
+        mutations = ('upstream', 'namespaceHelper', 'namespacePatcher', 'pdfSearchTextPatcher')
         for key in mutations:
             with self.subTest(field=key):
                 changed = json.loads(json.dumps(value))
                 changed[key] = {} if key == 'upstream' else '0' * 64
                 proof.write_text(json.dumps(changed))
                 self.require_rejected()
+
+    def test_missing_svg_patcher_cannot_qualify_the_current_rebuild(self):
+        proof, value = self.proof(True)
+        del value['pdfSearchTextPatcher']
+        proof.write_text(json.dumps(value))
+        self.require_rejected()
 
     def test_rebuild_command_is_exact_and_required(self):
         proof, value = self.proof(True)
