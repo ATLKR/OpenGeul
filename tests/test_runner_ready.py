@@ -1389,4 +1389,115 @@ class InitialHeldDiagnosticTests(unittest.TestCase):
         self.assertCountEqual(fixture.closed, [11, 22])
 
 
+class InitialRetirementRaceTests(unittest.TestCase):
+    def fixture(self, *, exit_code=1, baseline=False, change=None):
+        fixture = MaskedStartupFixture(module(), baseline=True, expires=1, change=change) if baseline \
+            else StartupFixture(module(), expires=1, change=change)
+        original_open = fixture.kernel.OpenProcess
+        original_exit = fixture.kernel.GetExitCodeProcess
+        def opened(*args):
+            handle = original_open(*args)
+            if args[2] == 200: fixture.clock = fixture.expires
+            return handle
+        def exited(handle, code):
+            if handle == 11 and fixture.clock >= fixture.expires:
+                code._obj.value = exit_code; return 1
+            return original_exit(handle, code)
+        fixture.kernel.OpenProcess = ApiCall(opened)
+        fixture.kernel.GetExitCodeProcess = ApiCall(exited)
+        return fixture
+
+    def test_same_original_process_can_retire_before_the_first_held_query(self):
+        for exit_code, baseline in ((0, False), (1, False), (1, True)):
+            with self.subTest(exit_code=exit_code, baseline=baseline):
+                fixture = self.fixture(exit_code=exit_code, baseline=baseline)
+                result = None
+                try: result = fixture.run()
+                except ValueError: pass
+                self.assertTrue(result is not None, 'The already retired original must reach the existing retirement proof')
+                trace = result['startupWait']
+                self.assertTrue(result['setForegroundReturned']); self.assertTrue(result['foregroundMatched'])
+                self.assertTrue(result['ownedWindowRemoved']); self.assertEqual(len(fixture.calls), 1)
+                self.assertEqual(trace['initialHeldObservation']['state']['exitCode'], exit_code)
+                self.assertFalse(trace['initialHeldObservation']['validation']['live'])
+                self.assertIsNone(trace['initialHeldObservation']['failureCode'])
+                self.assertTrue(trace['initialProcessExitObserved']); self.assertTrue(trace['naturalProcessExitObserved'])
+                self.assertFalse('liveBoundImage' in trace)
+                self.assertEqual(trace['initialExitBoundImage'], trace['postExitImage'])
+                self.assertEqual(trace['postExitHeldIdentity'], trace['initialHeldObservation']['state'])
+                self.assertEqual(len(trace['samples']), 1)
+                self.assertCountEqual(fixture.closed, [11,22] if baseline else [11])
+                self.assertLessEqual(fixture.calls[0][2], 65)
+
+    def test_initial_exit_cannot_bypass_generation_native_session_or_foreground(self):
+        for change in ('creation','native','session','foreignRetirement'):
+            with self.subTest(change=change):
+                fixture = self.fixture(change=change)
+                with self.assertRaises(ValueError): fixture.run()
+                self.assertEqual(fixture.calls, []); self.assertEqual(fixture.shows, [])
+                self.assertFalse(fixture.probe_exists); self.assertEqual(fixture.closed, [11])
+
+    def test_initial_exit_cannot_skip_the_original_disk_image_witness(self):
+        for defect in ('hash','pe','missing','signature'):
+            with self.subTest(defect=defect):
+                fixture = self.fixture(change='initialSignature' if defect=='signature' else None)
+                original_open = fixture.kernel.OpenProcess
+                def opened(*args):
+                    handle = original_open(*args)
+                    if defect == 'missing': fixture.file.unlink()
+                    elif defect in ('hash','pe'):
+                        data = bytearray(fixture.file.read_bytes())
+                        if defect == 'hash': data[-1] = 1
+                        else: data[132:134] = (0x8664).to_bytes(2,'little')
+                        fixture.file.write_bytes(data)
+                    return handle
+                fixture.kernel.OpenProcess = ApiCall(opened)
+                with self.assertRaises((ValueError, OSError)): fixture.run()
+                self.assertEqual(fixture.calls, []); self.assertEqual(fixture.shows, [])
+                self.assertTrue(fixture.probe.last_focus_probe_result['ownedWindowRemoved'])
+
+    def test_initial_exit_state_cannot_change_before_retirement_validation(self):
+        for changed_exit in (0, 259):
+            with self.subTest(changed_exit=changed_exit):
+                fixture = self.fixture(); original_exit = fixture.kernel.GetExitCodeProcess; queries = []
+                def exited(handle, code):
+                    queries.append(handle)
+                    if handle == 11 and len(queries) > 1:
+                        code._obj.value = changed_exit; return 1
+                    return original_exit(handle, code)
+                fixture.kernel.GetExitCodeProcess = ApiCall(exited)
+                with self.assertRaises(ValueError): fixture.run()
+                trace = fixture.probe.last_focus_probe_result['startupWait']
+                self.assertEqual(trace['initialHeldObservation']['state']['exitCode'], 1)
+                self.assertEqual(trace['samples'], [])
+                self.assertFalse(trace['naturalProcessExitObserved'])
+                self.assertEqual(fixture.calls, []); self.assertEqual(fixture.shows, [])
+                self.assertFalse(fixture.probe_exists)
+
+    def test_early_retirement_still_requires_post_image_baseline_and_original_deadline(self):
+        for defect in ('post-image','baseline','deadline'):
+            with self.subTest(defect=defect):
+                fixture = self.fixture(baseline=defect=='baseline',
+                    change='baselineRetirementCreation' if defect=='baseline' else None)
+                if defect == 'post-image':
+                    original_exit = fixture.kernel.GetExitCodeProcess; queries = []
+                    def exited(handle, code):
+                        queries.append(handle)
+                        if len(queries) == 2:
+                            data = bytearray(fixture.file.read_bytes()); data[-1] = 1
+                            fixture.file.write_bytes(data)
+                        return original_exit(handle, code)
+                    fixture.kernel.GetExitCodeProcess = ApiCall(exited)
+                elif defect == 'deadline':
+                    original_open = fixture.kernel.OpenProcess
+                    def opened(*args):
+                        handle = original_open(*args); fixture.clock = 65; return handle
+                    fixture.kernel.OpenProcess = ApiCall(opened)
+                with self.assertRaises((ValueError, OSError)): fixture.run()
+                result = fixture.probe.last_focus_probe_result
+                self.assertEqual(fixture.calls, []); self.assertEqual(fixture.shows, [])
+                self.assertTrue(result['ownedWindowRemoved'])
+                self.assertFalse(result.get('startupWait', {}).get('naturalProcessExitObserved', False))
+
+
 if __name__ == '__main__': unittest.main()

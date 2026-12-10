@@ -1222,19 +1222,28 @@ class WindowsProbe:
             require(matches('createdFileTime', 'created_file_time_mismatch', initial['createdFileTime'] == process['createdFileTime'])
                 and matches('processMachine', 'process_machine_mismatch', initial['processMachine'] == 0)
                 and matches('nativeMachine', 'native_machine_mismatch', initial['nativeMachine'] == 0xAA64)
-                and matches('sessionId', 'session_mismatch', same_session())
-                and matches('live', 'process_not_live', initial['exitCode'] == 259), 'live WSL held identity가 다릅니다')
-            trace['stage'] = 'liveBoundImage'
-            trace['liveBoundImage'] = self.bound_image(expected_path, deadline=deadline)
-            require(trace['liveBoundImage']['bytes'] == process['imageBytes']
-                and trace['liveBoundImage']['sha256'] == process['imageSha256']
-                and trace['liveBoundImage']['signature'] == process['signature'], 'live WSL process와 실제 PE/파일/서명이 다릅니다')
+                and matches('sessionId', 'session_mismatch', same_session()), 'WSL held identity가 다릅니다')
+            initial_live = matches('live', 'process_not_live', initial['exitCode'] == 259)
+            require(initial_live or not self.startup_native_call(self.user.IsWindow, foreground['hwnd'], deadline=deadline),
+                    'live WSL held identity가 다릅니다')
+            if not initial_live:
+                # A selected, identical process may retire while its handle is acquired.
+                # This observation alone does not qualify the retirement or foreground.
+                initial_observation['failureCode'] = None
+                trace['initialProcessExitObserved'] = True
+            image_key = 'liveBoundImage' if initial_live else 'initialExitBoundImage'
+            trace['stage'] = image_key
+            trace[image_key] = self.bound_image(expected_path, deadline=deadline)
+            require(trace[image_key]['bytes'] == process['imageBytes']
+                and trace[image_key]['sha256'] == process['imageSha256']
+                and trace[image_key]['signature'] == process['signature'], 'WSL process와 실제 PE/파일/서명이 다릅니다')
             while True:
                 trace['stage'] = 'heldIdentity'
                 state = self.startup_process_state(handle, process['processId'])
                 require(state['createdFileTime'] == process['createdFileTime'] and state['processMachine'] == 0
                     and state['nativeMachine'] == 0xAA64 and state['sessionId'] == process['sessionId'] == self.session_id(),
                     'WSL held 생성시각/native/session이 다릅니다')
+                require(initial_live or state == initial, '최초 종료 뒤 WSL held 상태가 변경됐습니다')
                 if baseline: self.startup_baseline_state(baseline, baseline_process, baseline_handle)
                 exists = bool(self.user.IsWindow(foreground['hwnd'])); owner = W.DWORD()
                 thread = self.user.GetWindowThreadProcessId(foreground['hwnd'], ctypes.byref(owner)) if exists else 0
@@ -1257,7 +1266,7 @@ class WindowsProbe:
                     trace['postExitHeldIdentity'] = state
                     trace['stage'] = 'postExitBoundImage'
                     trace['postExitImage'] = self.bound_image(expected_path, deadline=deadline)
-                    require(trace['postExitImage'] == trace['liveBoundImage'], 'WSL 종료 전후 bound PE/파일/hash/서명이 변경됐습니다')
+                    require(trace['postExitImage'] == trace[image_key], 'WSL 종료 전후 bound PE/파일/hash/서명이 변경됐습니다')
                     if baseline:
                         trace['baselinePostExitImage'] = self.bound_image(baseline_path, deadline=deadline)
                         require(trace['baselinePostExitImage'] == trace['baselineLiveImage'], 'Progman bound PE/파일/hash/서명이 변경됐습니다')
