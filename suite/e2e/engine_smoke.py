@@ -164,10 +164,77 @@ class Engine:
             ('Hidden', True), ('ReadOnly', False), ('MacroExecutionMode', 0),
             ('UpdateDocMode', 0), ('PickListEntry', False), ('AsTemplate', False),
             ('InteractionHandler', make_interaction_handler())))
-        document = self.desktop.loadComponentFromURL(url, '_blank', 0, props)
+        load_component = self.desktop.loadComponentFromURL
+        try:
+            document = load_component(url, '_blank', 0, props)
+        except Exception:
+            if type(url) is str and url in FACTORIES.values():
+                try: self._observe_factory_load_failure()
+                except BaseException: pass  # Supplemental reads cannot replace the RPC failure.
+            raise
         if document is None:
             raise RuntimeError('The engine returned no document for ' + url)
         return document
+
+    def _observe_factory_load_failure(self):
+        row = dict(schemaVersion=1, rpcBoundaryCode=1, selectionCode=0,
+            acceptanceEligible=False, stateReadsAtomic=False, pid=None,
+            creationTime=None, handleValue=None, apiCode=0, waitBefore=None,
+            exitApiSucceeded=None, exitCode=None, waitAfter=None)
+        try:
+            self.cleanup_evidence['factoryLoadFailure'] = row
+            witness = self._job_witness
+            if witness is None:
+                return
+            row['selectionCode'] = 2
+            expected, initial = self.cleanup_evidence.get('expectedEngineImage'), self.cleanup_evidence.get('initialMembers')
+            if type(expected) is not str or not expected or type(initial) is not list or not 0 < len(initial) <= 128:
+                return
+            found = [item for item in initial if type(item) is dict
+                and type(item.get('image')) is str and item['image'] == expected]
+            if len(found) != 1:
+                return
+            original = found[0]
+            values = tuple(original.get(key) for key in ('pid', 'creationTime', 'handleValue'))
+            if (original.get('error') is not None or any(type(value) is not int or not 0 < value < 2**bits
+                    for value, bits in zip(values, (32, 64, 64)))):
+                return
+            if type(witness.members) is not dict:
+                return
+            retained = witness.members.get(values[0])
+            if type(retained) is not tuple or len(retained) != 2:
+                return
+            handle, identity = retained
+            if (type(handle) is not int or handle != values[2] or type(identity) is not dict
+                or any(type(identity.get(key)) is not int or identity[key] != value
+                       for key, value in zip(('pid', 'creationTime'), values[:2]))
+                or type(identity.get('image')) is not str or identity['image'] != expected):
+                return
+            row.update(selectionCode=1, pid=values[0], creationTime=values[1], handleValue=handle)
+            import ctypes
+            from ctypes import wintypes
+            api = witness.api
+            row['apiCode'] = 1
+            waited = api.wait_for(handle, 0)
+            if type(waited) is int and 0 <= waited < 2**32:
+                row['waitBefore'] = waited
+            if row['waitBefore'] not in (0, 258):
+                return
+            row['apiCode'] = 2
+            code = wintypes.DWORD()
+            returned = api.get_exit(handle, ctypes.byref(code))
+            if type(returned) not in (int, bool):
+                return
+            row['exitApiSucceeded'] = bool(returned)
+            if not returned:
+                return
+            row['exitCode'] = int(code.value)
+            row['apiCode'] = 3
+            waited = api.wait_for(handle, 0)
+            if type(waited) is int and 0 <= waited < 2**32:
+                row['waitAfter'] = waited
+        except BaseException:
+            pass
 
     def store_new(self, document, path, filter_name):
         if path.exists():
@@ -625,6 +692,39 @@ def failure_summary(results):
             return None
         # Wait and exit-code reads are separate; Wait258/exit0 stays unchanged.
         return dict(alive=alive, waitResult=waited, exitCode=code, getExitCodeProcessResult=True)
+    def factory_failure(value, owner):
+        keys = {'schemaVersion', 'rpcBoundaryCode', 'selectionCode', 'acceptanceEligible',
+            'stateReadsAtomic', 'pid', 'creationTime', 'handleValue', 'apiCode',
+            'waitBefore', 'exitApiSucceeded', 'exitCode', 'waitAfter'}
+        if type(value) is not dict or set(value) != keys:
+            return None
+        if (type(value['schemaVersion']) is not int or value['schemaVersion'] != 1
+            or type(value['rpcBoundaryCode']) is not int or value['rpcBoundaryCode'] != 1
+            or value['acceptanceEligible'] is not False or value['stateReadsAtomic'] is not False
+            or type(value['selectionCode']) is not int or value['selectionCode'] not in (0, 1, 2)
+            or type(value['apiCode']) is not int or value['apiCode'] not in (0, 1, 2, 3)):
+            return None
+        selected = value['selectionCode'] == 1
+        binding = tuple(value[key] for key in ('pid', 'creationTime', 'handleValue'))
+        if selected:
+            if any(not positive(v, bits) for v, bits in zip(binding, (32, 64, 64))) or binding != owner:
+                return None
+        elif binding != (None, None, None) or value['apiCode'] != 0:
+            return None
+        for key in ('waitBefore', 'exitCode', 'waitAfter'):
+            if value[key] is not None and (type(value[key]) is not int or not 0 <= value[key] < 2**32):
+                return None
+        if value['exitApiSucceeded'] is not None and type(value['exitApiSucceeded']) is not bool:
+            return None
+        step = value['apiCode']
+        if (step == 0 and any(value[key] is not None for key in ('waitBefore', 'exitApiSucceeded', 'exitCode', 'waitAfter'))
+            or step == 1 and any(value[key] is not None for key in ('exitApiSucceeded', 'exitCode', 'waitAfter'))
+            or step >= 2 and value['waitBefore'] not in (0, 258)
+            or step < 3 and value['waitAfter'] is not None
+            or (value['exitApiSucceeded'] is True) != (value['exitCode'] is not None)
+            or step == 3 and value['exitApiSucceeded'] is not True):
+            return None
+        return {key: value[key] for key in value}
     def original_engine(cleanup):
         if not registered(cleanup.get('fixtureDesktopLifetime')):
             return None
@@ -656,8 +756,11 @@ def failure_summary(results):
             last = state(select(snapshots[-1].get('members'), expected, owner))
             if final is not None and final == last:
                 final_state = final
-        return dict(pid=owner[0], creationTime=owner[1], handleValue=owner[2],
+        result = dict(pid=owner[0], creationTime=owner[1], handleValue=owner[2],
             first=state(first_row), beforeTermination=before_state, final=final_state, stateReadsAtomic=False)
+        if 'factoryLoadFailure' in cleanup:
+            result['factoryLoadFailure'] = factory_failure(cleanup['factoryLoadFailure'], owner)
+        return result
     cases = []
     for result in results:
         assert result['status'] in ('passed', 'failed')

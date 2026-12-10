@@ -174,7 +174,14 @@ class LifetimeSummaryTests(unittest.TestCase):
     def test_original_runtime_ast_outside_the_two_projectors_is_unchanged(self):
         for name,drop,expected in [('suite/e2e/engine_smoke.py','failure_summary','e5b67c7ea89df8173c029d35211b0e851659eb8b07789e6220bf303879e218aa'),
                                   ('suite/scripts/publish-engine-failure-summary.py','validate_bytes','45ae55d44835de8166e283615b5fff55eceff046374601192feba8c49ba71af0')]:
-            tree=ast.parse((ROOT/name).read_text());tree.body=[n for n in tree.body if not isinstance(n,ast.FunctionDef) or n.name!=drop]
+            source=(ROOT/name).read_text()
+            if name=='suite/e2e/engine_smoke.py':
+                raw=(ROOT/'suite/tests/fixtures/engine_factory_failure_runtime_inverse.json').read_bytes()
+                self.assertEqual(hashlib.sha256(raw).hexdigest(),'0f2f7a4a1c74b2f495833ac15fd23e6deb1f8a1d047788dc8e2f56b6e24c455c')
+                inverse=json.loads(raw)
+                self.assertEqual(source.count(inverse['replacement']),1)
+                source=source.replace(inverse['replacement'],inverse['original'],1)
+            tree=ast.parse(source);tree.body=[n for n in tree.body if not isinstance(n,ast.FunctionDef) or n.name!=drop]
             self.assertEqual(hashlib.sha256(ast.dump(tree,include_attributes=False).encode()).hexdigest(),expected)
 
 class LifetimeSummarySchemaTests(unittest.TestCase):

@@ -58,13 +58,39 @@ def validate_bytes(raw):
             need(type(value[key]) is int and 0<=value[key]<=64)
         need(value['activeQueryCount']+value['activeNotifyCount']+value['activeDisposingCount']<=value['eventCount'])
         need(value['omittedEvents']==0 or value['eventCount']==64)
+    def factory_failure(value, owner):
+        if value is None:return
+        need(type(value) is dict and set(value)=={'schemaVersion','rpcBoundaryCode','selectionCode',
+            'acceptanceEligible','stateReadsAtomic','pid','creationTime','handleValue','apiCode',
+            'waitBefore','exitApiSucceeded','exitCode','waitAfter'})
+        need(type(value['schemaVersion']) is int and value['schemaVersion']==1)
+        need(type(value['rpcBoundaryCode']) is int and value['rpcBoundaryCode']==1)
+        need(value['acceptanceEligible'] is False and value['stateReadsAtomic'] is False)
+        need(type(value['selectionCode']) is int and value['selectionCode'] in (0,1,2))
+        need(type(value['apiCode']) is int and value['apiCode'] in (0,1,2,3))
+        binding=tuple(value[key] for key in ('pid','creationTime','handleValue'))
+        if value['selectionCode']==1:
+            need(all(type(v) is int and 0<v<2**bits for v,bits in zip(binding,(32,64,64))))
+            need(binding==tuple(owner[key] for key in ('pid','creationTime','handleValue')))
+        else:need(binding==(None,None,None) and value['apiCode']==0)
+        for key in ('waitBefore','exitCode','waitAfter'):need(value[key] is None or uint32(value[key]))
+        need(value['exitApiSucceeded'] is None or type(value['exitApiSucceeded']) is bool)
+        step=value['apiCode']
+        if step==0:need(all(value[key] is None for key in ('waitBefore','exitApiSucceeded','exitCode','waitAfter')))
+        if step==1:need(all(value[key] is None for key in ('exitApiSucceeded','exitCode','waitAfter')))
+        if step>=2:need(value['waitBefore'] in (0,258))
+        if step<3:need(value['waitAfter'] is None)
+        need((value['exitApiSucceeded'] is True)==(value['exitCode'] is not None))
+        if step==3:need(value['exitApiSucceeded'] is True)
     def original(value):
         if value is None:return
-        need(type(value) is dict and set(value)=={'pid','creationTime','handleValue','first','beforeTermination','final','stateReadsAtomic'})
+        keys={'pid','creationTime','handleValue','first','beforeTermination','final','stateReadsAtomic'}
+        need(type(value) is dict and (set(value)==keys or set(value)==keys|{'factoryLoadFailure'}))
         need(type(value['pid']) is int and 0<value['pid']<2**32)
         for key in ('creationTime','handleValue'):need(type(value[key]) is int and 0<value[key]<2**64)
         need(value['stateReadsAtomic'] is False)
         for key in ('first','beforeTermination','final'):state(value[key])
+        if 'factoryLoadFailure' in value:factory_failure(value['factoryLoadFailure'],value)
     need(type(raw) is bytes and 0<len(raw)<=MAX_BYTES)
     row=json.loads(raw.decode('utf-8'),object_pairs_hook=pairs,parse_constant=reject_constant)
     need(type(row) is dict and set(row)=={'schemaVersion','kind','acceptanceEligible','passed','cases'})
