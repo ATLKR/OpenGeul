@@ -419,26 +419,67 @@ class BoundDocumentWindow:
         from driver import until
         expected = unsaved_dialog_action(choice, expected_name)
         observed = {}
+        read_count = 0
+        diagnostic = None
+        def note(**values):
+            nonlocal diagnostic
+            try:
+                if diagnostic is not None: diagnostic.update(values)
+            except BaseException:
+                diagnostic = None  # Never reuse a partial or previous attempt.
         def ready():
+            nonlocal read_count, diagnostic
+            read_count = min(read_count + 1, 2147483647)
+            diagnostic = None
+            try:
+                diagnostic = {'schemaVersion': 1, 'diagnosticOnly': 1, 'acceptanceEligible': 0,
+                    'readCount': read_count, 'stageCode': 1, 'stageOutcomeKnown': 0, 'stagePassed': 0,
+                    'rowCountKnown': 0, 'rowCount': 0,
+                    'selectedButtonCountKnown': 0, 'selectedButtonCount': 0,
+                    'expectedControlId': expected['controlId'], 'observationAtomic': 0,
+                    'consecutiveFailureEvidence': 0}
+            except BaseException:
+                pass
             rows = [window for window in self.owner.desktop.windows(process=self.owner.session.proc.pid)
                     if window.class_name() == '#32770' and window.is_visible() and window.is_enabled()]
+            note(stageCode=2, rowCountKnown=1, rowCount=len(rows),
+                 stageOutcomeKnown=int(len(rows) != 1), stagePassed=0)
             if len(rows) != 1: return False
             dialog = rows[0]
+            note(stageCode=3, stageOutcomeKnown=0, stagePassed=0)
             self.bind_dialog(dialog)
+            note(stageCode=4)
             if dialog.window_text() != expected['title']:
+                note(stageOutcomeKnown=1, stagePassed=0)
                 raise AssertionError('Expected the exact product unsaved-changes TaskDialog')
+            note(stageCode=5, stageOutcomeKnown=0, stagePassed=0)
             texts = self._prompt_text(dialog)
             if texts != expected['promptText']:
+                note(stageOutcomeKnown=1, stagePassed=0)
                 raise AssertionError('Unsaved dialog is not asking about this exact owned document')
+            note(stageCode=6, stageOutcomeKnown=0, stagePassed=0)
             buttons = [button for button in dialog.descendants(class_name='Button')
                        if button.is_visible() and button.is_enabled()
                        and button.window_text().replace('&', '').strip() == choice]
+            note(stageCode=7, selectedButtonCountKnown=1, selectedButtonCount=len(buttons),
+                 stageOutcomeKnown=int(len(buttons) != 1), stagePassed=0)
             if len(buttons) != 1: return False
+            note(stageCode=8, stageOutcomeKnown=0, stagePassed=0)
             if buttons[0].control_id() != expected['controlId']:
+                note(stageOutcomeKnown=1, stagePassed=0)
                 raise AssertionError('Unsaved dialog choice has the wrong locked native button ID')
+            note(stageCode=9, stageOutcomeKnown=1, stagePassed=1)
             observed.update(dialog=dialog, button=buttons[0])
             return True
-        until(ready, timeout=20, pump=lambda seconds: self.page.wait_for_timeout(seconds*1000))
+        try:
+            until(ready, timeout=20, pump=lambda seconds: self.page.wait_for_timeout(seconds*1000))
+        except BaseException:
+            try:
+                if diagnostic is not None:
+                    self.owner._record('unsaved-dialog-failure-numeric', diagnostic)
+            except BaseException:
+                pass
+            raise
         dialog = observed['dialog']; hwnd = dialog.handle
         self.click_dialog_button(dialog, observed['button'], expected_control_id=expected['controlId'],
                                  expected_label=expected['label'], expected_title=expected['title'],

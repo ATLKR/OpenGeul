@@ -430,4 +430,123 @@ class DocumentCloseWaitTests(unittest.TestCase):
         self.assertIs(caught.exception, error)
         self.assertEqual(self.state['nativeReads'], 0)
 
+
+class UnsavedFailureObservationTests(unittest.TestCase):
+    def exercise(self, kinds, *, method=None, writer_fault=False):
+        from native_document_windows import BoundDocumentWindow
+        primary=AssertionError('SYNTHETIC_PRIVATE_PRIMARY')
+        events=[];records=[];state={'kind':None,'closed':False,'waits':0}
+        def read(name, value=None):
+            events.append(name)
+            if state['kind']==name+'-api':raise OSError('SYNTHETIC_PRIVATE_API')
+            return value
+        button=SimpleNamespace(is_visible=lambda:read('button-visible',True),
+            is_enabled=lambda:read('button-enabled',True),
+            window_text=lambda:read('button-label','취소'),
+            control_id=lambda:read('id',1 if state['kind']=='wrong-id' else 1001))
+        def children(**unused):
+            read('buttons')
+            return [] if state['kind']=='no-button' else [button,button] if state['kind']=='many-buttons' else [button]
+        dialog=SimpleNamespace(handle=66,class_name=lambda:read('class','#32770'),
+            is_visible=lambda:read('visible',True),is_enabled=lambda:read('enabled',True),
+            window_text=lambda:read('title','SYNTHETIC_PRIVATE_TITLE' if state['kind']=='wrong-title' else '저장 확인'),
+            descendants=children)
+        def windows(**unused):
+            read('enumeration')
+            return [] if state['kind']=='no-window' else [dialog,dialog] if state['kind']=='many-windows' else [dialog]
+        def bind(unused):
+            read('bind')
+            if state['kind']=='bind-reject':raise AssertionError('SYNTHETIC_PRIVATE_BIND')
+        def prompt(unused):
+            return read('prompt','SYNTHETIC_PRIVATE_PROMPT' if state['kind']=='wrong-prompt' else 'owned.hwpx의 변경 내용을 저장할까요?')
+        def record(operation,row):
+            if writer_fault:raise KeyboardInterrupt()
+            records.append((operation,dict(row)))
+        def click(*args,**kwargs):events.append('input');state['closed']=True
+        owner=SimpleNamespace(session=SimpleNamespace(proc=SimpleNamespace(pid=321)),
+            desktop=SimpleNamespace(windows=windows),_record=record,
+            probe=SimpleNamespace(user=SimpleNamespace(IsWindow=lambda hwnd:not state['closed'],
+                IsWindowVisible=lambda hwnd:not state['closed'])))
+        bound=SimpleNamespace(owner=owner,bind_dialog=bind,_prompt_text=prompt,click_dialog_button=click,
+            finish_dialog=lambda hwnd:events.append('finish'),
+            page=SimpleNamespace(wait_for_timeout=lambda milliseconds:events.append('pump')))
+        def until(check,*,timeout,pump):
+            events.append(('timeout',timeout));state['waits']+=1
+            if state['waits']==1:
+                for kind in kinds:
+                    state['kind']=kind
+                    try:
+                        if check():return True
+                    except (OSError,ValueError,AssertionError):pass
+                raise primary
+            if check():return True
+            raise primary
+        error=None
+        with patch('driver.until',until):
+            try:(method or BoundDocumentWindow.choose_unsaved)(bound,'취소','owned.hwpx')
+            except BaseException as caught:error=caught
+        return SimpleNamespace(error=error,primary=primary,records=records,events=events)
+
+    def row(self,result):
+        import json
+        self.assertIs(result.error,result.primary)
+        self.assertEqual(len(result.records),1)
+        operation,row=result.records[0]
+        self.assertEqual(operation,'unsaved-dialog-failure-numeric')
+        self.assertEqual(set(row),{'schemaVersion','diagnosticOnly','acceptanceEligible','readCount',
+            'stageCode','stageOutcomeKnown','stagePassed','rowCountKnown','rowCount',
+            'selectedButtonCountKnown','selectedButtonCount','expectedControlId',
+            'observationAtomic','consecutiveFailureEvidence'})
+        self.assertTrue(all(type(value)is int for value in row.values()))
+        self.assertEqual((row['schemaVersion'],row['diagnosticOnly'],row['acceptanceEligible']),(1,1,0))
+        self.assertEqual((row['observationAtomic'],row['consecutiveFailureEvidence']),(0,0))
+        self.assertNotIn('PRIVATE',json.dumps(row));self.assertNotIn('owned.hwpx',json.dumps(row))
+        self.assertNotIn('input',result.events)
+        return row
+
+    def test_every_existing_failure_stage_has_only_current_numeric_facts(self):
+        cases=(('enumeration-api',1,0),('no-window',2,1),('many-windows',2,1),('bind-reject',3,0),
+            ('title-api',4,0),('wrong-title',4,1),('prompt-api',5,0),('wrong-prompt',5,1),
+            ('buttons-api',6,0),('no-button',7,1),('many-buttons',7,1),('id-api',8,0),('wrong-id',8,1))
+        for kind,stage,known in cases:
+            with self.subTest(kind=kind):
+                row=self.row(self.exercise([kind]))
+                self.assertEqual((row['stageCode'],row['stageOutcomeKnown'],row['stagePassed']),(stage,known,0))
+                self.assertEqual(row['readCount'],1);self.assertEqual(row['expectedControlId'],1001)
+                self.assertEqual(row['rowCountKnown'],int(stage>=2))
+                self.assertEqual(row['selectedButtonCountKnown'],int(stage>=7))
+
+    def test_a_later_attempt_resets_counts_and_does_not_claim_a_failure_history(self):
+        row=self.row(self.exercise(['wrong-id','enumeration-api']))
+        self.assertEqual((row['readCount'],row['stageCode'],row['rowCountKnown'],row['rowCount'],
+            row['selectedButtonCountKnown'],row['selectedButtonCount']),(2,1,0,0,0,0))
+
+    def test_success_has_original_two_waits_and_one_click_and_no_failure_record(self):
+        result=self.exercise(['wrong-id','valid'])
+        self.assertIsNone(result.error);self.assertEqual(result.records,[])
+        self.assertEqual(result.events.count(('timeout',20)),2);self.assertEqual(result.events.count('input'),1)
+        self.assertEqual(result.events[-1],'finish')
+
+    def test_writer_failure_cannot_replace_the_original_error_or_send_input(self):
+        result=self.exercise(['wrong-id'],writer_fault=True)
+        self.assertIs(result.error,result.primary);self.assertEqual(result.records,[])
+        self.assertNotIn('input',result.events)
+
+    def test_candidate_has_the_same_external_calls_and_failures_as_the_exact_old_method(self):
+        import hashlib,json,textwrap
+        from native_document_policy import unsaved_dialog_action
+        raw=(ROOT/'tests/fixtures/native-unsaved-failure-inverse-20261210.json').read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),'ba5a7e0727dcf905fbf625095c18aceb94c3792eb609b2d248475f3267b91af3')
+        source=''.join(json.loads(raw)['hunks'][0]['beforeLines'])
+        namespace={'unsaved_dialog_action':unsaved_dialog_action}
+        exec(compile(textwrap.dedent(source),'<fixed-original-unsaved>','exec'),namespace)
+        for kinds in (['no-window'],['many-windows'],['bind-reject'],['wrong-title'],['wrong-prompt'],
+                ['no-button'],['many-buttons'],['wrong-id'],['title-api'],['prompt-api'],['id-api'],
+                ['wrong-id','enumeration-api'],['wrong-id','valid']):
+            with self.subTest(kinds=kinds):
+                previous=self.exercise(kinds,method=namespace['choose_unsaved'])
+                current=self.exercise(kinds)
+                self.assertEqual(current.events,previous.events)
+                self.assertEqual(current.error is None,previous.error is None)
+
 if __name__ == '__main__': unittest.main()

@@ -628,6 +628,10 @@ FOCUS_EMULATION_INVERSE_PATH = ROOT / 'tests/fixtures/native-focus-emulation-inv
 FOCUS_EMULATION_INVERSE_SHA256 = '3516643cf5e0f0e315c9758853537724e75625d2037c0f621eaab5811b844bbc'
 FOCUS_EMULATION_PREIMAGE_SHA256 = 'f4d7967617d5dbddad6fd152be9047b212fa6d8d00d6fa62d72c0fd62e9b72ba'
 
+UNSAVED_FAILURE_INVERSE_PATH = ROOT / 'tests/fixtures/native-unsaved-failure-inverse-20261210.json'
+UNSAVED_FAILURE_INVERSE_SHA256 = 'ba5a7e0727dcf905fbf625095c18aceb94c3792eb609b2d248475f3267b91af3'
+UNSAVED_FAILURE_PREIMAGE_SHA256 = '78d5ef457723a91198084d91fd464d74380065c3cad2df3d68825e0e702c87b3'
+
 
 def reverse_reviewed_document_hunk(name, raw, fixture_path, fixture_sha256, before_sha256):
     """Accept one exact pinned postimage and restore its exact reviewed preimage."""
@@ -679,6 +683,17 @@ def without_reviewed_focus_emulation(name, raw):
         FOCUS_EMULATION_INVERSE_SHA256, FOCUS_EMULATION_PREIMAGE_SHA256)
 
 
+def without_reviewed_unsaved_failure(name, raw):
+    return reverse_reviewed_document_hunk(name, raw, UNSAVED_FAILURE_INVERSE_PATH,
+        UNSAVED_FAILURE_INVERSE_SHA256, UNSAVED_FAILURE_PREIMAGE_SHA256)
+
+
+def previous_document_source():
+    # Legacy inverse tests keep exercising each original pinned postimage.
+    return without_reviewed_unsaved_failure('native_document_windows.py',
+        (E2E/'native_document_windows.py').read_bytes())
+
+
 # Exact failure-only driver addendum; retain every original V2 source byte guard.
 INFORMATION_FAILURE_POSTIMAGE_SHA256 = '46b9ab26ab82d0108260136b3e48d13dc3d1d59c30b2d267e8d5598c6590dbed'
 INFORMATION_FAILURE_ADDITIONS = (
@@ -719,10 +734,14 @@ def without_reviewed_information_failure(name, raw):
     return raw
 
 
-def without_reviewed_document_changes(name, raw):
+def _without_previous_document_changes(name, raw):
     raw=without_reviewed_information_failure(name,raw)
     return without_reviewed_focus_failure(name,
         without_reviewed_close_wait(name, without_reviewed_focus_emulation(name, raw)))
+
+
+def without_reviewed_document_changes(name, raw):
+    return _without_previous_document_changes(name, without_reviewed_unsaved_failure(name, raw))
 
 
 def actual_wait_fragment():
@@ -950,11 +969,11 @@ class SourceContractTests(unittest.TestCase):
 
 class ReviewedFocusEmulationInverseTests(unittest.TestCase):
     def test_exact_hunk_restores_previous_source_then_original_v2_bytes(self):
-        raw = (E2E/'native_document_windows.py').read_bytes()
+        raw = previous_document_source()
         restored = without_reviewed_focus_emulation('native_document_windows.py', raw)
         self.assertEqual(hashlib.sha256(restored).hexdigest(),
             'f4d7967617d5dbddad6fd152be9047b212fa6d8d00d6fa62d72c0fd62e9b72ba')
-        original = without_reviewed_document_changes('native_document_windows.py', raw)
+        original = _without_previous_document_changes('native_document_windows.py', raw)
         self.assertEqual(hashlib.sha256(original).hexdigest(),
             '167dbe3e619cae05ace7ac142c0cbaf0783d4e9f4a1846efabefcad4ae2cc8c2')
         fixture = json.loads(FOCUS_EMULATION_INVERSE_PATH.read_bytes())
@@ -963,7 +982,7 @@ class ReviewedFocusEmulationInverseTests(unittest.TestCase):
             '87f0d6c80e805a81aa47b55a6fe9124f99d65d010a642a6b22684cbd292ba53a')
 
     def test_target_command_cleanup_and_original_duplicate_guard_mutations_reject(self):
-        raw = (E2E/'native_document_windows.py').read_bytes()
+        raw = previous_document_source()
         for before, after in (
                 (b'context.new_cdp_session(page)', b'context.new_cdp_session(self.session.page)'),
                 (b"cdp.send('Emulation.setFocusEmulationEnabled', {'enabled': False})",
@@ -976,21 +995,21 @@ class ReviewedFocusEmulationInverseTests(unittest.TestCase):
             with self.subTest(size=len(before)):
                 self.assertEqual(raw.count(before), 1)
                 with self.assertRaises(ValueError):
-                    without_reviewed_document_changes('native_document_windows.py', raw.replace(before, after, 1))
+                    _without_previous_document_changes('native_document_windows.py', raw.replace(before, after, 1))
 
     def test_missing_duplicate_or_unreviewed_bytes_cannot_bypass_the_chain(self):
-        raw = (E2E/'native_document_windows.py').read_bytes()
+        raw = previous_document_source()
         restored = without_reviewed_focus_emulation('native_document_windows.py', raw)
         fixture = json.loads(FOCUS_EMULATION_INVERSE_PATH.read_bytes())
         block = ''.join(fixture['hunks'][0]['afterLines']).encode()
         self.assertEqual(raw.count(block), 1)
         for changed in (restored, raw.replace(block, block+block, 1), raw+b'\n'):
             with self.subTest(size=len(changed)), self.assertRaises(ValueError):
-                without_reviewed_document_changes('native_document_windows.py', changed)
+                _without_previous_document_changes('native_document_windows.py', changed)
 
     def test_changed_fixture_cannot_supply_a_different_inverse(self):
         from unittest import mock
-        raw = (E2E/'native_document_windows.py').read_bytes()
+        raw = previous_document_source()
         encoded = FOCUS_EMULATION_INVERSE_PATH.read_bytes()
         fixture = json.loads(encoded)
         fixture['hunks'][0]['beforeLines'] = ['pass\n']
@@ -998,11 +1017,11 @@ class ReviewedFocusEmulationInverseTests(unittest.TestCase):
         for changed in (encoded+b' ', json.dumps(fixture).encode()):
             def read(path): return changed if path == FOCUS_EMULATION_INVERSE_PATH else actual_read(path)
             with self.subTest(size=len(changed)), mock.patch.object(Path, 'read_bytes', read):
-                with self.assertRaises(ValueError): without_reviewed_document_changes('native_document_windows.py', raw)
+                with self.assertRaises(ValueError): _without_previous_document_changes('native_document_windows.py', raw)
 
     def test_exact_preimage_and_one_hunk_are_required_even_with_a_candidate_digest(self):
         from unittest import mock
-        raw = (E2E/'native_document_windows.py').read_bytes()
+        raw = previous_document_source()
         original = json.loads(FOCUS_EMULATION_INVERSE_PATH.read_bytes())
         variants = []
         for change in ('preimage', 'hunk', 'position', 'scope', 'extra'):
@@ -1022,18 +1041,18 @@ class ReviewedFocusEmulationInverseTests(unittest.TestCase):
 
 class ReviewedCloseWaitInverseTests(unittest.TestCase):
     def test_exact_close_change_restores_the_previous_guard_and_original_v2_bytes(self):
-        raw = (E2E/'native_document_windows.py').read_bytes()
+        raw = previous_document_source()
         prior = without_reviewed_close_wait('native_document_windows.py',
             without_reviewed_focus_emulation('native_document_windows.py', raw))
         self.assertEqual(hashlib.sha256(prior).hexdigest(), CLOSE_WAIT_PREIMAGE_SHA256)
-        original = without_reviewed_document_changes('native_document_windows.py', raw)
+        original = _without_previous_document_changes('native_document_windows.py', raw)
         self.assertEqual(hashlib.sha256(original).hexdigest(),
             '167dbe3e619cae05ace7ac142c0cbaf0783d4e9f4a1846efabefcad4ae2cc8c2')
         self.assertEqual(FOCUS_FAILURE_INVERSE_SHA256,
             'd6a4e158807b0f9f501f42bb3f47b42352d6c45584647163cb088d4f7da49f46')
 
     def test_budget_native_and_page_guards_and_unreviewed_bytes_cannot_change(self):
-        raw = (E2E/'native_document_windows.py').read_bytes()
+        raw = previous_document_source()
         for before, after in ((b'deadline = time.monotonic() + 30', b'deadline = time.monotonic() + 31'),
                 (b'IsWindow(self.hwnd) and self.page.is_closed()', b'IsWindow(self.hwnd) or self.page.is_closed()'),
                 (b"self.page.wait_for_event('close', timeout=remaining() * 1000)", b'pass'),
@@ -1041,30 +1060,30 @@ class ReviewedCloseWaitInverseTests(unittest.TestCase):
             with self.subTest():
                 self.assertEqual(raw.count(before), 1)
                 with self.assertRaises(ValueError):
-                    without_reviewed_document_changes('native_document_windows.py', raw.replace(before, after, 1))
-        with self.assertRaises(ValueError): without_reviewed_document_changes('native_document_windows.py', raw+b'\n')
+                    _without_previous_document_changes('native_document_windows.py', raw.replace(before, after, 1))
+        with self.assertRaises(ValueError): _without_previous_document_changes('native_document_windows.py', raw+b'\n')
 
     def test_missing_or_duplicate_close_change_cannot_bypass_the_chain(self):
-        raw = (E2E/'native_document_windows.py').read_bytes()
+        raw = previous_document_source()
         prior = without_reviewed_close_wait('native_document_windows.py',
             without_reviewed_focus_emulation('native_document_windows.py', raw))
-        with self.assertRaises(ValueError): without_reviewed_document_changes('native_document_windows.py', prior)
+        with self.assertRaises(ValueError): _without_previous_document_changes('native_document_windows.py', prior)
         fixture = json.loads(CLOSE_WAIT_INVERSE_PATH.read_bytes())
         block = ''.join(fixture['hunks'][0]['afterLines']).encode('utf-8')
         self.assertEqual(raw.count(block), 1)
         with self.assertRaises(ValueError):
-            without_reviewed_document_changes('native_document_windows.py', raw.replace(block, block+block, 1))
+            _without_previous_document_changes('native_document_windows.py', raw.replace(block, block+block, 1))
 
     def test_changed_inverse_cannot_admit_a_different_function_or_preimage(self):
         from unittest import mock
-        raw = (E2E/'native_document_windows.py').read_bytes()
+        raw = previous_document_source()
         encoded = CLOSE_WAIT_INVERSE_PATH.read_bytes()
         fixture = json.loads(encoded);fixture['hunks'][0]['beforeLines'] = ['pass\n']
         actual_read = Path.read_bytes
         for changed in (encoded+b' ', json.dumps(fixture).encode('utf-8')):
             def read(path): return changed if path == CLOSE_WAIT_INVERSE_PATH else actual_read(path)
             with self.subTest(), mock.patch.object(Path, 'read_bytes', read):
-                with self.assertRaises(ValueError): without_reviewed_document_changes('native_document_windows.py', raw)
+                with self.assertRaises(ValueError): _without_previous_document_changes('native_document_windows.py', raw)
 
 
 
@@ -1111,7 +1130,7 @@ class ReviewedInformationFailureInverseTests(unittest.TestCase):
 class ReviewedFocusInverseTests(unittest.TestCase):
     def test_reviewed_postimage_restores_original_v2_bytes(self):
         raw = without_reviewed_close_wait('native_document_windows.py',
-            without_reviewed_focus_emulation('native_document_windows.py', (E2E/'native_document_windows.py').read_bytes()))
+            without_reviewed_focus_emulation('native_document_windows.py', previous_document_source()))
         restored = without_reviewed_focus_failure('native_document_windows.py',raw)
         self.assertEqual(hashlib.sha256(restored).hexdigest(),V2_UNCHANGED_FILE_SHA256['native_document_windows.py'])
         self.assertNotEqual(raw,restored)
@@ -1120,7 +1139,7 @@ class ReviewedFocusInverseTests(unittest.TestCase):
 
     def test_guard_timeout_query_raise_and_unreviewed_byte_mutations_reject(self):
         raw = without_reviewed_close_wait('native_document_windows.py',
-            without_reviewed_focus_emulation('native_document_windows.py', (E2E/'native_document_windows.py').read_bytes()))
+            without_reviewed_focus_emulation('native_document_windows.py', previous_document_source()))
         changes = (
             (b'return require_focus_map(self.key, focus_rows)',b'return True'),
             (b'until(focus_ready, timeout=10,',b'until(focus_ready, timeout=11,'),
@@ -1135,7 +1154,7 @@ class ReviewedFocusInverseTests(unittest.TestCase):
 
     def test_missing_or_duplicate_observation_is_not_a_bypass(self):
         raw = without_reviewed_close_wait('native_document_windows.py',
-            without_reviewed_focus_emulation('native_document_windows.py', (E2E/'native_document_windows.py').read_bytes()))
+            without_reviewed_focus_emulation('native_document_windows.py', previous_document_source()))
         restored = without_reviewed_focus_failure('native_document_windows.py',raw)
         with self.assertRaises(ValueError):without_reviewed_focus_failure('native_document_windows.py',restored)
         fixture = json.loads(FOCUS_FAILURE_INVERSE_PATH.read_bytes())
@@ -1146,7 +1165,7 @@ class ReviewedFocusInverseTests(unittest.TestCase):
     def test_changed_fixture_cannot_supply_arbitrary_inverse(self):
         from unittest import mock
         raw = without_reviewed_close_wait('native_document_windows.py',
-            without_reviewed_focus_emulation('native_document_windows.py', (E2E/'native_document_windows.py').read_bytes()))
+            without_reviewed_focus_emulation('native_document_windows.py', previous_document_source()))
         encoded = FOCUS_FAILURE_INVERSE_PATH.read_bytes()
         fixture = json.loads(encoded)
         fixture['hunks'][0]['afterStart'] += 1
@@ -1157,11 +1176,64 @@ class ReviewedFocusInverseTests(unittest.TestCase):
     def test_driver_uses_only_reviewed_inverse_and_every_original_hash_stays_effective(self):
         raw = (E2E/'driver.py').read_bytes()
         self.assertIs(without_reviewed_focus_failure('driver.py',raw),raw)
-        restored=without_reviewed_document_changes('driver.py',raw)
+        restored=_without_previous_document_changes('driver.py',raw)
         self.assertEqual(hashlib.sha256(restored).hexdigest(),V2_UNCHANGED_FILE_SHA256['driver.py'])
         changed = raw+b'\n'
         self.assertNotEqual(hashlib.sha256(without_reviewed_focus_failure('driver.py',changed)).hexdigest(),V2_UNCHANGED_FILE_SHA256['driver.py'])
 
+
+
+class ReviewedUnsavedFailureInverseTests(unittest.TestCase):
+    def test_one_exact_hunk_restores_previous_source_then_every_original_v2_byte(self):
+        raw=(E2E/'native_document_windows.py').read_bytes()
+        prior=without_reviewed_unsaved_failure('native_document_windows.py',raw)
+        self.assertEqual(hashlib.sha256(prior).hexdigest(),
+            '78d5ef457723a91198084d91fd464d74380065c3cad2df3d68825e0e702c87b3')
+        self.assertEqual(hashlib.sha256(without_reviewed_document_changes('native_document_windows.py',raw)).hexdigest(),
+            '167dbe3e619cae05ace7ac142c0cbaf0783d4e9f4a1846efabefcad4ae2cc8c2')
+        self.assertEqual(len(json.loads(UNSAVED_FAILURE_INVERSE_PATH.read_bytes())['hunks']),1)
+        self.assertEqual((FOCUS_FAILURE_INVERSE_SHA256,CLOSE_WAIT_INVERSE_SHA256,FOCUS_EMULATION_INVERSE_SHA256),
+            ('d6a4e158807b0f9f501f42bb3f47b42352d6c45584647163cb088d4f7da49f46',
+             '87f0d6c80e805a81aa47b55a6fe9124f99d65d010a642a6b22684cbd292ba53a',
+             '3516643cf5e0f0e315c9758853537724e75625d2037c0f621eaab5811b844bbc'))
+
+    def test_missing_duplicate_guard_timeout_and_unreviewed_source_changes_reject(self):
+        raw=(E2E/'native_document_windows.py').read_bytes()
+        prior=without_reviewed_unsaved_failure('native_document_windows.py',raw)
+        block=''.join(json.loads(UNSAVED_FAILURE_INVERSE_PATH.read_bytes())['hunks'][0]['afterLines']).encode()
+        self.assertEqual(raw.count(block),1)
+        changes=[prior,raw.replace(block,block+block,1),raw+b'\n']
+        for before,after in ((b'until(ready, timeout=20,',b'until(ready, timeout=21,'),
+            (b"dialog.window_text() != expected['title']",b"dialog.window_text() == expected['title']"),
+            (b"texts != expected['promptText']",b"texts == expected['promptText']"),
+            (b"buttons[0].control_id() != expected['controlId']",b"buttons[0].control_id() == expected['controlId']"),
+            (b"self.owner._record('unsaved-dialog-failure-numeric', diagnostic)",b'pass')):
+            self.assertEqual(raw.count(before),1);changes.append(raw.replace(before,after,1))
+        for changed in changes:
+            with self.subTest(size=len(changed)),self.assertRaises(ValueError):
+                without_reviewed_document_changes('native_document_windows.py',changed)
+
+    def test_candidate_fixture_hash_cannot_change_scope_hunk_position_or_preimage(self):
+        from unittest import mock
+        raw=(E2E/'native_document_windows.py').read_bytes()
+        original=json.loads(UNSAVED_FAILURE_INVERSE_PATH.read_bytes())
+        for kind in ('preimage','scope','position','duplicate','extra'):
+            fixture=copy.deepcopy(original)
+            if kind=='preimage':fixture['hunks'][0]['beforeLines']=['pass\n']
+            elif kind=='scope':fixture['file']='driver.py'
+            elif kind=='position':fixture['hunks'][0]['afterStart']+=1
+            elif kind=='duplicate':fixture['hunks'].append(copy.deepcopy(fixture['hunks'][0]))
+            else:fixture['unreviewed']=True
+            encoded=json.dumps(fixture).encode()
+            with self.subTest(kind=kind),mock.patch.object(Path,'read_bytes',return_value=encoded),self.assertRaises(ValueError):
+                reverse_reviewed_document_hunk('native_document_windows.py',raw,UNSAVED_FAILURE_INVERSE_PATH,
+                    hashlib.sha256(encoded).hexdigest(),UNSAVED_FAILURE_PREIMAGE_SHA256)
+
+    def test_other_files_do_not_gain_an_unsaved_inverse_path(self):
+        raw=(E2E/'driver.py').read_bytes()
+        self.assertIs(without_reviewed_unsaved_failure('driver.py',raw),raw)
+        self.assertEqual(hashlib.sha256(without_reviewed_document_changes('driver.py',raw)).hexdigest(),
+            '97ba96f985037a715cbf0df36782b75bdab4c4829b12583f56f047a846b456a6')
 
 if __name__ == '__main__':
     unittest.main()
