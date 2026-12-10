@@ -83,7 +83,7 @@ class WindowsComponentsTests(unittest.TestCase):
         self.assertEqual(len(helpers), 109)
         prerequisites = {
             'scripts/korean_fod_acquire_silent.py': '08fa5ffa06dff724ae17ec2bac691750bb5a66e35a82cf7ed0c74c05d7869d1c',
-            'scripts/korean_fod_custody.ps1': 'f91b89f4242ffd8338c86c392422e2baf31011bd228755dee116f9b6d08fbac5',
+            'scripts/korean_fod_custody.ps1': '32a8c10f77e95086e260c059a81decb68085d74bbf3279c1a7462af2c4bccc85',
         }
         for prerequisite, expected in prerequisites.items():
             self.assertIn(prerequisite, helpers)

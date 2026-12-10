@@ -115,9 +115,23 @@ class WrapperTests(unittest.TestCase):
         packages=next(ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign)
                       and any(isinstance(t,ast.Name) and t.id=='PACKAGES' for t in n.targets))
         custody=(ROOT/'scripts/korean_fod_custody.ps1').read_text()
-        literal=re.search(r"function Get-OpenGeulFodPackages \{\n    return @'\n(.*?)\n'@",custody,re.S)[1]
+        literal=re.search(r"function Get-OpenGeulFodPackages \{\n    \$packages = @'\n(.*?)\n'@",custody,re.S)[1]
         self.assertEqual(json.loads(literal),packages)
         self.assertIn("HELPER_SHA256 = '"+expected+"'",WRAPPER.read_text())
+
+    def test_array_compatibility_preserves_every_original_custody_guard_byte(self):
+        raw=(ROOT/'scripts/korean_fod_custody.ps1').read_bytes()
+        changes=(
+            (b"function Get-OpenGeulFodPackages {\n    $packages = @'\n",
+             b"function Get-OpenGeulFodPackages {\n    return @'\n"),
+            (b"'@ | ConvertFrom-Json\n    # PS5.1 emits one array object; enumerate the same nine pins explicitly.\n    foreach($package in $packages){$package}\n}\nfunction Assert-OpenGeulFodSourcePins",
+             b"'@ | ConvertFrom-Json\n}\nfunction Assert-OpenGeulFodSourcePins"),
+        )
+        for after,before in changes:
+            self.assertEqual(raw.count(after),1)
+            raw=raw.replace(after,before,1)
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),
+            'f91b89f4242ffd8338c86c392422e2baf31011bd228755dee116f9b6d08fbac5')
 
     def test_synthetic_environment_object_is_not_read(self):
         class FiniteSource:
@@ -131,6 +145,60 @@ class WrapperTests(unittest.TestCase):
 
 @unittest.skipUnless(PWSH, 'PowerShell Core is required for synthetic custody gates')
 class FodPowerShellGateTests(unittest.TestCase):
+
+    def test_package_pin_output_is_flat_under_legacy_json_array_semantics(self):
+        # PS7 -NoEnumerate models the documented pre-7 array-output contract.
+        # Only public pin parsing/path joining runs; no downloads or servicing.
+        body=r'''param([string]$CandidateRoot)
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+. (Join-Path $CandidateRoot 'scripts/korean_fod_custody.ps1')
+$normal=@(Get-OpenGeulFodPackages)
+$result=& {
+    function ConvertFrom-Json {
+        [CmdletBinding()]param([Parameter(ValueFromPipeline=$true)][string]$InputObject)
+        process { Microsoft.PowerShell.Utility\ConvertFrom-Json -InputObject $InputObject -NoEnumerate }
+    }
+    $legacy=@(Get-OpenGeulFodPackages)
+    $flat=1;$same=1;$paths=1;$sum=0L
+    foreach($pin in $legacy){
+        if($pin -is [array] -or $pin.relativePath -isnot [string]){$flat=0}
+    }
+    if($normal.Count -ne 9 -or $legacy.Count -ne 9){$same=0;$paths=0}
+    else {
+        for($i=0;$i -lt 9;$i++){
+            foreach($key in @('relativePath','start','bytes','sha256')){
+                if($legacy[$i].$key -cne $normal[$i].$key){$same=0}
+            }
+            if((Join-Path $CandidateRoot $legacy[$i].relativePath) -cne (Join-Path $CandidateRoot $normal[$i].relativePath)){$paths=0}
+            $sum+=$legacy[$i].bytes
+        }
+    }
+    [ordered]@{schemaVersion=1;normalCount=$normal.Count;legacyCount=$legacy.Count;legacyFlat=$flat;allNinePinsSame=$same;joinedPathsSame=$paths;cabBytes=$sum}
+}
+$result|ConvertTo-Json -Compress
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            for part in ('config','cache','data'):(root/part).mkdir()
+            script=root/'pin-array.ps1';script.write_text(body,encoding='utf-8')
+            env=child_environment(root)
+            env.update({'PATH':str(Path(PWSH).parent)+os.pathsep+env['PATH'],
+                'XDG_CONFIG_HOME':str(root/'config'),'XDG_CACHE_HOME':str(root/'cache'),
+                'XDG_DATA_HOME':str(root/'data'),'POWERSHELL_TELEMETRY_OPTOUT':'1',
+                'POWERSHELL_UPDATECHECK':'Off','DOTNET_CLI_TELEMETRY_OPTOUT':'1'})
+            with tempfile.TemporaryFile() as numeric_output:
+                result=subprocess.run([PWSH,'-NoLogo','-NoProfile','-NonInteractive','-File',str(script),
+                    '-CandidateRoot',str(ROOT)],env=env,stdin=subprocess.DEVNULL,
+                    stdout=numeric_output,stderr=subprocess.DEVNULL,timeout=10)
+                self.assertLessEqual(numeric_output.tell(),4096)
+                numeric_output.seek(0);raw=numeric_output.read(4097)
+            try:row=json.loads(raw)
+            except (ValueError,UnicodeError):self.fail('Numeric pin-array result unavailable')
+            self.assertEqual(row,{'schemaVersion':1,'normalCount':9,'legacyCount':9,'legacyFlat':1,
+                'allNinePinsSame':1,'joinedPathsSame':1,'cabBytes':21154053})
+            self.assertTrue(all(type(v)is int for v in row.values()))
+            self.assertEqual(result.returncode,0)
     def test_closed_protocol_clock_and_original_routes(self):
         # Same AST/function gate style as test_korean_ime_readiness; execute only
         # fixed synthetic functions, never the setup entrypoint or servicing.
