@@ -991,7 +991,7 @@ class ReviewedNormalWorkflowTests(unittest.TestCase):
     def test_exact_three_steps_preserve_original_normal_oracle(self):
         value=self.oracle.original_normal_oracle_text(self.normal)
         self.assertEqual(hashlib.sha256(value.encode()).hexdigest(),self.expected)
-        stripped=self.oracle._without_bundled_clang_probe(self.normal)
+        stripped=self.oracle._without_bundled_clang_probe(self.oracle._without_engine_branding_control(self.normal))
         self.assertEqual(hashlib.sha256(self.oracle.original_normal_oracle_text(stripped).encode()).hexdigest(),self.expected)
 
     def test_changed_original_and_probe_steps_stay_rejected(self):
@@ -1021,6 +1021,15 @@ class ReviewedNormalWorkflowTests(unittest.TestCase):
         policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy)
         return policy
 
+    def original_clang_steps(self):
+        # Validate the entire exact new tail before taking the older probe view.
+        legacy=self.oracle._without_engine_branding_control(self.normal)
+        self.assertTrue(self.normal.startswith(legacy))
+        steps=self.policy().load_workflow(ROOT.parent/'.github/workflows/office-suite.yml')['jobs']['windows-suite']['steps']
+        self.assertEqual(steps[-7].get('id'),'engine-branding-control-setup')
+        self.assertEqual(steps[-1]['name'],'Preserve only the closed ARM branding diagnostic receipt')
+        return steps[:-7]
+
     def test_actual_office_workflow_passes_unmodified_ci_policy(self):
         policy=self.policy()
         workflow=policy.load_workflow(ROOT.parent/'.github/workflows/office-suite.yml')
@@ -1029,8 +1038,7 @@ class ReviewedNormalWorkflowTests(unittest.TestCase):
         self.assertIs(accepted,True)
 
     def test_observation_is_the_final_three_steps_without_failure_suppression(self):
-        policy=self.policy()
-        steps=policy.load_workflow(ROOT.parent/'.github/workflows/office-suite.yml')['jobs']['windows-suite']['steps']
+        steps=self.original_clang_steps()
         self.assertEqual([step['name'] for step in steps[-4:]],[
             '모든 검증을 통과한 Suite 개발 패키지 전달',
             'Observe the selected VS bundled Clang pair without changing acceptance',
@@ -1040,8 +1048,7 @@ class ReviewedNormalWorkflowTests(unittest.TestCase):
 
     def test_observation_reuses_exact_calc_discovery_cache_without_fresh_fallback(self):
         workflow=(ROOT.parent/'.github/workflows/office-suite.yml').read_text()
-        policy=self.policy()
-        steps=policy.load_workflow(ROOT.parent/'.github/workflows/office-suite.yml')['jobs']['windows-suite']['steps']
+        steps=self.original_clang_steps()
         command=steps[-3]['run']
         option=" --cached-preparation ([IO.Path]::GetFullPath('.work/suite-calc-save/ascii-message-observer/preparation.json'))"
         self.assertEqual(steps[-3]['id'],'bundled-clang-probe')
@@ -1051,7 +1058,7 @@ class ReviewedNormalWorkflowTests(unittest.TestCase):
                         self.normal.replace(option,option+option,1),
                         self.normal.replace(option,option.replace('suite-calc-save','foreign-preparation'),1)):
             self.assertNotEqual(changed,self.normal)
-            with self.assertRaisesRegex(ValueError,'Reviewed bundled Clang observation delta differs'):
+            with self.assertRaisesRegex(ValueError,r'\A(?:Reviewed bundled Clang observation delta differs|Reviewed ARM branding control position or exact bytes differ)\Z'):
                 self.oracle.original_normal_oracle_text(changed)
         # Exercise the existing cache rejection contract rather than duplicating
         # its runtime model. A bad cache must start no fresh discovery/tool query.
@@ -1082,6 +1089,7 @@ class ReviewedNormalWorkflowTests(unittest.TestCase):
             before,body=text.split('jobs:\n',1)
             normal,after=body.split('\n  writer-server-observer:',1)
             normal=self.oracle._without_engine_summary_artifacts(normal)
+            normal=self.oracle._without_engine_branding_control(normal)
             restored=before+'jobs:\n'+self.oracle._without_bundled_clang_probe(normal)+'\n  writer-server-observer:'+after
             return hashlib.sha256(restored.encode()).hexdigest()
         expected='1c2331d324d18ce60286c2c24726079481a3745c010f22130916b1846efab982'
