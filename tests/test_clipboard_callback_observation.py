@@ -620,19 +620,24 @@ FOCUS_FAILURE_INVERSE_SHA256 = 'd6a4e158807b0f9f501f42bb3f47b42352d6c45584647163
 FOCUS_FAILURE_INVERSE_PATH = ROOT / 'tests/fixtures/native-focus-failure-inverse-634247d4.json'
 
 
-def without_reviewed_focus_failure(name, raw):
-    """Reverse only this pinned diagnostic hunk before the unchanged v2 byte hash."""
+CLOSE_WAIT_INVERSE_PATH = ROOT / 'tests/fixtures/native-close-wait-inverse-20261210.json'
+CLOSE_WAIT_INVERSE_SHA256 = '87f0d6c80e805a81aa47b55a6fe9124f99d65d010a642a6b22684cbd292ba53a'
+CLOSE_WAIT_PREIMAGE_SHA256 = '4c89b39466c6ab02e374e8cc04a52697f73b22344bca7fb5277777d42c84f57a'
+
+
+def reverse_reviewed_document_hunk(name, raw, fixture_path, fixture_sha256, before_sha256):
+    """Accept one exact pinned postimage and restore its exact reviewed preimage."""
     if name != 'native_document_windows.py':
         return raw
     if type(raw) is not bytes or not 0 < len(raw) <= 1024*1024:
         raise ValueError('Unreviewed native-document bytes')
-    encoded = FOCUS_FAILURE_INVERSE_PATH.read_bytes()
-    if not 0 < len(encoded) <= 32768 or hashlib.sha256(encoded).hexdigest() != FOCUS_FAILURE_INVERSE_SHA256:
+    encoded = fixture_path.read_bytes()
+    if not 0 < len(encoded) <= 32768 or hashlib.sha256(encoded).hexdigest() != fixture_sha256:
         raise ValueError('Unreviewed focus inverse fixture')
     fixture = json.loads(encoded)
     if (type(fixture) is not dict or set(fixture) != {'schemaVersion','file','beforeBytes','beforeSha256','afterBytes','afterSha256','hunks'}
             or type(fixture['schemaVersion']) is not int or fixture['schemaVersion'] != 1
-            or fixture['file'] != name or fixture['beforeSha256'] != V2_UNCHANGED_FILE_SHA256[name]
+            or fixture['file'] != name or fixture['beforeSha256'] != before_sha256
             or any(type(fixture[key]) is not int or not 0 < fixture[key] <= 1024*1024 for key in ('beforeBytes','afterBytes'))
             or len(raw) != fixture['afterBytes'] or hashlib.sha256(raw).hexdigest() != fixture['afterSha256']
             or type(fixture['hunks']) is not list or len(fixture['hunks']) != 1):
@@ -650,9 +655,23 @@ def without_reviewed_focus_failure(name, raw):
             raise ValueError('Focus inverse slice differs')
         lines[start:start+len(after)] = [line.encode('utf-8') for line in hunk['beforeLines']]
     restored = b''.join(lines)
-    if len(restored) != fixture['beforeBytes'] or hashlib.sha256(restored).hexdigest() != V2_UNCHANGED_FILE_SHA256[name]:
+    if len(restored) != fixture['beforeBytes'] or hashlib.sha256(restored).hexdigest() != before_sha256:
         raise ValueError('Original v2 byte guard differs')
     return restored
+
+
+def without_reviewed_focus_failure(name, raw):
+    return reverse_reviewed_document_hunk(name, raw, FOCUS_FAILURE_INVERSE_PATH,
+        FOCUS_FAILURE_INVERSE_SHA256, V2_UNCHANGED_FILE_SHA256.get(name))
+
+
+def without_reviewed_close_wait(name, raw):
+    return reverse_reviewed_document_hunk(name, raw, CLOSE_WAIT_INVERSE_PATH,
+        CLOSE_WAIT_INVERSE_SHA256, CLOSE_WAIT_PREIMAGE_SHA256)
+
+
+def without_reviewed_document_changes(name, raw):
+    return without_reviewed_focus_failure(name, without_reviewed_close_wait(name, raw))
 
 
 def actual_wait_fragment():
@@ -807,7 +826,7 @@ class SourceContractTests(unittest.TestCase):
             'test_supported_external_os_html_menu_keyboard_atomic_roundtrip')
         self.assertTrue(ast_digest(html) == BASE_HTML_METHOD_AST_SHA256)
         for name, expected_sha in V2_UNCHANGED_FILE_SHA256.items():
-            self.assertTrue(hashlib.sha256(without_reviewed_focus_failure(name, (E2E / name).read_bytes())).hexdigest() == expected_sha)
+            self.assertTrue(hashlib.sha256(without_reviewed_document_changes(name, (E2E / name).read_bytes())).hexdigest() == expected_sha)
         normalized_helper = without_warning_location_sidecar(source_tree('native_clipboard.py'))
         init = method(normalized_helper, 'ClipboardCallbackObservation', '__init__')
         index = next(i for i, argument in enumerate(init.args.kwonlyargs) if argument.arg == 'enabled')
@@ -878,9 +897,52 @@ class SourceContractTests(unittest.TestCase):
 
 
 
+class ReviewedCloseWaitInverseTests(unittest.TestCase):
+    def test_exact_close_change_restores_the_previous_guard_and_original_v2_bytes(self):
+        raw = (E2E/'native_document_windows.py').read_bytes()
+        prior = without_reviewed_close_wait('native_document_windows.py', raw)
+        self.assertEqual(hashlib.sha256(prior).hexdigest(), CLOSE_WAIT_PREIMAGE_SHA256)
+        original = without_reviewed_document_changes('native_document_windows.py', raw)
+        self.assertEqual(hashlib.sha256(original).hexdigest(),
+            '167dbe3e619cae05ace7ac142c0cbaf0783d4e9f4a1846efabefcad4ae2cc8c2')
+        self.assertEqual(FOCUS_FAILURE_INVERSE_SHA256,
+            'd6a4e158807b0f9f501f42bb3f47b42352d6c45584647163cb088d4f7da49f46')
+
+    def test_budget_native_and_page_guards_and_unreviewed_bytes_cannot_change(self):
+        raw = (E2E/'native_document_windows.py').read_bytes()
+        for before, after in ((b'deadline = time.monotonic() + 30', b'deadline = time.monotonic() + 31'),
+                (b'IsWindow(self.hwnd) and self.page.is_closed()', b'IsWindow(self.hwnd) or self.page.is_closed()'),
+                (b"self.page.wait_for_event('close', timeout=remaining() * 1000)", b'pass'),
+                (b'remaining()  # A late event', b'None  # A late event')):
+            with self.subTest():
+                self.assertEqual(raw.count(before), 1)
+                with self.assertRaises(ValueError):
+                    without_reviewed_document_changes('native_document_windows.py', raw.replace(before, after, 1))
+        with self.assertRaises(ValueError): without_reviewed_document_changes('native_document_windows.py', raw+b'\n')
+
+    def test_missing_or_duplicate_close_change_cannot_bypass_the_chain(self):
+        raw = (E2E/'native_document_windows.py').read_bytes()
+        prior = without_reviewed_close_wait('native_document_windows.py', raw)
+        with self.assertRaises(ValueError): without_reviewed_document_changes('native_document_windows.py', prior)
+        fixture = json.loads(CLOSE_WAIT_INVERSE_PATH.read_bytes())
+        block = ''.join(fixture['hunks'][0]['afterLines']).encode('utf-8')
+        self.assertEqual(raw.count(block), 1)
+        with self.assertRaises(ValueError):
+            without_reviewed_document_changes('native_document_windows.py', raw.replace(block, block+block, 1))
+
+    def test_changed_inverse_cannot_admit_a_different_function_or_preimage(self):
+        from unittest import mock
+        raw = (E2E/'native_document_windows.py').read_bytes()
+        encoded = CLOSE_WAIT_INVERSE_PATH.read_bytes()
+        fixture = json.loads(encoded);fixture['hunks'][0]['beforeLines'] = ['pass\n']
+        for changed in (encoded+b' ', json.dumps(fixture).encode('utf-8')):
+            with self.subTest(), mock.patch.object(Path, 'read_bytes', return_value=changed):
+                with self.assertRaises(ValueError): without_reviewed_document_changes('native_document_windows.py', raw)
+
+
 class ReviewedFocusInverseTests(unittest.TestCase):
     def test_reviewed_postimage_restores_original_v2_bytes(self):
-        raw = (E2E/'native_document_windows.py').read_bytes()
+        raw = without_reviewed_close_wait('native_document_windows.py', (E2E/'native_document_windows.py').read_bytes())
         restored = without_reviewed_focus_failure('native_document_windows.py',raw)
         self.assertEqual(hashlib.sha256(restored).hexdigest(),V2_UNCHANGED_FILE_SHA256['native_document_windows.py'])
         self.assertNotEqual(raw,restored)
@@ -888,7 +950,7 @@ class ReviewedFocusInverseTests(unittest.TestCase):
             'native_document_windows.py':'167dbe3e619cae05ace7ac142c0cbaf0783d4e9f4a1846efabefcad4ae2cc8c2'})
 
     def test_guard_timeout_query_raise_and_unreviewed_byte_mutations_reject(self):
-        raw = (E2E/'native_document_windows.py').read_bytes()
+        raw = without_reviewed_close_wait('native_document_windows.py', (E2E/'native_document_windows.py').read_bytes())
         changes = (
             (b'return require_focus_map(self.key, focus_rows)',b'return True'),
             (b'until(focus_ready, timeout=10,',b'until(focus_ready, timeout=11,'),
@@ -902,7 +964,7 @@ class ReviewedFocusInverseTests(unittest.TestCase):
         with self.assertRaises(ValueError):without_reviewed_focus_failure('native_document_windows.py',raw+b'\n')
 
     def test_missing_or_duplicate_observation_is_not_a_bypass(self):
-        raw = (E2E/'native_document_windows.py').read_bytes()
+        raw = without_reviewed_close_wait('native_document_windows.py', (E2E/'native_document_windows.py').read_bytes())
         restored = without_reviewed_focus_failure('native_document_windows.py',raw)
         with self.assertRaises(ValueError):without_reviewed_focus_failure('native_document_windows.py',restored)
         fixture = json.loads(FOCUS_FAILURE_INVERSE_PATH.read_bytes())
@@ -912,7 +974,7 @@ class ReviewedFocusInverseTests(unittest.TestCase):
 
     def test_changed_fixture_cannot_supply_arbitrary_inverse(self):
         from unittest import mock
-        raw = (E2E/'native_document_windows.py').read_bytes()
+        raw = without_reviewed_close_wait('native_document_windows.py', (E2E/'native_document_windows.py').read_bytes())
         encoded = FOCUS_FAILURE_INVERSE_PATH.read_bytes()
         fixture = json.loads(encoded)
         fixture['hunks'][0]['afterStart'] += 1

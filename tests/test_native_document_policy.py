@@ -346,4 +346,88 @@ class UnsavedChoiceBoundaryTests(unittest.TestCase):
         with self.assertRaises(AssertionError) as caught: self.choose(title='다른 저장 확인')
         self.assertEqual(caught.exception.input_events, [])
 
+class DocumentCloseWaitTests(unittest.TestCase):
+    def run_wait(self, *, closed=False, native_alive=False, event_seconds=0,
+                 event_error=None, close_event=True, initial_seconds=0):
+        from native_document_windows import BoundDocumentWindow
+        state = {'now': 0.0, 'closed': closed, 'eventCalls': 0, 'nativeReads': 0}
+        def is_closed():
+            state['now'] += initial_seconds if state['eventCalls'] == 0 else 0
+            return state['closed']
+        def wait(event, *, timeout):
+            state['eventCalls'] += 1
+            self.assertEqual(event, 'close')
+            self.assertGreater(timeout, 0)
+            self.assertLessEqual(timeout, 30000)
+            state['now'] += event_seconds
+            if event_error is not None: raise event_error
+            state['closed'] = close_event
+        def native(hwnd):
+            self.assertEqual(hwnd, 20)
+            state['nativeReads'] += 1
+            return native_alive
+        page = SimpleNamespace(is_closed=is_closed, wait_for_event=wait)
+        owner = SimpleNamespace(probe=SimpleNamespace(user=SimpleNamespace(IsWindow=native)))
+        bound = BoundDocumentWindow(owner, 'B', page, editor(20))
+        def sleep(seconds): state['now'] += seconds
+        self.state = state
+        with patch('time.monotonic', lambda: state['now']), patch('time.sleep', sleep):
+            bound.wait_closed()
+        return state
+
+    def test_close_event_is_dispatched_before_native_retirement_is_accepted(self):
+        from native_document_windows import BoundDocumentWindow
+        state = {'now': 0.0, 'closed': False, 'nativeReads': 0}
+        def wait(event, *, timeout):
+            self.assertEqual(event, 'close')
+            self.assertGreater(timeout, 0)
+            self.assertLessEqual(timeout, 30000)
+            state['now'] += 7
+            state['closed'] = True
+        def native(hwnd):
+            self.assertEqual(hwnd, 20)
+            state['nativeReads'] += 1
+            return state['nativeReads'] < 3
+        page = SimpleNamespace(is_closed=lambda: state['closed'], wait_for_event=wait)
+        owner = SimpleNamespace(probe=SimpleNamespace(user=SimpleNamespace(IsWindow=native)))
+        bound = BoundDocumentWindow(owner, 'B', page, editor(20))
+        def sleep(seconds): state['now'] += seconds
+        with patch('time.monotonic', lambda: state['now']), patch('time.sleep', sleep):
+            bound.wait_closed()
+        self.assertTrue(state['closed'])
+        self.assertGreaterEqual(state['nativeReads'], 3)
+        self.assertLessEqual(state['now'], 30)
+
+    def test_already_closed_page_still_requires_the_original_hwnd_to_retire(self):
+        state = self.run_wait(closed=True)
+        self.assertEqual(state['eventCalls'], 0)
+        self.assertEqual(state['nativeReads'], 1)
+        with self.assertRaises(AssertionError): self.run_wait(closed=True, native_alive=True)
+        self.assertEqual(self.state['eventCalls'], 0)
+
+    def test_close_event_does_not_qualify_a_surviving_or_reused_hwnd(self):
+        with self.assertRaises(AssertionError): self.run_wait(native_alive=True, event_seconds=7)
+        self.assertTrue(self.state['closed'])
+        self.assertLess(self.state['now'], 30.11)
+
+    def test_event_wait_and_native_wait_share_the_original_budget(self):
+        with self.assertRaises(AssertionError): self.run_wait(event_seconds=30)
+        self.assertEqual(self.state['eventCalls'], 1)
+        self.assertEqual(self.state['nativeReads'], 0)
+        with self.assertRaises(AssertionError): self.run_wait(event_seconds=31)
+        self.assertEqual(self.state['nativeReads'], 0)
+
+    def test_expired_budget_never_becomes_an_unlimited_zero_event_timeout(self):
+        with self.assertRaises(AssertionError): self.run_wait(initial_seconds=30)
+        self.assertEqual(self.state['eventCalls'], 0)
+        self.assertEqual(self.state['nativeReads'], 0)
+
+    def test_missing_close_state_and_event_errors_still_fail(self):
+        with self.assertRaises(AssertionError): self.run_wait(close_event=False)
+        self.assertFalse(self.state['closed'])
+        error = TimeoutError('Synthetic event timeout')
+        with self.assertRaises(TimeoutError) as caught: self.run_wait(event_error=error)
+        self.assertIs(caught.exception, error)
+        self.assertEqual(self.state['nativeReads'], 0)
+
 if __name__ == '__main__': unittest.main()

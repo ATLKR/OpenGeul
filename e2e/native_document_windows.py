@@ -440,8 +440,21 @@ class BoundDocumentWindow:
         self.finish_dialog(hwnd)
 
     def wait_closed(self):
+        import time
         from driver import until
-        until(lambda: not self.owner.probe.user.IsWindow(self.hwnd) and self.page.is_closed(), timeout=30)
+        deadline = time.monotonic() + 30
+        def remaining():
+            seconds = deadline - time.monotonic()
+            if seconds <= 0:
+                raise AssertionError('Owned document close exceeded its original 30-second budget')
+            return seconds
+        # is_closed() reads Playwright's cached state. A native Alt-F4 close
+        # needs the dispatcher to deliver its event; time.sleep cannot do that.
+        if not self.page.is_closed():
+            self.page.wait_for_event('close', timeout=remaining() * 1000)
+        until(lambda: not self.owner.probe.user.IsWindow(self.hwnd) and self.page.is_closed(),
+              timeout=remaining())
+        remaining()  # A late event or native read cannot qualify after the deadline.
 
     def save_existing(self, path):
         from driver import until
