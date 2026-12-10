@@ -26,13 +26,13 @@ def child_environment(root, source=None, windows=None):
 
 def assert_gate_numeric(row):
     # Every fixed synthetic gate must complete exactly once.
-    expected_ids=frozenset((*range(1,18),*range(21,25),*range(27,33)))
+    expected_ids=frozenset((*range(1,25),*range(27,33)))
     valid=(type(row) is dict and set(row)=={'schemaVersion','ran','failed','cases','unsafeAttempts'}
            and all(type(row[k]) is int and 0<=row[k]<=32 for k in ('schemaVersion','ran','failed','unsafeAttempts'))
-           and type(row['cases']) is list and len(row['cases'])==27
+           and type(row['cases']) is list and len(row['cases'])==30
            and all(type(x) is dict and set(x)=={'case','ok'} and type(x['case']) is int and 1<=x['case']<=32 and type(x['ok']) is bool for x in row['cases'])
            and row['unsafeAttempts']==0 and row['schemaVersion']==1 and row['failed']==0
-           and row['ran']==27 and len({x['case'] for x in row['cases']})==27
+           and row['ran']==30 and len({x['case'] for x in row['cases']})==30
            and {x['case'] for x in row['cases']}==expected_ids
            and all(x['ok'] for x in row['cases']))
     if not valid:raise AssertionError('Synthetic gate result rejected')
@@ -40,13 +40,13 @@ def assert_gate_numeric(row):
 
 class FodGateResultTests(unittest.TestCase):
     def test_empty_missing_duplicate_and_failed_rows_are_rejected(self):
-        ids=[*range(1,18),*range(21,25),*range(27,33)]
-        good={'schemaVersion':1,'ran':27,'failed':0,'unsafeAttempts':0,
+        ids=[*range(1,25),*range(27,33)]
+        good={'schemaVersion':1,'ran':30,'failed':0,'unsafeAttempts':0,
               'cases':[{'case':number,'ok':True} for number in ids]}
         assert_gate_numeric(good)
         bad=[]
         row=copy.deepcopy(good);row.update(ran=0,cases=[]);bad.append(('empty',row))
-        row=copy.deepcopy(good);row['cases'].pop();row['ran']=26;bad.append(('missing',row))
+        row=copy.deepcopy(good);row['cases'].pop();row['ran']=29;bad.append(('missing',row))
         row=copy.deepcopy(good);row['cases'][-1]=dict(row['cases'][0]);bad.append(('duplicate',row))
         row=copy.deepcopy(good)
         for item in row['cases']:item['ok']=False

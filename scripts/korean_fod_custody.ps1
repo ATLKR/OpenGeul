@@ -176,7 +176,7 @@ function Get-OpenGeulFodPython([string]$SourceRoot,$Context=$null) {
     $location=[Environment]::GetEnvironmentVariable('pythonLocation');$exe=[IO.Path]::GetFullPath((Join-Path $location 'python.exe'))
     if($exe.IndexOf(';') -ge 0){throw 'FoD exact Python path is unavailable.'}
     Set-OpenGeulFodValidationStage $Context 11
-    $command=Get-Command python.exe -CommandType Application -ErrorAction Stop
+    $command=Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
     if(-not $exe.Equals([IO.Path]::GetFullPath($command.Path),[StringComparison]::OrdinalIgnoreCase)){throw 'FoD exact Python executable is unavailable.'}
     Set-OpenGeulFodValidationStage $Context 12
     Assert-OpenGeulFodNoReparse $exe

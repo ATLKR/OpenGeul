@@ -30,6 +30,31 @@ Case 14 { $r=Read-OpenGeulFodRequest (New-OpenGeulFodRequest $binding 42 1331234
 Case 15 { $path=Join-Path $CandidateRoot 'scripts/korean_fod_acquire_silent.py';Assert-OpenGeulFodSourcePins $CandidateRoot;Reject { Assert-OpenGeulFodSourcePins (Join-Path $CandidateRoot 'missing') };Check ([IO.File]::Exists($path)) }
 Case 16 { $packages=@(Get-OpenGeulFodPackages);Check ($packages.Count -eq 9);Check (($packages|Measure-Object -Property bytes -Sum).Sum -eq 21154053);$r=Join-Path $FixtureRoot ('fod-partial-'+[Guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($r)|Out-Null;try{Reject { Assert-OpenGeulFodAcquisition $r }}finally{[IO.Directory]::Delete($r,$true)} }
 Case 17 { $py=[pscustomobject]@{Path='/fixed/python.exe';Environment=[ordered]@{SystemRoot='X:\Windows';WINDIR='X:\Windows';PATH='X:\Python;X:\Windows\System32';TEMP='X:\owned\temp';TMP='X:\owned\temp'}};$info=New-OpenGeulFodStartInfo $py $CandidateRoot '/private/source';Check ($info.Environment.Count -eq 5);Check (-not $info.Environment.ContainsKey('GH_TOKEN'));Check (-not $info.Environment.ContainsKey('GITHUB_TOKEN'));Check (($info.ArgumentList[0..3] -join ',') -ceq '-I,-B,-X,utf8');Check ($info.RedirectStandardInput -and $info.RedirectStandardOutput -and $info.RedirectStandardError -and -not $info.UseShellExecute) }
+# Execute only the original command-selection guard with synthetic application
+# results. No executable, environment value, PATH or native API is inspected.
+$selectionSource=[IO.File]::ReadAllText((Join-Path $CandidateRoot 'scripts/korean_fod_custody.ps1'))
+$selectionTokens=$null;$selectionErrors=$null
+$selectionAst=[Management.Automation.Language.Parser]::ParseInput($selectionSource,[ref]$selectionTokens,[ref]$selectionErrors)
+$pythonFunction=$selectionAst.Find({param($node);$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Get-OpenGeulFodPython'},$true)
+$selectionStatements=@($pythonFunction.Body.EndBlock.Statements)
+$selectionStart=@($selectionStatements|Where-Object {$_.Extent.Text -ceq 'Set-OpenGeulFodValidationStage $Context 11'})
+$selectionEnd=@($selectionStatements|Where-Object {$_.Extent.Text -ceq 'Set-OpenGeulFodValidationStage $Context 12'})
+Check ($selectionErrors.Count -eq 0 -and $selectionStart.Count -eq 1 -and $selectionEnd.Count -eq 1)
+$pythonSelectionGuard=[scriptblock]::Create($selectionSource.Substring($selectionStart[0].Extent.StartOffset,$selectionEnd[0].Extent.StartOffset-$selectionStart[0].Extent.StartOffset))
+$expectedPython=[IO.Path]::GetFullPath((Join-Path $FixtureRoot 'expected-python.exe'))
+$otherPython=[IO.Path]::GetFullPath((Join-Path $FixtureRoot 'other-python.exe'))
+function Check-PythonSelection([object[]]$Applications,[bool]$Accept) {
+    $Context=[pscustomobject]@{ValidationStageCode=0;ValidationHresult=$null};$exe=$expectedPython
+    function Get-Command([string]$Name,[string]$CommandType,[string]$ErrorAction) {
+        Check ($Name -ceq 'python.exe' -and $CommandType -ceq 'Application' -and $ErrorAction -ceq 'Stop')
+        return $Applications
+    }
+    $accepted=$false;try {& $pythonSelectionGuard;$accepted=$true} catch { }
+    Check ($accepted -eq $Accept -and $Context.ValidationStageCode -eq 11)
+}
+Case 18 { Check-PythonSelection @([pscustomobject]@{Path=$expectedPython},[pscustomobject]@{Path=$otherPython}) $true }
+Case 19 { Check-PythonSelection @([pscustomobject]@{Path=$otherPython},[pscustomobject]@{Path=$expectedPython}) $false }
+Case 20 { Check-PythonSelection @() $false }
 Case 21 { $clock=[pscustomobject]@{Elapsed=[pscustomobject]@{TotalSeconds=340.0}};$ctx=[pscustomobject]@{Control=$FixtureRoot;Attempted=$true;Offline=$true;Ready=$false;WorkEnd=340.0;ReasonCode=0};Reject { Invoke-OpenGeulFodTick $ctx (Owned $false) $clock $binding $CandidateRoot };Check ($ctx.ReasonCode -eq 6) }
 Case 22 { foreach($rel in @('scripts/ensure-korean-ime.ps1','scripts/korean_fod_custody.ps1')){$tokens=$null;$errors=$null;[Management.Automation.Language.Parser]::ParseFile((Join-Path $CandidateRoot $rel),[ref]$tokens,[ref]$errors)|Out-Null;Check ($errors.Count -eq 0)} }
 Case 23 { $root=Join-Path $FixtureRoot ('fod-pin-'+[Guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory((Join-Path $root 'scripts'))|Out-Null;[IO.Directory]::CreateDirectory((Join-Path $root 'suite/scripts'))|Out-Null;try{[IO.File]::Copy((Join-Path $CandidateRoot 'suite/scripts/korean_fod_source.py'),(Join-Path $root 'suite/scripts/korean_fod_source.py'));[IO.File]::WriteAllText((Join-Path $root 'scripts/korean_fod_acquire_silent.py'),'synthetic-changed-source');Reject { Assert-OpenGeulFodSourcePins $root }}finally{[IO.Directory]::Delete($root,$true)} }
