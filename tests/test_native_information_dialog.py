@@ -1,6 +1,7 @@
 """Offline native information-message ownership and public recent-menu flow."""
 import copy
 import importlib
+import json
 import os
 from pathlib import Path
 import sys
@@ -71,11 +72,12 @@ class NativeInformationTests(unittest.TestCase):
                 {'creation': 123, 'session': 1}, '최근 문서가 없습니다.', inputs.append)
         self.assertEqual(inputs, [])
 
-    def session_acknowledge(self, *, replaced_after_click=False):
+    def session_acknowledge(self, *, replaced_after_click=False, button_id=1, failed_write=False):
         import driver
         probe = Probe(); probe.closed = False; dialog = Control(); accessible = Control(); button = Control('OK', 11)
         dialog.descendants = lambda **kwargs: [button]
         accessible.descendants = lambda **kwargs: [Control()]
+        button.id=button_id
         dialog.wait = Mock(); dialog.wrapper_object = lambda: dialog
         accessible.wrapper_object = lambda: accessible
         dialog.set_focus = lambda: None
@@ -95,12 +97,29 @@ class NativeInformationTests(unittest.TestCase):
                 mouse=SimpleNamespace(click=click)),
                 'print_focus': SimpleNamespace(WindowsFocusProbe=lambda: probe,
                     _bind_native_print_processes=lambda *args: ({202: {'creation': 123, 'session': 1}}, None))}
-            with patch.dict(sys.modules, modules), patch.object(driver, 'os', SimpleNamespace(name='nt')):
+            original_open=Path.open
+            def write_boundary(path,*args,**kwargs):
+                if failed_write and path.name=='native-information-buttons-failure.json':raise OSError('synthetic private error')
+                return original_open(path,*args,**kwargs)
+            with patch.dict(sys.modules, modules), patch.object(driver, 'os', SimpleNamespace(name='nt')), patch.object(Path,'open',write_boundary):
                 try: return session.acknowledge_native_information('최근 문서가 없습니다.')
                 finally:
                     self.assertTrue(probe.closed)
+                    failure=session.folder/'native-information-buttons-failure.json'
+                    self.information_failure_bytes=failure.read_bytes() if failure.exists() else None
                     if replaced_after_click:
                         self.assertFalse((session.folder/'native-information-1.json').exists())
+
+
+    def test_session_failure_entrypoint_records_numeric_buttons_without_input(self):
+        with self.assertRaisesRegex(AssertionError,'Expected one owned native information confirmation button'):
+            self.session_acknowledge(button_id=1000)
+        self.assertEqual(self.physical_inputs,[])
+        self.assertEqual(json.loads(self.information_failure_bytes)['buttons'][0]['controlId'],1000)
+        with self.assertRaisesRegex(AssertionError,'Expected one owned native information confirmation button'):
+            self.session_acknowledge(button_id=1000,failed_write=True)
+        self.assertEqual(self.physical_inputs,[])
+        self.assertIsNone(self.information_failure_bytes)
 
     def test_session_confirms_once_and_records_same_owned_dialog_closure(self):
         record = self.session_acknowledge()
@@ -150,9 +169,84 @@ class NativeInformationTests(unittest.TestCase):
         with self.assertRaises(AssertionError): self.acknowledge(probe=probe)
         self.assertEqual(self.inputs, [])
 
+
+    def test_initial_button_failure_keeps_id_gate_and_attaches_numeric_inventory(self):
+        button=Control('private-button-text',11);button.id=1000
+        with self.assertRaises(AssertionError) as caught:self.acknowledge(button=button)
+        self.assertEqual(self.inputs,[])
+        value=native_controls.information_button_failure(caught.exception)
+        self.assertIsNotNone(value)
+        self.assertEqual(value['selectedCount'],0)
+        self.assertEqual(value['buttonCount'],1)
+        row=value['buttons'][0]
+        self.assertEqual(row['controlId'],1000)
+        self.assertEqual((row['hwndMatches'],row['pidMatches'],row['rootMatches']),(1,1,1))
+        self.assertEqual((row['visible'],row['enabled'],row['nativeReady']),(1,1,1))
+        raw=json.dumps(value)
+        self.assertNotIn('private-button-text',raw)
+        self.assertNotIn('최근',raw)
+        for item in value['buttons']:
+            self.assertTrue(all(type(v)is int for v in item.values()))
+
+    def test_numeric_inventory_is_limited_and_never_reads_control_text(self):
+        probe=Probe();dialog=Control();accessible=Control()
+        buttons=[Control('private',11) for _ in range(70)]
+        for button in buttons:
+            button.id=1000
+            button.window_text=lambda:(_ for _ in ()).throw(AssertionError('text read forbidden'))
+        dialog.descendants=lambda **kwargs:buttons
+        accessible.descendants=lambda **kwargs:[Control()]
+        with self.assertRaises(AssertionError) as caught:
+            native_controls.acknowledge_information_dialog(probe,dialog,accessible,202,
+                {'creation':123,'session':1},'최근 문서가 없습니다.',lambda p:self.fail('input forbidden'))
+        value=native_controls.information_button_failure(caught.exception)
+        self.assertEqual((value['buttonCount'],len(value['buttons']),value['truncated']),(70,64,1))
+        self.assertLessEqual(len(json.dumps(value).encode()),32*1024)
+        changed=copy.deepcopy(value);changed['title']='private'
+        caught.exception._opengeul_information_buttons=changed
+        self.assertIsNone(native_controls.information_button_failure(caught.exception))
+
+
+    def test_button_query_error_preserves_exception_and_records_no_error_text(self):
+        button=Control('private-button',11)
+        def unavailable():raise ValueError('synthetic private exception')
+        button.control_id=unavailable
+        with self.assertRaisesRegex(ValueError,'synthetic private exception') as caught:self.acknowledge(button=button)
+        self.assertEqual(self.inputs,[])
+        value=native_controls.information_button_failure(caught.exception)
+        self.assertIsNotNone(value)
+        self.assertEqual(value['selectedCount'],-1)
+        self.assertEqual(value['buttons'][0]['failed']&1,1)
+        self.assertNotIn('private',json.dumps(value))
+
+    def test_diagnostic_collection_error_does_not_replace_original_failure(self):
+        button=Control('OK',11);button.id=1000
+        with patch.object(native_controls,'_information_button_inventory',side_effect=RuntimeError('private failure')):
+            with self.assertRaisesRegex(AssertionError,'Expected one owned native information confirmation button') as caught:
+                self.acknowledge(button=button)
+        self.assertEqual(self.inputs,[])
+        self.assertIsNone(native_controls.information_button_failure(caught.exception))
+
+    def test_driver_persists_only_closed_numeric_failure_and_preserves_prior_artifact(self):
+        import driver
+        button=Control('private',11);button.id=1000
+        with self.assertRaises(AssertionError) as caught:self.acknowledge(button=button)
+        with tempfile.TemporaryDirectory() as folder:
+            session=driver.Session.__new__(driver.Session);session.folder=Path(folder)
+            session._record_information_button_failure(caught.exception)
+            target=Path(folder)/'native-information-buttons-failure.json'
+            raw=target.read_bytes();value=json.loads(raw)
+            self.assertEqual(value['buttons'][0]['controlId'],1000)
+            session._record_information_button_failure(caught.exception)
+            self.assertEqual(target.read_bytes(),raw)
+            target.unlink()
+            caught.exception._opengeul_information_buttons={'title':'private'}
+            session._record_information_button_failure(caught.exception)
+            self.assertFalse(target.exists())
+
     def recent(self, *, native_error=None):
         # Import this mixin only; no setUp, native process or product is started.
-        with patch.dict(os.environ, {'E2E_FIXTURES': str(ROOT), 'E2E_OUTPUT': str(ROOT)}):
+        with patch.object(os, 'environ', {'E2E_FIXTURES': str(ROOT), 'E2E_OUTPUT': str(ROOT)}):
             module = importlib.import_module('test_supported_features')
         case = SimpleNamespace(recent_guard=Mock(), assertEqual=self.assertEqual)
         case.session = SimpleNamespace(dialogs=[],

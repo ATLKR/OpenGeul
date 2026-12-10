@@ -515,8 +515,26 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
             self._native_information_index = index
             (self.folder/f'native-information-{index}.json').write_text(json.dumps(record, indent=2), encoding='utf-8')
             return record
+        except Exception as error:
+            self._record_information_button_failure(error)
+            raise
         finally:
             probe.close()
+
+    def _record_information_button_failure(self, error):
+        """Persist the first closed numeric inventory; never dialog/exception text."""
+        try:
+            from native_controls import information_button_failure
+            value=information_button_failure(error)
+            if value is None:return
+            data=json.dumps(value,ensure_ascii=True,separators=(',',':')).encode('ascii')
+            if len(data)>32*1024:return
+            target=self.folder/'native-information-buttons-failure.json'
+            for part in (target,*target.parents):
+                if part.is_symlink() or getattr(part,'is_junction',lambda:False)():return
+                if part.exists() and getattr(part.stat(),'st_file_attributes',0)&0x400:return
+            with target.open('xb') as stream:stream.write(data)
+        except Exception:pass  # Keep the primary failure, including a failed write.
 
     def native_dialog(self, target: Path|None, *, cancel=False, owner_scope=None):
         from pywinauto import Desktop

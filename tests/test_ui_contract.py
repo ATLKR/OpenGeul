@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'e2e'))
 from ui_contract import (
     BASELINE_COMMON, BASELINE_NATIVE, BASELINE_NATIVE_CHECKS, COMMON_CHECKS, NATIVE_CHECKS,
-    EXPECTED_COUNTS, HELPERS, PREFIX, discovered_ids, exact_ids,
+    EXPECTED_COUNTS, HELPERS, NATIVE_TSF_HELPERS, PREFIX, discovered_ids, exact_ids,
     helper_hashes, hosted_recent_guard, junit_bytes, manifest, validate_evidence, frontend_source_binding,
     require_owned_recent_paths, local_windows_dos_path, canonical_local_path,
 )
@@ -185,13 +185,25 @@ class UiContractTests(unittest.TestCase):
         self.assertEqual(len(BASELINE_COMMON), 10)
         self.assertEqual(len(BASELINE_NATIVE), 6)
         self.assertEqual(EXPECTED_COUNTS, {'browser': 21, 'native': 42})
-        self.assertEqual(len(HELPERS),34)  # Source8 helper/preparation plus native input stager; cases remain21/42.
+        self.assertEqual(len(HELPERS),41)  # Original34 plus seven explicit native TSF QA dependencies; cases remain21/42.
         self.assertEqual(set(BASELINE_NATIVE_CHECKS),{'test_multiple_windows_use_real_native_creation'})
         for mode in EXPECTED_COUNTS:
             payload, xml = evidence(mode)
             self.assertTrue(self.validate(payload, xml, mode=mode))
             self.assertTrue(set(PREFIX+n for n in BASELINE_COMMON).issubset(manifest(mode)))
         self.assertTrue(set(PREFIX+n for n in BASELINE_NATIVE).issubset(manifest('native')))
+
+    def test_native_tsf_source_closure_is_exact_and_each_changed_member_rejects(self):
+        expected=('e2e/native_tsf_profile_adapter.py','e2e/native_tsf_profile/wire.h',
+            'e2e/native_tsf_profile/profile_query.cpp','e2e/native_tsf_profile/worker.py',
+            'e2e/native_tsf_profile/protocol.py','e2e/native_tsf_profile/build.py',
+            'suite/e2e/native_compiler_tools.py')
+        self.assertEqual(NATIVE_TSF_HELPERS,expected)
+        self.assertEqual(HELPERS[-7:],expected);self.assertEqual(len(HELPERS[:-7]),34)
+        for name in expected:
+            with self.subTest(name=name):
+                payload,xml=evidence('native');payload['helperSha256'][name]='0'*64
+                with self.assertRaises(ValueError):self.validate(payload,xml,mode='native')
 
     def test_actual_discovered_suite_matches_manifest_without_starting_product(self):
         # Import/discover only. No setUp/browser/Session is executed.

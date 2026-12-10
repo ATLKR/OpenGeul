@@ -1,6 +1,6 @@
 """Concrete real Windows Korean IME UI case draft; not wired into frozen CI.
 
-Uses native-document owner scope and real OS keys and installed IMM profile identity. No insert_text, VK_PACKET,
+Uses native-document owner scope, real OS keys and actual input-thread TSF identity. No insert_text, VK_PACKET,
 composition event dispatch, product hook or manually assigned textarea content.
 Unknown Microsoft profile or unproved initial keyboard/body mode fails closed.
 No external process HIMC is obtained or read; mode getters are not inferred.
@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from windows_ime import (WindowsKeyboard,MicrosoftKoreanIme,CompositionObserver,
+from windows_ime import (WindowsKeyboard,MicrosoftKoreanTsfIme,CompositionObserver,
     require_korean_prerequisites,inspect_composition,inspect_cancelled_composition,
     inspect_live_composition,inspect_mode_probe)
 
@@ -178,7 +178,7 @@ class NativeImeCases:
         committed='ASCII BASE 한글 ENG'
         first_path=None
         with self._ime_keyboard(owner,current) as keyboard:
-            ime=MicrosoftKoreanIme(keyboard)
+            ime=MicrosoftKoreanTsfIme(keyboard)
             self._ime_configure(keyboard,ime,current,'new-body')
             self.checked('actual-Microsoft-profile')
             self._ime_set_mode_by_key(ime,False,current)
@@ -211,7 +211,7 @@ class NativeImeCases:
         first_sha=digest(first_path);self.open(first_path)
         owner,current=self._ime_owner()
         with self._ime_keyboard(owner,current) as keyboard:
-            ime=MicrosoftKoreanIme(keyboard)
+            ime=MicrosoftKoreanTsfIme(keyboard)
             self._ime_configure(keyboard,ime,current,'reopened-body',restore=first_path)
             self._ime_set_mode_by_key(ime,True,current)
             keyboard.send(['CTRL+a'],language=0x0412)
@@ -278,7 +278,7 @@ class NativeImeCases:
         self.open(after_cancel_redo)
         owner,current=self._ime_owner()
         with self._ime_keyboard(owner,current) as keyboard:
-            ime=MicrosoftKoreanIme(keyboard)
+            ime=MicrosoftKoreanTsfIme(keyboard)
             self._ime_configure(keyboard,ime,current,'final-reopen',restore=after_cancel_redo)
             self._ime_set_mode_by_key(ime,False,current)
             keyboard.send(['CTRL+END','SPACE','R','E','O','P','E','N'],language=0x0412)

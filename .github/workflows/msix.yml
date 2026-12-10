@@ -521,7 +521,8 @@ jobs:
       with:
         node-version: '24'
         package-manager-cache: false
-    - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+    - id: tsf-native-python
+      uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
       with:
         python-version: '3.12'
         architecture: x64
@@ -555,6 +556,13 @@ jobs:
     - name: 한국어 IME의 실제 Windows 기능·사용자 프로필 준비
       shell: pwsh
       run: ./scripts/ensure-korean-ime.ps1 -ExpectedSource $env:GITHUB_SHA -Output evidence/korean-ime-readiness
+    - name: 소유 입력 스레드 TSF 질의용 네이티브 QA DLL 준비
+      id: tsf-profile-ready
+      shell: pwsh
+      run: |
+        $ErrorActionPreference='Stop'
+        $PSNativeCommandUseErrorActionPreference=$true
+        & '${{ steps.tsf-native-python.outputs.python-path }}' -I -B -X utf8 e2e/native_tsf_profile/build.py --architecture x64
     - name: 동일 소스의 고급 편집 입력 준비
       shell: pwsh
       env:
@@ -562,6 +570,10 @@ jobs:
       run: python e2e/native_advanced_inputs.py --package package --wasm wasm-input --fixtures inputs/e2e-fixtures --receipt evidence/native-advanced-inputs.json
     - name: 제품 WebView2와 실제 Windows 파일 대화상자 검사
       shell: pwsh
+      env:
+        E2E_TSF_PROFILE_RECEIPT: .work/native-tsf-profile/x64/build-receipt.json
+        E2E_TSF_NATIVE_PYTHON: ${{ steps.tsf-native-python.outputs.python-path }}
+        E2E_TSF_READINESS: evidence/korean-ime-readiness/readiness.json
       run: |
         $env:E2E_MODE='native'
         $env:E2E_EXE=(Resolve-Path runtime/OpenGeul.exe).Path
@@ -654,6 +666,13 @@ jobs:
       with:
         python-version: '3.12'
         architecture: x64
+    - name: TSF 질의 전용 ARM64 stdlib Python 준비
+      id: tsf-native-python
+      uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+      with:
+        python-version: '3.12'
+        architecture: arm64
+        update-environment: false
     - name: 동일 실행의 고정 빌드 입력 받기
       shell: pwsh
       env:
@@ -706,6 +725,13 @@ jobs:
     - name: 한국어 IME의 실제 Windows 기능·사용자 프로필 준비
       shell: pwsh
       run: ./scripts/ensure-korean-ime.ps1 -ExpectedSource $env:GITHUB_SHA -Output evidence/korean-ime-readiness
+    - name: 소유 입력 스레드 TSF 질의용 네이티브 QA DLL 준비
+      id: tsf-profile-ready
+      shell: pwsh
+      run: |
+        $ErrorActionPreference='Stop'
+        $PSNativeCommandUseErrorActionPreference=$true
+        & '${{ steps.tsf-native-python.outputs.python-path }}' -I -B -X utf8 e2e/native_tsf_profile/build.py --architecture arm64
     - name: 동일 소스의 고급 편집 입력 준비
       shell: pwsh
       env:
@@ -713,6 +739,10 @@ jobs:
       run: python e2e/native_advanced_inputs.py --package package --wasm wasm-input --fixtures inputs/e2e-fixtures --receipt evidence/native-advanced-inputs.json
     - name: 제품 WebView2와 실제 Windows 파일 대화상자 검사
       shell: pwsh
+      env:
+        E2E_TSF_PROFILE_RECEIPT: .work/native-tsf-profile/arm64/build-receipt.json
+        E2E_TSF_NATIVE_PYTHON: ${{ steps.tsf-native-python.outputs.python-path }}
+        E2E_TSF_READINESS: evidence/korean-ime-readiness/readiness.json
       run: |
         $env:E2E_MODE='native'
         $env:E2E_EXE=(Resolve-Path runtime/OpenGeul.exe).Path

@@ -1,5 +1,6 @@
 """Select real Windows controls; never a search field or hidden legacy control."""
 import hashlib
+import time
 
 from ui_contract import canonical_local_path
 
@@ -168,6 +169,98 @@ def dismiss_error_dialog(pid: int) -> str:
     return message
 
 
+
+_INFORMATION_BUTTON_KEYS=frozenset(('index','controlId','hwnd','pid','visible','enabled',
+    'hwndMatches','pidMatches','rootMatches','nativeReady','nativeClassMatches','failed'))
+_INFORMATION_FAILURE_KEYS=frozenset(('schemaVersion','stageCode','expectedHwnd','expectedPid','selectedCount',
+    'buttonCount','truncated','collectionFailed','elapsedMs','processMatches','dialogMatches',
+    'foregroundHwnd','foregroundMatches','buttons'))
+
+
+def information_button_failure(error):
+    """Return only the closed numeric failure schema, never arbitrary attributes."""
+    try:
+        value=getattr(error,'_opengeul_information_buttons',None)
+        if type(value)is not dict or set(value)!=_INFORMATION_FAILURE_KEYS:return None
+        if any(type(v)is not int or not -1<=v<2**64 for k,v in value.items() if k!='buttons'):return None
+        if value['schemaVersion']!=1 or value['stageCode']!=1:return None
+        if not 0<=value['elapsedMs']<2**32 or not 0<=value['foregroundHwnd']<2**64:return None
+        if not 0<value['expectedHwnd']<2**64 or not 0<value['expectedPid']<2**32:return None
+        if not -1<=value['selectedCount']<=2**31-1 or not -1<=value['buttonCount']<=2**31-1:return None
+        if any(value[k] not in (-1,0,1) for k in ('processMatches','dialogMatches','foregroundMatches')):return None
+        if any(value[k] not in (0,1) for k in ('truncated','collectionFailed')):return None
+        rows=value['buttons']
+        if type(rows)is not list or len(rows)>64:return None
+        for index,row in enumerate(rows):
+            if type(row)is not dict or set(row)!=_INFORMATION_BUTTON_KEYS:return None
+            if any(type(v)is not int or not -2**31<=v<2**64 for v in row.values()):return None
+            if row['index']!=index or not -2**31<=row['controlId']<2**31:return None
+            if not 0<=row['hwnd']<2**64 or not 0<=row['pid']<2**32 or not 0<=row['failed']<=31:return None
+            if any(row[k] not in (-1,0,1) for k in ('visible','enabled','hwndMatches','pidMatches',
+                    'rootMatches','nativeReady','nativeClassMatches')):return None
+        if value['buttonCount']!=-1 and len(rows)>value['buttonCount']:return None
+        return {**value,'buttons':[dict(row) for row in rows]}
+    except Exception:return None
+
+
+def _information_button_inventory(probe, controls, hwnd, pid, process_record, window, selected):
+    """Failure-only, one second/64 Button metadata observations; no text or input."""
+    started=time.monotonic();deadline=started+1.
+    value=dict(schemaVersion=1,stageCode=1,expectedHwnd=hwnd,expectedPid=pid,selectedCount=selected,
+        buttonCount=-1,truncated=0,collectionFailed=0,elapsedMs=0,processMatches=-1,dialogMatches=-1,
+        foregroundHwnd=0,foregroundMatches=-1,buttons=[])
+    try:
+        probe.verify_process(pid,process_record);value['processMatches']=1
+        value['dialogMatches']=int(probe.window(hwnd)==window)
+        foreground=probe.foreground()
+        if type(foreground)is int and 0<=foreground<2**64:
+            value['foregroundHwnd']=foreground;value['foregroundMatches']=int(foreground==hwnd)
+        else:value['collectionFailed']=1
+    except Exception:value['collectionFailed']=1
+    if type(controls) not in (list,tuple):value['collectionFailed']=1
+    else:
+        value['buttonCount']=len(controls);value['truncated']=int(len(controls)>64)
+        for index,control in enumerate(controls[:64]):
+            if time.monotonic()>=deadline:value['truncated']=1;break
+            row=dict(index=index,controlId=0,hwnd=0,pid=0,visible=-1,enabled=-1,
+                hwndMatches=-1,pidMatches=-1,rootMatches=-1,nativeReady=-1,nativeClassMatches=-1,failed=0)
+            for field,query,low,high,code in (
+                ('controlId',control.control_id,-2**31,2**31,1),
+                ('hwnd',lambda:control.handle,1,2**64,2),
+                ('pid',control.process_id,1,2**32,4)):
+                try:
+                    result=query()
+                    if type(result)is not int or not low<=result<high:raise ValueError()
+                    row[field]=result
+                except Exception:row['failed']|=code
+            for field,query in (('visible',control.is_visible),('enabled',control.is_enabled)):
+                try:
+                    result=query()
+                    if type(result)not in (bool,int) or result not in (0,1):raise ValueError()
+                    row[field]=int(result)
+                except Exception:row['failed']|=8
+            if row['hwnd']:
+                try:
+                    native=probe.window(row['hwnd'])
+                    row.update(hwndMatches=int(native['hwnd']==row['hwnd']),
+                        pidMatches=int(native['pid']==pid and row['pid']==pid),
+                        rootMatches=int(native['root']==hwnd),nativeClassMatches=int(native['cls']=='Button'),
+                        nativeReady=int(bool(native['visible']) and bool(native['enabled'])))
+                except Exception:row['failed']|=16
+            value['buttons'].append(row)
+            if row['failed']:value['collectionFailed']=1
+    value['elapsedMs']=max(0,int((time.monotonic()-started)*1000))
+    return value
+
+
+def _attach_information_button_failure(error, probe, controls, hwnd, pid, process_record, window, selected):
+    try:
+        value=_information_button_inventory(probe,controls,hwnd,pid,process_record,window,selected)
+        error._opengeul_information_buttons=value
+        if information_button_failure(error)is None:del error._opengeul_information_buttons
+    except Exception:pass  # Diagnostic collection cannot replace the original failure.
+
+
 def information_dialog_binding(probe, dialog, accessible, pid, process_record, message, *, expected=None):
     """Bind one exact public native message and its actual confirmation point."""
     probe.verify_process(pid, process_record)
@@ -189,10 +282,18 @@ def information_dialog_binding(probe, dialog, accessible, pid, process_record, m
                 and text.window_text() == message]
     if len(matching) != 1:
         raise AssertionError('Native information message does not match exactly once')
-    buttons = [control for control in dialog.descendants(class_name='Button')
-               if control.control_id() == 1 and control.is_visible() and control.is_enabled()]
+    controls = None
+    try:
+        controls = dialog.descendants(class_name='Button')
+        buttons = [control for control in controls
+                   if control.control_id() == 1 and control.is_visible() and control.is_enabled()]
+    except Exception as error:
+        _attach_information_button_failure(error,probe,controls,hwnd,pid,process_record,window,-1)
+        raise
     if len(buttons) != 1:
-        raise AssertionError('Expected one owned native information confirmation button')
+        error = AssertionError('Expected one owned native information confirmation button')
+        _attach_information_button_failure(error,probe,controls,hwnd,pid,process_record,window,len(buttons))
+        raise error
     control = buttons[0]
     button = probe.window(control.handle)
     if (control.process_id() != pid or button['pid'] != pid or button['root'] != hwnd

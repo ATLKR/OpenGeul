@@ -11,6 +11,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'ci'))
 from policy import load_workflow
+from native_tsf_workflow import without_tsf_addendum
 from test_paired_print_workflow import SCOPE
 
 BASELINE_WORKFLOW_SHA256 = '319c7b2044f501184a515441237773cfb0bb1bda2997c40077c63cbd2b8525a2'
@@ -48,6 +49,8 @@ class FailureSidecarWorkflowTests(unittest.TestCase):
 
     def test_all_original_workflow_semantics_are_preserved(self):
         original = copy.deepcopy(self.workflow)
+        for name,arch in (('native-e2e','x64'),('native-e2e-arm64','arm64')):
+            original['jobs'][name]['steps']=without_tsf_addendum(original['jobs'][name]['steps'],arch)
         original['jobs']['virtual-print']['steps'] = [s for s in original['jobs']['virtual-print']['steps']
             if s.get('id') not in ('paired-failure-admit', 'paired-failure-evidence')]
         for step in original['jobs']['virtual-print']['steps']:

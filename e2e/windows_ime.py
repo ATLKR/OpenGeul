@@ -208,6 +208,7 @@ class WindowsKeyboard:
     def __init__(self,root_hwnd,app_pid,app_handle,runtime,source_root,*,owner_scope=None):
         if os.name!='nt':raise ValueError('Actual Windows keyboard input requires Windows')
         self.binding=actual_source_binding(source_root)
+        self.source_root=Path(source_root).resolve();self.runtime=runtime
         self.owner_scope=owner_scope
         if owner_scope is not None and (getattr(owner_scope,'hwnd',None)!=root_hwnd or getattr(owner_scope,'page',None) is None):
             raise AssertionError('IME owner scope is not the provided bound page/HWND')
@@ -487,3 +488,39 @@ backend does not claim to enumerate or validate every Windows input method.
         row={'operation':'real-OS-Hangul-mode-key','OSKeys':receipt,
              'modeResultVerified':False,'sourceQualified':False}
         self.records.append(row);return row
+
+
+class MicrosoftKoreanTsfIme:
+    """Explicit native input-thread TSF proof; never an IMM failure fallback."""
+    def __init__(self, keyboard, *, attestor=None):
+        self.keyboard=keyboard;self.records=[]
+        if attestor is None:
+            from native_tsf_profile_adapter import NativeTsfProfileAdapter
+            attestor=NativeTsfProfileAdapter.from_environment(keyboard)
+        self.attestor=attestor
+
+    def active_profile(self):
+        # The adapter owns both live keyboard observations and worker retirement
+        # under its one deadline. Do not query again after that deadline here.
+        row=self.attestor.active_profile()
+        self.records.append({'operation':'active-Microsoft-TSF-profile',**row})
+        return row
+
+    def select_installed_profile(self):
+        candidates=[layout for layout in self.keyboard.layouts()
+            if type(layout) is int and 0<layout<2**64 and layout&0xffff==0x0412]
+        if len(candidates)!=1:
+            raise AssertionError('Exactly one installed Korean input layout is required for native TSF proof')
+        chosen=candidates[0];before=self.keyboard.ready();result=ctypes.c_size_t()
+        if before['layout']!=chosen:
+            returned=self.keyboard.user.SendMessageTimeoutW(before['focus'],0x50,0,
+                ctypes.c_ssize_t(chosen).value,0x3,1000,ctypes.byref(result))
+            if not returned:raise OSError('Actual Windows input-language request did not complete')
+        active=self.active_profile()
+        if active['focus']['layout']!=chosen or active['profile']['layout']!=chosen:
+            raise AssertionError('Native TSF active profile does not match the selected installed layout')
+        self.records.append({'operation':'installed-Windows-input-language-selection',
+            'before':before,'requestedLayout':chosen,'sourceQualified':False})
+        return active['profile']
+
+    toggle_mode=MicrosoftKoreanIme.toggle_mode

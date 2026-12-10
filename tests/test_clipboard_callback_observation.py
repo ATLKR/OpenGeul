@@ -679,7 +679,48 @@ def without_reviewed_focus_emulation(name, raw):
         FOCUS_EMULATION_INVERSE_SHA256, FOCUS_EMULATION_PREIMAGE_SHA256)
 
 
+# Exact failure-only driver addendum; retain every original V2 source byte guard.
+INFORMATION_FAILURE_POSTIMAGE_SHA256 = '46b9ab26ab82d0108260136b3e48d13dc3d1d59c30b2d267e8d5598c6590dbed'
+INFORMATION_FAILURE_ADDITIONS = (
+    b'''        except Exception as error:
+            self._record_information_button_failure(error)
+            raise
+''',
+    b'''    def _record_information_button_failure(self, error):
+        """Persist the first closed numeric inventory; never dialog/exception text."""
+        try:
+            from native_controls import information_button_failure
+            value=information_button_failure(error)
+            if value is None:return
+            data=json.dumps(value,ensure_ascii=True,separators=(',',':')).encode('ascii')
+            if len(data)>32*1024:return
+            target=self.folder/'native-information-buttons-failure.json'
+            for part in (target,*target.parents):
+                if part.is_symlink() or getattr(part,'is_junction',lambda:False)():return
+                if part.exists() and getattr(part.stat(),'st_file_attributes',0)&0x400:return
+            with target.open('xb') as stream:stream.write(data)
+        except Exception:pass  # Keep the primary failure, including a failed write.
+
+''',
+)
+
+
+def without_reviewed_information_failure(name, raw):
+    """Inverse only one pinned catch and recorder; never modify successful flow."""
+    if name != 'driver.py':return raw
+    if (type(raw)is not bytes or not 0<len(raw)<=1024*1024
+            or hashlib.sha256(raw).hexdigest()!=INFORMATION_FAILURE_POSTIMAGE_SHA256):
+        raise ValueError('Unreviewed information diagnostic postimage')
+    for block in INFORMATION_FAILURE_ADDITIONS:
+        if raw.count(block)!=1:raise ValueError('Information diagnostic slice differs')
+        raw=raw.replace(block,b'',1)
+    if hashlib.sha256(raw).hexdigest()!=V2_UNCHANGED_FILE_SHA256['driver.py']:
+        raise ValueError('Original driver V2 byte guard differs')
+    return raw
+
+
 def without_reviewed_document_changes(name, raw):
+    raw=without_reviewed_information_failure(name,raw)
     return without_reviewed_focus_failure(name,
         without_reviewed_close_wait(name, without_reviewed_focus_emulation(name, raw)))
 
@@ -1026,6 +1067,47 @@ class ReviewedCloseWaitInverseTests(unittest.TestCase):
                 with self.assertRaises(ValueError): without_reviewed_document_changes('native_document_windows.py', raw)
 
 
+
+class ReviewedInformationFailureInverseTests(unittest.TestCase):
+    def test_exact_diagnostic_addendum_restores_original_driver_v2_bytes(self):
+        raw=(E2E/'driver.py').read_bytes()
+        restored=without_reviewed_information_failure('driver.py',raw)
+        self.assertEqual(hashlib.sha256(restored).hexdigest(),V2_UNCHANGED_FILE_SHA256['driver.py'])
+        self.assertEqual(without_reviewed_document_changes('driver.py',raw),restored)
+        self.assertNotEqual(raw,restored)
+        for block in INFORMATION_FAILURE_ADDITIONS:self.assertEqual(raw.count(block),1)
+
+    def test_missing_duplicate_mutated_addendum_or_original_success_gate_rejected(self):
+        raw=(E2E/'driver.py').read_bytes()
+        for block in INFORMATION_FAILURE_ADDITIONS:
+            for changed in (raw.replace(block,b'',1),raw.replace(block,block+block,1)):
+                with self.subTest(change=len(changed)),self.assertRaises(ValueError):
+                    without_reviewed_document_changes('driver.py',changed)
+        for before,after in ((b'self._record_information_button_failure(error)',b'self._record_information_button_failure(None)'),
+                (b"target.open('xb')",b"target.open('wb')"),
+                (b'            raise\n        finally:\n            probe.close()',b'            return {}\n        finally:\n            probe.close()'),
+                (b"record['sameOwnedDialogClosed'] = True",b"record['sameOwnedDialogClosed'] = False")):
+            self.assertEqual(raw.count(before),1)
+            with self.subTest(change=before),self.assertRaises(ValueError):
+                without_reviewed_document_changes('driver.py',raw.replace(before,after,1))
+        with self.assertRaises(ValueError):without_reviewed_document_changes('driver.py',raw+b'\n')
+
+    def test_exact_blocks_and_original_guard_still_apply_with_a_candidate_postimage_digest(self):
+        from unittest import mock
+        raw=(E2E/'driver.py').read_bytes()
+        changes=[raw.replace(block,block+block,1) for block in INFORMATION_FAILURE_ADDITIONS]
+        changes.append(raw.replace(b"record['sameOwnedDialogClosed'] = True",b"record['sameOwnedDialogClosed'] = False",1))
+        for changed in changes:
+            with self.subTest(size=len(changed)),mock.patch(__name__+'.INFORMATION_FAILURE_POSTIMAGE_SHA256',hashlib.sha256(changed).hexdigest()):
+                with self.assertRaises(ValueError):without_reviewed_document_changes('driver.py',changed)
+
+    def test_information_inverse_does_not_change_other_reviewed_source_routes(self):
+        raw=(E2E/'native_document_windows.py').read_bytes()
+        self.assertIs(without_reviewed_information_failure('native_document_windows.py',raw),raw)
+        restored=without_reviewed_document_changes('native_document_windows.py',raw)
+        self.assertEqual(hashlib.sha256(restored).hexdigest(),V2_UNCHANGED_FILE_SHA256['native_document_windows.py'])
+
+
 class ReviewedFocusInverseTests(unittest.TestCase):
     def test_reviewed_postimage_restores_original_v2_bytes(self):
         raw = without_reviewed_close_wait('native_document_windows.py',
@@ -1072,10 +1154,11 @@ class ReviewedFocusInverseTests(unittest.TestCase):
             with self.subTest(size=len(changed)),mock.patch.object(Path,'read_bytes',return_value=changed):
                 with self.assertRaises(ValueError):without_reviewed_focus_failure('native_document_windows.py',raw)
 
-    def test_driver_remains_raw_and_every_original_hash_stays_effective(self):
+    def test_driver_uses_only_reviewed_inverse_and_every_original_hash_stays_effective(self):
         raw = (E2E/'driver.py').read_bytes()
         self.assertIs(without_reviewed_focus_failure('driver.py',raw),raw)
-        self.assertEqual(hashlib.sha256(raw).hexdigest(),V2_UNCHANGED_FILE_SHA256['driver.py'])
+        restored=without_reviewed_document_changes('driver.py',raw)
+        self.assertEqual(hashlib.sha256(restored).hexdigest(),V2_UNCHANGED_FILE_SHA256['driver.py'])
         changed = raw+b'\n'
         self.assertNotEqual(hashlib.sha256(without_reviewed_focus_failure('driver.py',changed)).hexdigest(),V2_UNCHANGED_FILE_SHA256['driver.py'])
 

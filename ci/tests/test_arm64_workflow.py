@@ -7,6 +7,7 @@ import sys
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from policy import audit, load_workflow
+from native_tsf_workflow import without_tsf_addendum
 ROOT = Path(__file__).resolve().parents[2]
 
 class Arm64WorkflowTests(unittest.TestCase):
@@ -146,6 +147,8 @@ class Arm64WorkflowTests(unittest.TestCase):
                         }])
                     retained=[]
                     source_steps=job['steps']
+                    if name=='native-e2e':
+                        source_steps=without_tsf_addendum(source_steps,'arm64' if suffix else 'x64')
                     if name=='virtual-print' and suffix=='':
                         source_steps=self._without_paired_print_addendum(source_steps)
                     for step in source_steps:
