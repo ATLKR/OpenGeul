@@ -4,6 +4,7 @@
 #endif
 #include <windows.h>
 #include <msctf.h>
+#include <oleauto.h>
 #include <cstring>
 #include "wire.h"
 
@@ -15,9 +16,9 @@ namespace {
 constexpr GUID kProfiles = {0x33c53a50,0xf456,0x4884,{0xb0,0x49,0x85,0xfd,0x64,0x3e,0xcf,0xed}};
 constexpr GUID kManager = {0x71c6e74c,0x0f28,0x11d8,{0xa8,0x2a,0x00,0x06,0x5b,0x84,0x43,0x5c}};
 constexpr GUID kKeyboard = {0x34745c63,0xb2f0,0x4784,{0x8b,0x67,0x5e,0x12,0xc8,0x70,0x1a,0x31}};
-constexpr wchar_t kMessage[] = L"OpenGeul.NativeTsfProfile.Query.v1";
-constexpr wchar_t kCleanupMessage[] = L"OpenGeul.NativeTsfProfile.Clean.v1";
-constexpr wchar_t kMapping[] = L"Local\\OpenGeul.NativeTsfProfile.v1.";
+constexpr wchar_t kMessage[] = L"OpenGeul.NativeTsfProfile.Query.v2";
+constexpr wchar_t kCleanupMessage[] = L"OpenGeul.NativeTsfProfile.Clean.v2";
+constexpr wchar_t kMapping[] = L"Local\\OpenGeul.NativeTsfProfile.v2.";
 
 uint32_t Machine() {
 #if defined(_M_ARM64) || defined(__aarch64__)
@@ -98,6 +99,64 @@ bool Target(State* s, const Config& c) {
         || !Step(s,c,[&] {return GetFocus()==focus;})) return false;
     return Gui(s,c,c.rootTid,nullptr) && Gui(s,c,c.focusTid,focus) && Within(c);
 }
+class ModeApi {
+    State* state;const Config& config;opengeul_tsf::Mode& receipt;
+    ITfThreadMgr* manager=nullptr;ITfCompartmentMgr* compartments=nullptr;
+    IEnumGUID* enumeration=nullptr;ITfCompartment* open=nullptr;ITfCompartment* conversion=nullptr;
+    ULONG fetched=0;
+    template<class T> void Acquired(T* value) {if (value) ++receipt.modeReferencesAcquired;}
+    template<class T> void ReleaseOne(T*& value) {
+        if (!value) return;
+        const bool before=Within(config);value->Release();value=nullptr;++receipt.modeReferencesReleased;
+        if (!before || !Within(config)) Fail(state,15);
+    }
+public:
+    ModeApi(State* s,const Config& c):state(s),config(c),receipt(s->mode) {}
+    bool WithinBudget() {if (Within(config)) return true;Fail(state,15);return false;}
+    int32_t ExistingManager() {
+        HMODULE module=nullptr;FARPROC address=nullptr;HRESULT hr=E_UNEXPECTED;
+        if (!Step(state,config,[&] {module=GetModuleHandleW(L"msctf.dll");return module!=nullptr;})
+            || !Step(state,config,[&] {address=GetProcAddress(module,"TF_GetThreadMgr");return address!=nullptr;})) return hr;
+        using Existing=HRESULT (WINAPI*)(ITfThreadMgr**);
+        Existing get=nullptr;static_assert(sizeof(get)==sizeof(address),"native procedure pointer ABI");
+        std::memcpy(&get,&address,sizeof(get));
+        Step(state,config,[&] {hr=get(&manager);Acquired(manager);return true;});return hr;
+    }
+    bool HasManager() const {return manager!=nullptr;}
+    int32_t CompartmentManager() {
+        HRESULT hr=E_UNEXPECTED;Step(state,config,[&] {hr=manager->QueryInterface(__uuidof(ITfCompartmentMgr),reinterpret_cast<void**>(&compartments));Acquired(compartments);return true;});return hr;
+    }
+    bool HasCompartmentManager() const {return compartments!=nullptr;}
+    int32_t BeginEnumeration() {
+        HRESULT hr=E_UNEXPECTED;Step(state,config,[&] {hr=compartments->EnumCompartments(&enumeration);Acquired(enumeration);return true;});return hr;
+    }
+    bool HasEnumerator() const {return enumeration!=nullptr;}
+    int32_t Next(int& key) {
+        GUID guid{};fetched=0;HRESULT hr=E_UNEXPECTED;
+        Step(state,config,[&] {hr=enumeration->Next(1,&guid,&fetched);return true;});
+        if (hr==S_OK && fetched==1) key=IsEqualGUID(guid,GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) ? 1 :
+            IsEqualGUID(guid,GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION) ? 2 : 0;
+        return hr;
+    }
+    uint32_t Fetched() const {return fetched;}
+    int32_t Get(int key) {
+        auto& target=key==1 ? open : conversion;HRESULT hr=E_UNEXPECTED;
+        Step(state,config,[&] {hr=compartments->GetCompartment(key==1 ? GUID_COMPARTMENT_KEYBOARD_OPENCLOSE :
+            GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,&target);Acquired(target);return true;});return hr;
+    }
+    bool HasCompartment(int key) const {return (key==1 ? open : conversion)!=nullptr;}
+    opengeul_tsf::ModeValue Read(int key) {
+        VARIANT value;VariantInit(&value);HRESULT hr=E_UNEXPECTED;
+        Step(state,config,[&] {hr=(key==1 ? open : conversion)->GetValue(&value);return true;});
+        const opengeul_tsf::ModeValue result{static_cast<int32_t>(hr),value.vt,value.vt==VT_I4 ? static_cast<int32_t>(value.lVal) : 0};
+        const bool before=Within(config);const HRESULT cleared=VariantClear(&value);
+        if (receipt.modeVariantClearHresult==opengeul_tsf::kModeUnobserved || cleared!=S_OK) receipt.modeVariantClearHresult=cleared;
+        if (!before || !Within(config)) Fail(state,15);
+        if (cleared!=S_OK) Fail(state,20);
+        return result;
+    }
+    void Release() {ReleaseOne(conversion);ReleaseOne(open);ReleaseOne(enumeration);ReleaseOne(compartments);ReleaseOne(manager);}
+};
 void Query(State* s, const Config& c) {
     s->callbackPid=GetCurrentProcessId();s->callbackTid=GetCurrentThreadId();
     if (!Target(s,c) || s->status) {Fail(s,13);return;}
@@ -124,6 +183,7 @@ void Query(State* s, const Config& c) {
         manager->Release();
         if (!before || !Within(c)) Fail(s,15);
     }
+    if (!s->status) {ModeApi api(s,c);opengeul_tsf::CaptureMode(api,s->mode);}
     if (!Target(s,c) || s->status) {Fail(s,13);return;}
     s->postChecked=1;
 }

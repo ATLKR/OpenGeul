@@ -114,7 +114,7 @@ class NativeTsfBuildTests(unittest.TestCase):
         with mock.patch.object(build,'prepare',fail),mock.patch.object(build.sys,'argv',['build.py','--architecture','x64']),contextlib.redirect_stdout(output):
             self.assertEqual(build.main(),1)
         row=json.loads(output.getvalue())
-        self.assertEqual(row,dict(schemaVersion=1,buildCode=4,stageCode=3,errorTypeCode=1,errno=0,winerror=0,
+        self.assertEqual(row,dict(schemaVersion=2,buildCode=4,stageCode=3,errorTypeCode=1,errno=0,winerror=0,
             fileRoleCode=2,readGuardCode=4,statMismatchMask=32))
         self.assertTrue(all(type(v)is int for v in row.values()))
 
@@ -157,6 +157,7 @@ class NativeTsfBuildTests(unittest.TestCase):
     def test_compiler_commands_preserve_warning_gate_and_separate_link(self):
         plan={'arch':'arm64','cl':{'path':'C:/VS/cl.exe'},'link':{'path':'C:/VS/link.exe'},'devcmd':'C:/VS/VsDevCmd.bat'}
         commands=build.compile_script(plan,Path('C:/qa/profile_query.cpp'),Path('C:/qa/profile_query.obj'),Path('C:/qa/profile_query.dll'))
+        self.assertIn('oleaut32.lib uuid.lib',commands)
         for required in ('/W4','/WX','/c','/std:c++17','/MACHINE:ARM64','/DLL','/INCREMENTAL:NO','set "CL="','set "_CL_="'):
             self.assertIn(required,commands)
         self.assertEqual(commands.count('"C:/VS/cl.exe"'),1)
@@ -189,7 +190,7 @@ class NativeTsfBuildTests(unittest.TestCase):
                     path=root/(name+'.exe');path.write_bytes(image())
                     tools[name]=build.pin_native_tool(path,'x64',check=lambda:None,compiler_mode='msvc')
                 binding={'sourceCommit':'a'*40,'sourceRun':'123','runAttempt':'1','job':'native-e2e','repository':'ATLKR/OpenGeul'}
-                value=dict(schemaVersion=1,architecture='x64',machine=0x8664,binding=binding,
+                value=dict(schemaVersion=2,architecture='x64',machine=0x8664,binding=binding,
                     sources=build.source_pins(),python=build.image_pin(python,'x64'),
                     library=build.image_pin(dll,'x64',dll=True),compiler=tools['cl'],linker=tools['link'],
                     exports=sorted(build.EXPORTS),checks=dict(compile=1,link=1,exports=1,negativeSmoke=1,retired=1),
@@ -200,6 +201,7 @@ class NativeTsfBuildTests(unittest.TestCase):
                     return build.require_prepared(receipt,architecture='x64',native_python=python,binding=binding)
                 result=run(value)
                 self.assertEqual(set(result),{'dll','worker','nativePython','receipt'})
+                with self.assertRaises(build.BuildError):run({**value,'schemaVersion':1})
                 for case in range(7):
                     changed=copy.deepcopy(value)
                     if case==0:changed['unexpected']=1

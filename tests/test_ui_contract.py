@@ -185,7 +185,7 @@ class UiContractTests(unittest.TestCase):
         self.assertEqual(len(BASELINE_COMMON), 10)
         self.assertEqual(len(BASELINE_NATIVE), 6)
         self.assertEqual(EXPECTED_COUNTS, {'browser': 21, 'native': 42})
-        self.assertEqual(len(HELPERS),42)  # Original34 + TSF7 + one focus observer; cases remain21/42.
+        self.assertEqual(len(HELPERS),43)  # Original34 + TSF8 + one focus observer; cases remain21/42.
         self.assertEqual(set(BASELINE_NATIVE_CHECKS),{'test_multiple_windows_use_real_native_creation'})
         for mode in EXPECTED_COUNTS:
             payload, xml = evidence(mode)
@@ -197,10 +197,11 @@ class UiContractTests(unittest.TestCase):
         expected=('e2e/native_tsf_profile_adapter.py','e2e/native_tsf_profile/wire.h',
             'e2e/native_tsf_profile/profile_query.cpp','e2e/native_tsf_profile/worker.py',
             'e2e/native_tsf_profile/protocol.py','e2e/native_tsf_profile/build.py',
+            'e2e/native_tsf_profile/mode_query.h',
             'suite/e2e/native_compiler_tools.py')
         self.assertEqual(NATIVE_TSF_HELPERS,expected)
-        self.assertEqual(HELPERS[34:41],expected);self.assertEqual(len(HELPERS[:34]),34)
-        self.assertEqual(HELPERS[41:],('e2e/native_focus_snapshot.py',))
+        self.assertEqual(HELPERS[34:42],expected);self.assertEqual(len(HELPERS[:34]),34)
+        self.assertEqual(HELPERS[42:],('e2e/native_focus_snapshot.py',))
         for name in expected:
             with self.subTest(name=name):
                 payload,xml=evidence('native');payload['helperSha256'][name]='0'*64

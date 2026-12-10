@@ -123,6 +123,7 @@ class NativeImeCases:
     def _ime_configure(self,keyboard,ime,current,label,*,restore=None):
         from driver import until
         from native_document_policy import assert_body_markers
+        ime.last_requested_native=None
         prerequisites=keyboard.prerequisites()
         self._ime_receipt(label+'-prerequisites.json',prerequisites)
         require_korean_prerequisites(prerequisites)
@@ -167,7 +168,12 @@ class NativeImeCases:
         after_profile=self._ime_profile_call(ime,2)
         if after_profile['profile']!=active['profile']:
             raise AssertionError('Actual Microsoft profile changed after scratch probe/document load')
-        ime.last_requested_native=observed['native']
+        # The scratch result proves those physical keys, not the mode after a
+        # picker/document transition. Reuse this existing profile callback's
+        # typed mode observation; unknown values never mean alphanumeric mode.
+        from native_tsf_profile.protocol import require_current_mode
+        self._ime_receipt(label+'-current-mode.numeric.json',after_profile['mode'])
+        ime.last_requested_native=require_current_mode(after_profile['mode'])
         return active
 
     def _ime_selection(self,page):

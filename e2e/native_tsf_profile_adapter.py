@@ -95,7 +95,7 @@ def worker_environment():
 
 
 def failure_observation_empty():
-    return dict(schemaVersion=1, stageCode=0, failureCode=0, request={}, workerPid=0,
+    return dict(schemaVersion=2, stageCode=0, failureCode=0, request={}, workerPid=0,
         workerCreated=0, workerExitCodeKnown=0, workerExitCode=0, workerExitBeforeCleanup=0,
         responseAttempted=0, responseReasonCode=0, response={}, responseObservedTick=0,
         parentCleanupAttempted=0, parentCleanupCompleted=0, parentCleanupFailureCode=0)
@@ -126,7 +126,7 @@ def profile_failure_packet(row, *, phase):
     need(type(row) is dict and set(row) == set(empty), 8)
     for key in set(empty)-{'request', 'response'}:
         need(type(row[key]) is int, 8)
-    need(row['schemaVersion'] == 1 and 0 <= row['stageCode'] <= 12
+    need(row['schemaVersion'] == 2 and 0 <= row['stageCode'] <= 12
         and 0 <= row['failureCode'] <= 12 and 0 <= row['responseReasonCode'] <= 3
         and 0 <= row['parentCleanupFailureCode'] <= 4, 8)
     for key in ('workerExitCodeKnown', 'workerExitBeforeCleanup', 'responseAttempted',
@@ -153,7 +153,7 @@ def profile_failure_packet(row, *, phase):
     packet = {key:row[key] for key in ('stageCode', 'failureCode', 'workerPid', 'workerCreated',
         'workerExitCode', 'workerExitBeforeCleanup', 'responseAttempted', 'responseReasonCode',
         'parentCleanupAttempted', 'parentCleanupCompleted', 'parentCleanupFailureCode')}
-    packet.update(schemaVersion=1, phaseCode=phase,
+    packet.update(schemaVersion=2, phaseCode=phase,
         knownMask=int(bool(request)) | (2 if row['workerPid'] else 0)
             | (4 if response else 0) | (8 if row['workerExitCodeKnown'] else 0),
         sourceQualified=0, acceptanceEligible=0, nativeResponse=response)
@@ -286,7 +286,7 @@ class NativeTsfProfileAdapter:
             self.pending_thread = thread
             nonce = secrets.randbits(128)
             need(nonce != 0, 4)
-            request = dict(schemaVersion=1, machine=build.MACHINES[self.architecture],
+            request = dict(schemaVersion=protocol.VERSION, machine=build.MACHINES[self.architecture],
                 rootPid=before['rootPid'], rootTid=self.keyboard.root_record['tid'], rootCreated=root['creation'],
                 rootHwnd=before['root'], focusPid=before['focusPid'], focusTid=before['focusTid'],
                 focusCreated=focus['creation'], focusThreadCreated=thread_created, focusHwnd=before['focus'],
@@ -351,7 +351,7 @@ class NativeTsfProfileAdapter:
             self.component(registered, budget.check); self.prepared(budget.check)
             budget.check()
             result = dict(source=dict(self.keyboard.binding), focus=before, profile=profile,
-                nativeObservation=dict(response), sourceQualified=False)
+                mode=protocol.mode_observation(response), nativeObservation=dict(response), sourceQualified=False)
         except BaseException as error:
             if type(error) is TsfProfileError: _observe(observation, failureCode=error.code)
             primary = error

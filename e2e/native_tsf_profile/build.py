@@ -22,11 +22,13 @@ sys.path.insert(0, str(ROOT/'suite/e2e'))
 from native_compiler_tools import pin_native_tool
 
 MACHINES = {'x64':0x8664, 'arm64':0xaa64}
+CONTRACT_VERSION = 2
+WIRE_BYTES = 312
 EXPORTS = ('OpenGeulTsfProfileVersion', 'OpenGeulTsfProfileWireSize',
            'OpenGeulTsfProfileMachine', 'OpenGeulTsfProfileHook')
 SOURCES = ('e2e/native_tsf_profile/build.py', 'e2e/native_tsf_profile/wire.h',
            'e2e/native_tsf_profile/profile_query.cpp', 'e2e/native_tsf_profile/worker.py',
-           'e2e/native_tsf_profile/protocol.py', 'e2e/native_tsf_profile_adapter.py',
+           'e2e/native_tsf_profile/protocol.py', 'e2e/native_tsf_profile/mode_query.h', 'e2e/native_tsf_profile_adapter.py',
            'suite/e2e/native_compiler_tools.py')
 ENV_NAMES = ('SystemRoot','WINDIR','SystemDrive','ComSpec','PATH','PATHEXT','TEMP','TMP',
              'ProgramFiles','ProgramFiles(x86)','ProgramW6432','CommonProgramFiles',
@@ -212,7 +214,7 @@ def require_prepared(receipt_path, *, architecture, native_python, binding, chec
     except Exception:raise BuildError(8) from None
     need(type(value)is dict and set(value)=={'schemaVersion','architecture','machine','binding','sources','python',
          'library','compiler','linker','exports','checks','setupLimitSeconds','sourceQualified','guiVerified'},8)
-    need(type(value['schemaVersion'])is int and value['schemaVersion']==1
+    need(type(value['schemaVersion'])is int and value['schemaVersion']==CONTRACT_VERSION
          and value['architecture']==architecture and type(value['machine'])is int and value['machine']==MACHINES[architecture]
          and value['binding']==binding and value['setupLimitSeconds']==SETUP_SECONDS
          and value['sourceQualified']is False and value['guiVerified']is False,8)
@@ -393,7 +395,7 @@ def prepare(architecture, progress=None):
     code,raw=runner.capture(command,command_line,cwd=root,env=env,budget=budget,limit=120,output=root/'compile.capture')
     if code:
         codes=sorted({int(m) for m in re.findall(rb'\b(?:C|LNK)([0-9]{4})\b',raw)})[:16]
-        print(json.dumps(dict(schemaVersion=1,buildCode=13,exitCode=code,diagnosticCodes=codes),separators=(',',':')),flush=True)
+        print(json.dumps(dict(schemaVersion=CONTRACT_VERSION,buildCode=13,exitCode=code,diagnosticCodes=codes),separators=(',',':')),flush=True)
         raise BuildError(13)
     need(read(root/'compile.phase',16,budget.check).splitlines()==[b'1',b'2',b'3'],13)
     need(command_pin==image_pin(command,architecture,check=budget.check,file_role=2),13)
@@ -406,14 +408,14 @@ def prepare(architecture, progress=None):
     progress['stageCode']=8
     code,raw=runner.capture(sys.executable,[sys.executable,'-I','-B','-X','utf8',str(worker),'--negative-smoke',str(library)],
         cwd=root,env=env,budget=budget,limit=15,output=root/'negative.capture',discard_stderr=True)
-    expected={'schemaVersion':1,'negativeSmoke':1,'machine':MACHINES[architecture],'wireBytes':232,
-              'version':1,'rejected':4,'hookAttempts':0,'success':1}
+    expected={'schemaVersion':CONTRACT_VERSION,'negativeSmoke':1,'machine':MACHINES[architecture],'wireBytes':WIRE_BYTES,
+              'version':CONTRACT_VERSION,'rejected':4,'hookAttempts':0,'success':1}
     try:smoke=json.loads(raw.decode('ascii'))
     except Exception:raise BuildError(14) from None
     need(code==0 and type(smoke)is dict and smoke==expected and all(type(v)is int for v in smoke.values()),14)
     need(source_pins(budget.check)==sources and python==image_pin(sys.executable,architecture,check=budget.check,file_role=1)
          and library_pin==image_pin(library,architecture,dll=True,check=budget.check),15)
-    value=dict(schemaVersion=1,architecture=architecture,machine=MACHINES[architecture],binding=binding,sources=sources,
+    value=dict(schemaVersion=CONTRACT_VERSION,architecture=architecture,machine=MACHINES[architecture],binding=binding,sources=sources,
         python=python,library=library_pin,compiler=tools['cl'],linker=tools['link'],exports=sorted(EXPORTS),
         checks=dict(compile=1,link=1,exports=1,negativeSmoke=1,retired=1),setupLimitSeconds=SETUP_SECONDS,
         sourceQualified=False,guiVerified=False)
@@ -421,7 +423,7 @@ def prepare(architecture, progress=None):
     receipt=root/'build-receipt.json'
     with receipt.open('x',encoding='utf-8') as stream:json.dump(value,stream,sort_keys=True,separators=(',',':'))
     require_prepared(receipt,architecture=architecture,native_python=sys.executable,binding=binding,check=budget.check)
-    print(json.dumps(dict(schemaVersion=1,buildCode=0,machine=MACHINES[architecture],compile=1,link=1,exports=1,
+    print(json.dumps(dict(schemaVersion=CONTRACT_VERSION,buildCode=0,machine=MACHINES[architecture],compile=1,link=1,exports=1,
         negativeSmoke=1,retired=1,sourceQualified=0,guiVerified=0),separators=(',',':')),flush=True)
 
 
@@ -432,7 +434,7 @@ def main():
     try:prepare(args.architecture,progress)
     except Exception as error:
         numeric=lambda value:value if type(value)is int and -(2**31)<=value<2**32 else 0
-        print(json.dumps(dict(schemaVersion=1,buildCode=error.code if isinstance(error,BuildError) else 99,
+        print(json.dumps(dict(schemaVersion=CONTRACT_VERSION,buildCode=error.code if isinstance(error,BuildError) else 99,
             stageCode=progress['stageCode'],errorTypeCode=1 if isinstance(error,BuildError) else 2 if isinstance(error,OSError) else 3,
             errno=numeric(error.errno) if isinstance(error,OSError) else 0,
             winerror=numeric(getattr(error,'winerror',None)) if isinstance(error,OSError) else 0,

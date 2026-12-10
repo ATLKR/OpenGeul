@@ -24,6 +24,7 @@ def run_query(request, port, dll_path):
     row = {key:request[key] for key in p.REQUEST_FIELDS}
     row.update({key:0 for key in p.RESPONSE_FIELDS if key not in row})
     row.update(nativeStatus=p.UNKNOWN_HRESULT, managerHresult=p.UNKNOWN_HRESULT, activeHresult=p.UNKNOWN_HRESULT)
+    row.update(p.empty_mode())
     mapped = False
     def fail(code):
         if row['status'] == 0: row['status'] = code
@@ -59,7 +60,7 @@ def run_query(request, port, dll_path):
                 names=('nativeStatus','nativeAck','nativePhase','callbackCount','rejectionCount','activeCallbacks',
                     'callbackPid','callbackTid','preChecked','postChecked','managerHresult','activeHresult',
                     'profileType','languageId','layout','profileLayout','targetCleanupAck',
-                    *(f'clsid{i}' for i in range(4)),*(f'profile{i}' for i in range(4)))
+                    *(f'clsid{i}' for i in range(4)),*(f'profile{i}' for i in range(4)),*p.MODE_FIELDS)
                 for key in names: row[key]=facts[key]
             except BaseException: fail(7)
         for field, cleanup in (('mappingClosed',port.close_mapping),('dllReleased',port.release_dll),('handlesClosed',port.close_handles)):
@@ -226,7 +227,7 @@ class WinPort:
                 or offset+24+optional_size>len(data) or not characteristics&0x2000
                 or int.from_bytes(data[offset+24:offset+26],'little')!=0x20b): raise Failure(3)
         self.alive();self.dll=C.WinDLL(str(path),use_last_error=True,winmode=0x1100);self.alive()
-        for name,expected in (('OpenGeulTsfProfileVersion',1),('OpenGeulTsfProfileWireSize',p.WIRE_BYTES),('OpenGeulTsfProfileMachine',request['machine'])):
+        for name,expected in (('OpenGeulTsfProfileVersion',p.VERSION),('OpenGeulTsfProfileWireSize',p.WIRE_BYTES),('OpenGeulTsfProfileMachine',request['machine'])):
             fn=getattr(self.dll,name);fn.argtypes=[];fn.restype=C.c_uint32
             if self.call(fn)!=expected: raise Failure(3)
         hook=self.dll.OpenGeulTsfProfileHook
@@ -235,10 +236,10 @@ class WinPort:
     def create_mapping(self, request, owner):
         message=Message()
         self.call(self.user.PeekMessageW,C.byref(message),None,0,0,0)  # Create only this worker's queue.
-        self.query_message=self.call(self.user.RegisterWindowMessageW,'OpenGeul.NativeTsfProfile.Query.v1')
-        self.cleanup_message=self.call(self.user.RegisterWindowMessageW,'OpenGeul.NativeTsfProfile.Clean.v1')
+        self.query_message=self.call(self.user.RegisterWindowMessageW,'OpenGeul.NativeTsfProfile.Query.v2')
+        self.cleanup_message=self.call(self.user.RegisterWindowMessageW,'OpenGeul.NativeTsfProfile.Clean.v2')
         if not self.query_message or not self.cleanup_message: raise Failure(3)
-        name=f"Local\\OpenGeul.NativeTsfProfile.v1.{request['nonce0']:016x}{request['nonce1']:016x}"
+        name=f"Local\\OpenGeul.NativeTsfProfile.v2.{request['nonce0']:016x}{request['nonce1']:016x}"
         C.set_last_error(0)
         def create():
             value=self.kernel.CreateFileMappingW(C.c_void_p(-1),None,4,0,p.WIRE_BYTES,name)
@@ -250,13 +251,14 @@ class WinPort:
         if not self.view: raise Failure(3)
         self.state=p.WireState.from_address(self.view)
         C.memset(self.view,0,p.WIRE_BYTES)
-        config=p.WireConfig(magic=p.MAGIC,version=1,bytes=p.WIRE_BYTES,machine=request['machine'],
+        config=p.WireConfig(magic=p.MAGIC,version=p.VERSION,bytes=p.WIRE_BYTES,machine=request['machine'],
             workerPid=owner[0],workerTid=owner[1],workerCreated=owner[2])
         for key in ('rootPid','rootTid','rootCreated','rootHwnd','focusPid','focusTid','focusCreated',
                 'focusThreadCreated','focusHwnd','startedTick','deadlineTick','nonce0','nonce1'):
             setattr(config,key,request[key])
         self.state.config=config;self.config=bytes(config)
         self.state.managerHresult=self.state.activeHresult=p.UNKNOWN_HRESULT
+        self.state.mode=p.WireMode(**p.empty_mode())
 
     def install_hook(self, request):
         address=C.cast(self.dll.OpenGeulTsfProfileHook,C.c_void_p)
@@ -305,6 +307,7 @@ class WinPort:
         row.update(nativeStatus=int(state.status),nativeAck=int(state.ack),nativePhase=int(state.phase),targetCleanupAck=self.target_cleanup)
         for prefix in ('clsid','profile'):
             row.update({f'{prefix}{i}':int(getattr(state,prefix)[i]) for i in range(4)})
+        row.update({key:int(getattr(state.mode,key)) for key in p.MODE_FIELDS})
         return row
     def close_mapping(self):
         good=self.tick()<self.deadline;self.state=None
@@ -370,7 +373,7 @@ def _negative_smoke(path):
         if not file.is_file() or not 0<file.stat().st_size<=16*1024*1024: raise Failure(3)
         data=file.read_bytes()
         if len(data)>16*1024*1024: raise Failure(3)
-        request=dict(schemaVersion=1,machine=port.machine,rootPid=1,rootTid=2,rootCreated=100,rootHwnd=1,
+        request=dict(schemaVersion=p.VERSION,machine=port.machine,rootPid=1,rootTid=2,rootCreated=100,rootHwnd=1,
             focusPid=3,focusTid=4,focusCreated=101,focusThreadCreated=102,focusHwnd=2,
             startedTick=1,deadlineTick=2,nonce0=1,nonce1=2)
         request.update({f'dllHash{i}':word for i,word in enumerate(p.sha256_words(hashlib.sha256(data).digest()))})
@@ -385,8 +388,8 @@ def _negative_smoke(path):
     finally:
         dll=port.release_dll();handles=port.close_handles()
     if not dll or not handles: raise Failure(8)
-    return dict(schemaVersion=1,negativeSmoke=1,machine=port.machine,wireBytes=p.WIRE_BYTES,
-        version=1,rejected=rejected,hookAttempts=0,success=1)
+    return dict(schemaVersion=p.VERSION,negativeSmoke=1,machine=port.machine,wireBytes=p.WIRE_BYTES,
+        version=p.VERSION,rejected=rejected,hookAttempts=0,success=1)
 
 
 def main(argv=None):

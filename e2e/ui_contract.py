@@ -76,6 +76,7 @@ NATIVE_TSF_HELPERS = (
     'e2e/native_tsf_profile_adapter.py', 'e2e/native_tsf_profile/wire.h',
     'e2e/native_tsf_profile/profile_query.cpp', 'e2e/native_tsf_profile/worker.py',
     'e2e/native_tsf_profile/protocol.py', 'e2e/native_tsf_profile/build.py',
+    'e2e/native_tsf_profile/mode_query.h',
     'suite/e2e/native_compiler_tools.py',
 )
 HELPERS = (

@@ -6,16 +6,23 @@ import json
 import re
 import uuid
 
-VERSION = 1
+VERSION = 2
 MAGIC = 0x4F475446
 MAX_BYTES = 4096
 MAX_RUNTIME_MS = 30000
-WIRE_BYTES = 232
+WIRE_BYTES = 312
 UNKNOWN_HRESULT = -(2**31)
 MACHINES = (0x8664, 0xAA64)
 REQUEST_FIELDS = ('schemaVersion', 'machine', 'rootPid', 'rootTid', 'rootCreated', 'rootHwnd',
     'focusPid', 'focusTid', 'focusCreated', 'focusThreadCreated', 'focusHwnd',
     'startedTick', 'deadlineTick', 'nonce0', 'nonce1', *(f'dllHash{i}' for i in range(8)))
+MODE_SIGNED = ('modeStatus', 'modeManagerHresult', 'modeCompartmentManagerHresult',
+    'modeEnumerationHresult', 'modeEnumerationNextHresult', 'modeOpenCompartmentHresult',
+    'modeConversionCompartmentHresult', 'modeOpenValueHresult', 'modeConversionValueHresult', 'modeVariantClearHresult')
+MODE_FIELDS = (*MODE_SIGNED, 'modeEnumerationCount', 'modeInstalledMask', 'modeOpenType',
+    'modeConversionType', 'modeOpen', 'modeConversion', 'modeKnown', 'modeReferencesAcquired', 'modeReferencesReleased')
+MODE_OWNER_FIELDS = ('rootPid', 'rootTid', 'rootCreated', 'rootHwnd', 'focusPid', 'focusTid',
+    'focusCreated', 'focusThreadCreated', 'focusHwnd', 'callbackPid', 'callbackTid', 'preChecked', 'postChecked')
 RESPONSE_FIELDS = (*REQUEST_FIELDS, 'status', 'workerPid', 'workerTid', 'workerCreated', 'finishedTick',
     'nativeStatus', 'nativeAck', 'nativePhase', 'callbackCount', 'rejectionCount', 'activeCallbacks',
     'callbackPid', 'callbackTid', 'preChecked', 'postChecked', 'workerPreChecked', 'workerPostChecked',
@@ -23,7 +30,7 @@ RESPONSE_FIELDS = (*REQUEST_FIELDS, 'status', 'workerPid', 'workerTid', 'workerC
     *(f'clsid{i}' for i in range(4)), *(f'profile{i}' for i in range(4)),
     'hookInstalled', 'dispatchReturned', 'hookRemoved', 'quiescent', 'mappingClosed',
     'dllReleased', 'handlesClosed', 'targetCleanupAck', 'cleanupAck',
-    'win32ApiCode', 'win32ErrorKnown', 'win32Error')
+    'win32ApiCode', 'win32ErrorKnown', 'win32Error', *MODE_FIELDS)
 # Hook API diagnostics: 0/0/0 is unobserved, 0/1/0 is observed success.
 # First failure freezes API 1 (SetWindowsHookExW) or 2 (UnhookWindowsHookEx),
 # with a captured DWORD when known. API 1/2 rejects even when that DWORD is zero.
@@ -36,12 +43,17 @@ class WireConfig(C.Structure):
         'focusThreadCreated', 'rootHwnd', 'focusHwnd', 'startedTick', 'deadlineTick', 'nonce0', 'nonce1')]
 
 
+class WireMode(C.Structure):
+    _fields_ = [(key, C.c_int32 if key in (*MODE_SIGNED, 'modeOpen', 'modeConversion') else C.c_uint32)
+        for key in MODE_FIELDS]
+
+
 class WireState(C.Structure):
     _fields_ = [('config', WireConfig)] + [(key, C.c_int32) for key in
         ('phase', 'activeCallbacks', 'callbackCount', 'rejectionCount', 'status', 'managerHresult', 'activeHresult')] + [
         (key, C.c_uint32) for key in ('preChecked', 'postChecked', 'callbackPid', 'callbackTid', 'profileType', 'languageId')] + [
         ('clsid', C.c_uint32 * 4), ('profile', C.c_uint32 * 4), ('reserved1', C.c_uint32),
-        ('layout', C.c_uint64), ('profileLayout', C.c_uint64), ('ack', C.c_uint32), ('reserved2', C.c_uint32)]
+        ('layout', C.c_uint64), ('profileLayout', C.c_uint64), ('ack', C.c_uint32), ('reserved2', C.c_uint32), ('mode', WireMode)]
 
 
 def _reject(): raise ValueError('Native TSF numeric contract rejected')
@@ -61,7 +73,7 @@ def sha256_words(value):
 
 _U64 = frozenset(('rootCreated','rootHwnd','focusCreated','focusThreadCreated','focusHwnd',
     'startedTick','deadlineTick','nonce0','nonce1','workerCreated','finishedTick','layout','profileLayout'))
-_SIGNED = frozenset(('managerHresult','activeHresult','nativeStatus'))
+_SIGNED = frozenset(('managerHresult','activeHresult','nativeStatus',*MODE_SIGNED,'modeOpen','modeConversion'))
 _FLAGS = ('preChecked','postChecked','workerPreChecked','workerPostChecked','hookInstalled',
     'dispatchReturned','hookRemoved','quiescent','mappingClosed','dllReleased','handlesClosed','targetCleanupAck','cleanupAck','win32ErrorKnown')
 
@@ -123,7 +135,49 @@ def _response(value):
     if value['status'] > 10 or any(value[key] not in (0,1) for key in _FLAGS): _reject()
     if value['win32ApiCode'] not in (0,1,2): _reject()
     if (not value['win32ErrorKnown'] or value['win32ApiCode']==0) and value['win32Error']!=0: _reject()
+    _mode({key:value[key] for key in MODE_FIELDS})
     return value
+
+
+def _mode(value):
+    _fields(value, MODE_FIELDS)
+    if (value['modeKnown'] not in (0,1) or not 0<=value['modeStatus']<=13
+            or value['modeEnumerationCount']>64 or value['modeInstalledMask']>3
+            or value['modeReferencesAcquired']>5 or value['modeReferencesReleased']>value['modeReferencesAcquired']): _reject()
+    if value['modeKnown']:
+        if (any(value[key]!=0 for key in MODE_SIGNED) or value['modeInstalledMask']!=3
+                or not 2<=value['modeEnumerationCount']<=64
+                or value['modeOpenType']!=3 or value['modeConversionType']!=3
+                or value['modeOpen'] not in (0,1)
+                or value['modeReferencesAcquired']!=5 or value['modeReferencesReleased']!=5): _reject()
+    elif value['modeStatus']==0: _reject()
+    return value
+
+
+def mode_observation(response):
+    return dict(schemaVersion=VERSION, sourceQualified=0, acceptanceEligible=0,
+        **_mode({key:response[key] for key in MODE_FIELDS}),
+        **{key:response[key] for key in MODE_OWNER_FIELDS})
+
+
+def empty_mode():
+    row={key:0 for key in MODE_FIELDS}
+    row.update({key:UNKNOWN_HRESULT for key in MODE_SIGNED if key!='modeStatus'})
+    row['modeStatus']=1
+    return row
+
+
+def require_current_mode(value):
+    _fields(value, ('schemaVersion','sourceQualified','acceptanceEligible',*MODE_FIELDS,*MODE_OWNER_FIELDS))
+    if value['schemaVersion']!=VERSION or value['sourceQualified'] or value['acceptanceEligible']: _reject()
+    if (any(value[key]==0 for key in MODE_OWNER_FIELDS)
+            or value['preChecked']!=1 or value['postChecked']!=1
+            or value['callbackPid']!=value['focusPid'] or value['callbackTid']!=value['focusTid']
+            or value['focusCreated']<value['rootCreated'] or value['focusThreadCreated']<value['focusCreated']
+            or (value['rootPid']==value['focusPid'] and value['rootCreated']!=value['focusCreated'])): _reject()
+    mode=_mode({key:value[key] for key in MODE_FIELDS})
+    if mode['modeKnown']!=1: raise ValueError('Native TSF current mode is unknown; typed open/conversion observation failed')
+    return bool(mode['modeOpen'] and mode['modeConversion']&1)
 
 
 def encode_response(value): return _encode(_response(value))
