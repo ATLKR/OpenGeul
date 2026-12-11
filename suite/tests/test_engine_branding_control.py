@@ -161,6 +161,148 @@ class BrandingControlTests(unittest.TestCase):
     def public_value(self):
         return json.loads(self.public.read_bytes())
 
+    def factory_evidence(self, arm):
+        rows = self.evidence(arm, failed=True)
+        cleanup = rows[0]['engineCleanup']
+        cleanup['fixtureDesktopLifetime'] = dict(schemaVersion=1,
+            kind='owned-generated-fixture-desktop-lifetime', scope='explicit-run-case-fixture',
+            registration='returned', removal='raised', active=False, callbackFault=False,
+            unexpectedTermination=False, omittedEvents=0, events=[])
+        cleanup['factoryLoadFailure'] = dict(schemaVersion=1, rpcBoundaryCode=1, selectionCode=1,
+            acceptanceEligible=False, stateReadsAtomic=False, pid=10, creationTime=100,
+            handleValue=200, apiCode=3, waitBefore=258, exitApiSucceeded=True, exitCode=0, waitAfter=258)
+        self.write_factory_evidence(arm, rows)
+        return rows
+
+    def write_factory_evidence(self, arm, rows):
+        output = self.control / ('evidence-' + arm)
+        for row in rows:
+            self.write(output / ('engine-' + row['module'] + '.json'), row)
+        self.write(output / 'engine-failure-summary.json', smoke.failure_summary(rows))
+
+    def collected_factory(self):
+        module = self.implementation()
+        with self.authenticated(module): self.assertEqual(self.invoke(module, 'prepare'), 0)
+        self.factory_evidence('B')
+        self.assertEqual(self.invoke(module, 'returned', '--arm', 'B', '--exit-code', '1'), 0)
+        self.assertEqual(self.invoke(module, 'collect', '--arm', 'B'), 0)
+        value = self.public_value()
+        self.assertEqual(value['schemaVersion'], 2, 'Factory RPC observations need their own closed report version')
+        self.assertIn('factoryLoadFailure', value['bCases'][0])
+        return module, value
+
+    def expected_factory(self, **changes):
+        # Hand-derived: Wait258/exit0/Wait258 is sequential evidence, not atomic death.
+        value = dict(observationCode=3, rpcBoundaryCode=1, selectionCode=1, ownerGenerationMatched=1,
+            apiCode=3, waitBeforeKnown=1, waitBefore=258, exitApiSucceededCode=2,
+            exitCodeKnown=1, exitCode=0, waitAfterKnown=1, waitAfter=258,
+            stateReadsAtomic=0, acceptanceEligible=0)
+        return dict(value, **changes)
+
+    def test_factory_rpc_numbers_survive_b_and_u_without_owner_identifiers_or_atomic_death_claim(self):
+        module, value = self.collected_factory()
+        self.assertEqual(value['bCases'][0]['factoryLoadFailure'], self.expected_factory())
+        self.assertEqual(value['bCases'][0]['statusCode'], 2)
+        self.assertIs(value['safeToContinue'], True)
+        self.factory_evidence('U')
+        self.assertEqual(self.invoke(module, 'returned', '--arm', 'U', '--exit-code', '1'), 0)
+        self.assertEqual(self.invoke(module, 'collect', '--arm', 'U'), 0)
+        value = self.public_value()
+        self.assertEqual(value['uCases'][0]['factoryLoadFailure'], self.expected_factory())
+        self.assertIs(value['diagnosticIncomplete'], False)
+        self.assertIs(value['acceptanceEligible'], False)
+        for cases in (value['bCases'], value['uCases']):
+            for case in cases:
+                packet = case['factoryLoadFailure']
+                self.assertTrue(all(type(number) is int for number in packet.values()))
+                self.assertFalse({'pid', 'hwnd', 'creationTime', 'handleValue', 'message', 'image'} & set(packet))
+        self.assertNotIn(PRIVATE, self.public.read_text())
+        self.assertEqual(self.invoke(module, 'validate'), 0)
+
+    def test_factory_missing_null_unselected_and_incomplete_reads_preserve_distinct_unknown_states(self):
+        module = self.implementation()
+        rows = self.factory_evidence('B')
+        summary = publisher.validate_bytes(canonical(smoke.failure_summary(rows)))
+        original = summary['cases'][0]['cleanup']['originalEngine']
+        packet = original['factoryLoadFailure']
+        empty = dict(observationCode=0, rpcBoundaryCode=0, selectionCode=0, ownerGenerationMatched=0,
+            apiCode=0, waitBeforeKnown=0, waitBefore=0, exitApiSucceededCode=0,
+            exitCodeKnown=0, exitCode=0, waitAfterKnown=0, waitAfter=0,
+            stateReadsAtomic=0, acceptanceEligible=0)
+        variations = [(None, empty),
+            ({key: value for key, value in original.items() if key != 'factoryLoadFailure'}, dict(empty, observationCode=1)),
+            (dict(original, factoryLoadFailure=None), dict(empty, observationCode=2))]
+        for selection in (0, 2):
+            raw = dict(packet, selectionCode=selection, pid=None, creationTime=None, handleValue=None,
+                apiCode=0, waitBefore=None, exitApiSucceeded=None, exitCode=None, waitAfter=None)
+            variations.append((dict(original, factoryLoadFailure=raw), dict(empty,
+                observationCode=3, rpcBoundaryCode=1, selectionCode=selection)))
+        for raw, expected in (
+            (dict(packet, apiCode=0, waitBefore=None, exitApiSucceeded=None, exitCode=None, waitAfter=None),
+             dict(empty, observationCode=3, rpcBoundaryCode=1, selectionCode=1, ownerGenerationMatched=1)),
+            (dict(packet, apiCode=1, waitBefore=0xffffffff, exitApiSucceeded=None, exitCode=None, waitAfter=None),
+             dict(empty, observationCode=3, rpcBoundaryCode=1, selectionCode=1, ownerGenerationMatched=1,
+                  apiCode=1, waitBeforeKnown=1, waitBefore=0xffffffff)),
+            (dict(packet, apiCode=2, exitApiSucceeded=False, exitCode=None, waitAfter=None),
+             self.expected_factory(apiCode=2, exitApiSucceededCode=1, exitCodeKnown=0, waitAfterKnown=0, waitAfter=0)),
+            (dict(packet, waitAfter=None), self.expected_factory(waitAfterKnown=0, waitAfter=0)),
+            (dict(packet, waitBefore=0, waitAfter=0), self.expected_factory(waitBefore=0, waitAfter=0))):
+            variations.append((dict(original, factoryLoadFailure=raw), expected))
+        for index, (owner, expected) in enumerate(variations):
+            with self.subTest(observation=index):
+                candidate = copy.deepcopy(summary); candidate['cases'][0]['cleanup']['originalEngine'] = owner
+                publisher.validate_bytes(canonical(candidate))
+                projected = module.numeric_cases(candidate)[0]
+                self.assertIn('factoryLoadFailure', projected)
+                self.assertEqual(projected['factoryLoadFailure'], expected)
+
+    def test_factory_foreign_owner_is_rejected_before_collection_can_enable_u(self):
+        module = self.implementation()
+        with self.authenticated(module): self.assertEqual(self.invoke(module, 'prepare'), 0)
+        rows = self.factory_evidence('B')
+        summary = smoke.failure_summary(rows)
+        summary['cases'][0]['cleanup']['originalEngine']['factoryLoadFailure']['creationTime'] += 1
+        self.write(self.control / 'evidence-B/engine-failure-summary.json', summary)
+        with self.assertRaises(ValueError): publisher.validate_bytes(canonical(summary))
+        self.assertEqual(self.invoke(module, 'returned', '--arm', 'B', '--exit-code', '1'), 0)
+        self.assertEqual(self.invoke(module, 'collect', '--arm', 'B'), 0)
+        value = self.public_value()
+        self.assertIs(value['safeToContinue'], False)
+        self.assertIs(value['diagnosticIncomplete'], True)
+        self.assertEqual(value['bCases'], [])
+
+    def test_schema2_factory_packet_rejects_legacy_shape_identifiers_types_and_false_knownness(self):
+        module, value = self.collected_factory()
+        legacy = copy.deepcopy(value); legacy['schemaVersion'] = 1
+        for case in legacy['bCases']: del case['factoryLoadFailure']
+        with self.assertRaises(ValueError): module.validate_public(canonical(legacy), SOURCE, RUN)
+        mutations = ({'observationCode': 0}, {'ownerGenerationMatched': 0}, {'stateReadsAtomic': 1},
+            {'acceptanceEligible': 1}, {'pid': 10}, {'waitBeforeKnown': True}, {'waitBeforeKnown': 0},
+            {'waitBefore': -1}, {'waitAfter': 2**32}, {'exitApiSucceededCode': 0}, {'exitCodeKnown': 0})
+        for change in mutations:
+            with self.subTest(fields=tuple(change)):
+                candidate = copy.deepcopy(value); candidate['bCases'][0]['factoryLoadFailure'].update(change)
+                with self.assertRaises(ValueError): module.validate_public(canonical(candidate), SOURCE, RUN)
+        for name in ('acceptanceEligible', 'fullEngineQualified', 'guiVerified', 'sourceAuthorityQualified'):
+            candidate = copy.deepcopy(value); candidate[name] = True
+            with self.assertRaises(ValueError): module.validate_public(canonical(candidate), SOURCE, RUN)
+        with self.assertRaises(ValueError): module.validate_public(canonical(value) + b' ' * 32768, SOURCE, RUN)
+
+    def test_factory_observation_never_relaxes_forced_termination_guard(self):
+        module = self.implementation()
+        with self.authenticated(module): self.assertEqual(self.invoke(module, 'prepare'), 0)
+        rows = self.factory_evidence('B')
+        rows[0]['engineCleanup']['forcedTermination'] = True
+        self.write_factory_evidence('B', rows)
+        self.assertEqual(self.invoke(module, 'returned', '--arm', 'B', '--exit-code', '1'), 0)
+        self.assertEqual(self.invoke(module, 'collect', '--arm', 'B'), 0)
+        value = self.public_value()
+        self.assertEqual(value['schemaVersion'], 2)
+        self.assertEqual(value['bCases'][0]['factoryLoadFailure'], self.expected_factory())
+        self.assertIs(value['safeToContinue'], False)
+        self.assertIs(value['ownedQuiescenceVerified'], False)
+        self.assertIs(value['diagnosticIncomplete'], True)
+
     def test_real_prepare_entry_copies_bound_adapters_without_execution(self):
         module = self.implementation()
         before = self.hashes(self.unbranded), self.hashes(self.branded)

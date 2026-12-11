@@ -30,6 +30,9 @@ MODULES = tuple(engine.FILES)
 STAGES = tuple(sorted(publisher.STAGES))
 CATEGORIES = tuple(sorted(publisher.CATEGORIES))
 MAX_JSON = 1024 * 1024
+FACTORY_FAILURE_KEYS = frozenset(('observationCode', 'rpcBoundaryCode', 'selectionCode',
+    'ownerGenerationMatched', 'apiCode', 'waitBeforeKnown', 'waitBefore', 'exitApiSucceededCode',
+    'exitCodeKnown', 'exitCode', 'waitAfterKnown', 'waitAfter', 'stateReadsAtomic', 'acceptanceEligible'))
 
 
 def need(value):
@@ -124,7 +127,8 @@ def adapter(paths, arm):
 
 
 def base(source, run):
-    return dict(schemaVersion=1, kindCode=31, sourceCommitWords=publisher.words(source), runId=run,
+    # Version2 adds per-case RPC observations; version1 evidence remains historical.
+    return dict(schemaVersion=2, kindCode=31, sourceCommitWords=publisher.words(source), runId=run,
         runAttempt=1, architectureCode=2, diagnosticOnly=True, acceptanceEligible=False,
         fullEngineQualified=False, guiVerified=False, sourceAuthorityQualified=False,
         applicable=False, setupCompleted=False, diagnosticIncomplete=True,
@@ -250,13 +254,72 @@ def quiescent(rows, summary, target):
         need(row.get('status') != 'passed' or proof.get('gracefulQualified') is True)
 
 
+def require_factory_failure_numbers(value):
+    need(type(value) is dict and set(value) == FACTORY_FAILURE_KEYS
+         and all(publisher.uint32(number) for number in value.values()))
+    need(value['observationCode'] in (0, 1, 2, 3)
+         and value['stateReadsAtomic'] == value['acceptanceEligible'] == 0)
+    if value['observationCode'] < 3:
+        need(all(number == 0 for key, number in value.items() if key != 'observationCode'))
+        return
+    need(value['rpcBoundaryCode'] == 1 and value['selectionCode'] in (0, 1, 2)
+         and value['ownerGenerationMatched'] == int(value['selectionCode'] == 1)
+         and value['apiCode'] in (0, 1, 2, 3) and value['exitApiSucceededCode'] in (0, 1, 2))
+    for key in ('waitBefore', 'exitCode', 'waitAfter'):
+        need(value[key + 'Known'] in (0, 1) and (value[key + 'Known'] or value[key] == 0))
+    step = value['apiCode']
+    need(value['selectionCode'] == 1 or step == 0)
+    if step == 0:
+        need(not any(value[key] for key in ('waitBeforeKnown', 'exitApiSucceededCode', 'exitCodeKnown', 'waitAfterKnown')))
+    if step == 1:
+        need(not any(value[key] for key in ('exitApiSucceededCode', 'exitCodeKnown', 'waitAfterKnown')))
+    if step >= 2:
+        need(value['waitBeforeKnown'] == 1 and value['waitBefore'] in (0, 258))
+    need((value['exitApiSucceededCode'] == 2) == (value['exitCodeKnown'] == 1))
+    need(step >= 3 or value['waitAfterKnown'] == 0)
+    need(step != 3 or value['exitApiSucceededCode'] == 2)
+
+
+def factory_failure_numbers(owner):
+    """Project an already validated original summary, never query the process.
+
+    Codes0/1/2 mean no original owner / no RPC field / unavailable RPC field.
+    Code3 is the original closed packet. A known zero differs from an unknown
+    zero placeholder; sequential Wait/exit reads never establish atomic death.
+    """
+    result = dict.fromkeys(FACTORY_FAILURE_KEYS, 0)
+    if owner is None:
+        return result
+    result['observationCode'] = 1
+    if 'factoryLoadFailure' not in owner:
+        return result
+    result['observationCode'] = 2
+    packet = owner['factoryLoadFailure']
+    if packet is None:
+        return result
+    selected = packet['selectionCode'] == 1
+    if selected:
+        need(tuple(packet[key] for key in ('pid', 'creationTime', 'handleValue'))
+             == tuple(owner[key] for key in ('pid', 'creationTime', 'handleValue')))
+    result.update(observationCode=3, rpcBoundaryCode=packet['rpcBoundaryCode'],
+        selectionCode=packet['selectionCode'], ownerGenerationMatched=int(selected), apiCode=packet['apiCode'],
+        exitApiSucceededCode=0 if packet['exitApiSucceeded'] is None else 2 if packet['exitApiSucceeded'] is True else 1)
+    for key in ('waitBefore', 'exitCode', 'waitAfter'):
+        result[key + 'Known'] = int(packet[key] is not None)
+        result[key] = packet[key] if packet[key] is not None else 0
+    require_factory_failure_numbers(result)
+    return result
+
+
 def numeric_cases(summary):
     flag = lambda value: 2 if value is True else 1 if value is False else 0
     return [dict(moduleCode=index + 1, statusCode=1 if case['status'] == 'passed' else 2,
         failureStageCode=STAGES.index(case['failure']['stage']) + 1 if case['failure'] else 0,
         categoryCode=CATEGORIES.index(case['failure']['category']) + 1 if case['failure'] else 0,
         gracefulCode=flag(case['cleanup']['gracefulQualified']), forcedCode=flag(case['cleanup']['forcedTermination']),
-        jobEmptyCode=flag(case['cleanup']['jobEmptyVerified'])) for index, case in enumerate(summary['cases'])]
+        jobEmptyCode=flag(case['cleanup']['jobEmptyVerified']),
+        factoryLoadFailure=factory_failure_numbers(case['cleanup']['originalEngine']))
+        for index, case in enumerate(summary['cases'])]
 
 
 def collect(paths, state, arm):
@@ -301,11 +364,13 @@ def validate_public(raw, source, run):
             need(type(actual) is list and len(actual) in (0, 6))
             for index, case in enumerate(actual):
                 need(type(case) is dict and set(case) == {'moduleCode', 'statusCode', 'failureStageCode',
-                    'categoryCode', 'gracefulCode', 'forcedCode', 'jobEmptyCode'})
-                need(all(type(v) is int and v >= 0 for v in case.values()) and case['moduleCode'] == index + 1
+                    'categoryCode', 'gracefulCode', 'forcedCode', 'jobEmptyCode', 'factoryLoadFailure'})
+                need(all(type(v) is int and v >= 0 for key, v in case.items() if key != 'factoryLoadFailure')
+                     and case['moduleCode'] == index + 1
                      and case['statusCode'] in (1, 2) and case['failureStageCode'] <= len(STAGES)
                      and case['categoryCode'] <= len(CATEGORIES)
                      and all(case[k] in (0, 1, 2) for k in ('gracefulCode', 'forcedCode', 'jobEmptyCode')))
+                require_factory_failure_numbers(case['factoryLoadFailure'])
         elif key == 'sourceCommitWords':
             need(type(actual) is list and len(actual) == 5
                  and all(type(v) is int and 0 <= v < 2**32 for v in actual) and actual == expected)
