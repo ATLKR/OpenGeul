@@ -182,6 +182,8 @@ class StockControlTests(unittest.TestCase):
 
     def test_unmodified_original_cli_parses_stock_adapter_and_runs_all_six(self):
         module, paths = self.prepared()
+        paths = dict(paths, adapter=paths['adapter'] / '..' / paths['adapter'].name)
+        expected_adapter = paths['adapter'].resolve(strict=True)
         rows = self.f.cases(paths['adapter'], failed=True)
         output = io.StringIO()
         with patch.object(module.control.engine, 'run_case', side_effect=rows) as case, \
@@ -190,7 +192,7 @@ class StockControlTests(unittest.TestCase):
             exit_code = module.control.engine.main()
         self.assertEqual(exit_code, 1)
         self.assertEqual([call.args[2] for call in case.call_args_list], list(module.control.MODULES))
-        self.assertTrue(all(call.args[0] == paths['adapter'] and call.args[4] is False
+        self.assertTrue(all(call.args[0] == expected_adapter and call.args[4] is False
                             for call in case.call_args_list))
         self.assertEqual(self.invoke(module, 'returned', '--exit-code', str(exit_code)), 0)
         self.assertEqual(self.invoke(module, 'collect'), 0)
