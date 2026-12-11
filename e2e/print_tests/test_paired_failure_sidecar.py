@@ -66,7 +66,18 @@ LIVE_WINDOWS_POST_AST_SHA256 = '2ce031eba6fd6f3a784c49e1762f4e9ed8975a4d4631ce04
 def _ast_sha(tree):return hashlib.sha256(ast.dump(tree,include_attributes=False).encode()).hexdigest()
 
 
+def without_reviewed_wasm_pdf_search_pin(tree):
+    """Undo only the reviewed fourth proof pin for the historical AST guard."""
+    tree=copy.deepcopy(tree)
+    expected=ast.parse("shape(expected_wasm_source, ('upstream', 'namespaceHelper', 'namespacePatcher', 'pdfSearchTextPatcher'))").body[0].value
+    matches=[node for node in ast.walk(tree) if ast.dump(node)==ast.dump(expected)]
+    if len(matches)!=1:raise ValueError('Reviewed four-pin WASM proof differs')
+    matches[0].args[1].elts.pop()
+    return tree
+
+
 def without_live_diagnostic(tree):
+    tree=without_reviewed_wasm_pdf_search_pin(tree)
     if _ast_sha(tree)!=LIVE_DIAGNOSTIC_POST_AST_SHA256:raise ValueError('Unreviewed live diagnostic source')
     tree=copy.deepcopy(tree)
     expected=ast.parse('from paired_print_live_prefix import observe_live_failure').body[0]
@@ -151,6 +162,48 @@ class CurrentRendererVersionInverseTests(unittest.TestCase):
             self.assertIs(without_reviewed_current_version(name,raw),raw)
             self.assertEqual(hashlib.sha256(raw).hexdigest(),PROTECTED_LOGICAL_SHA256[name])
 
+
+
+class ReviewedWasmProofPinInverseTests(unittest.TestCase):
+    def tree(self):
+        return ast.parse((ROOT/'paired_print_diagnostic.py').read_bytes())
+
+    def pin_call(self,tree):
+        expected=ast.parse("shape(expected_wasm_source, ('upstream', 'namespaceHelper', 'namespacePatcher', 'pdfSearchTextPatcher'))").body[0].value
+        matches=[node for node in ast.walk(tree) if ast.dump(node)==ast.dump(expected)]
+        self.assertEqual(len(matches),1)
+        return matches[0]
+
+    def test_reviewed_four_pin_inverse_restores_original_live_hash_without_mutating_source(self):
+        tree=self.tree();before=ast.dump(tree)
+        restored=without_reviewed_wasm_pdf_search_pin(tree)
+        self.assertEqual(_ast_sha(restored),LIVE_DIAGNOSTIC_POST_AST_SHA256)
+        self.assertEqual(ast.dump(tree),before)
+        self.assertEqual(len(self.pin_call(tree).args[1].elts),4)
+        self.assertEqual(_ast_sha(without_live_diagnostic(tree)),LIVE_DIAGNOSTIC_PRE_AST_SHA256)
+
+    def test_missing_changed_duplicate_extra_or_reordered_pin_is_not_reviewed(self):
+        expected=('upstream','namespaceHelper','namespacePatcher','pdfSearchTextPatcher')
+        changes=(expected[:3],expected[:3]+('otherPatcher',),expected+(expected[-1],),
+                 expected+('otherPatcher',),(expected[1],expected[0],*expected[2:]),
+                 ('otherUpstream',*expected[1:]))
+        for pins in changes:
+            tree=self.tree();self.pin_call(tree).args[1].elts=[ast.Constant(value=pin)for pin in pins]
+            with self.subTest(pinCount=len(pins)),self.assertRaises(ValueError):
+                without_reviewed_wasm_pdf_search_pin(tree)
+        tree=self.tree();tree.body.append(ast.Expr(value=copy.deepcopy(self.pin_call(tree))))
+        with self.assertRaises(ValueError):without_reviewed_wasm_pdf_search_pin(tree)
+
+    def test_new_posthash_cannot_authorize_retirement_guard_changes(self):
+        raw=(ROOT/'paired_print_diagnostic.py').read_text()
+        changes=(raw.replace('start + 10, start','start + 11, start',1),
+                 raw.replace('require(descendants <= known, 15)','require(True, 15)',1))
+        for changed in changes:
+            self.assertNotEqual(changed,raw)
+            tree=ast.parse(changed);normalized=copy.deepcopy(tree)
+            self.pin_call(normalized).args[1].elts.pop()
+            with self.subTest(size=len(changed)),mock.patch(__name__+'.LIVE_DIAGNOSTIC_POST_AST_SHA256',_ast_sha(normalized)):
+                with self.assertRaises(ValueError):without_live_diagnostic(tree)
 
 
 class LivePrefixInverseTests(unittest.TestCase):
