@@ -21,6 +21,7 @@ class RetainedNativeCompareTests(unittest.TestCase):
         proto=C.CFUNCTYPE(C.c_int32,C.c_void_p,C.c_void_p,C.c_void_p,C.c_void_p)
         def native(this,left,right,out):
             state['rawCalls']+=1
+            state.setdefault('rawBudgets',[]).append(dict(probe._observed_call['providerBudget']))
             if 'matrixPair' in state:
                 hr,bits=state['matrixPair'](left,right)
             else:
@@ -308,6 +309,104 @@ class RetainedNativeCompareTests(unittest.TestCase):
         self.assertEqual(matrix['acceptanceEligible'],0)
         self.assertLess(len(__import__('json').dumps(observation)),4096)
         self.assertIs(action['success'],False)
+
+    def call_observations(self,observation):
+        rows=observation.get('callObservations')
+        self.assertIsInstance(rows,list,'Existing diagnostic call budgets/clocks were discarded')
+        self.assertEqual(len(rows),4)
+        fields={'callCode','setupComplete','providerObservedMask','providerVerifiedMask',
+            'remainingMicros','requestedMs','connectionReadbackMs','transactionReadbackMs',
+            'entered','completed','hresultObserved','hresultBits','boolObserved','boolBits',
+            'clockObservedMask','startedOffsetMicros','finishedOffsetMicros','elapsedKnown',
+            'elapsedMicros','clockClipped'}
+        for code,row in enumerate(rows,1):
+            self.assertEqual(set(row),fields)
+            self.assertTrue(all(type(v)is int and 0<=v<1<<32 for v in row.values()))
+            self.assertEqual(row['callCode'],code)
+        self.assertLess(len(__import__('json').dumps(observation).encode()),4096)
+        return rows
+
+    def test_existing_four_calls_retain_timeout_clock_and_raw_outcome_rows(self):
+        fixture,prepare=self.matrix_fixture(pair_bits=(1,1,0))
+        clock,state=fixture[4],fixture[6]
+        state['afterRaw']=lambda:setattr(clock,'now',clock.now+.125)
+        observation,state,action=self.run_failure(fixture,prepare)
+        rows=self.call_observations(observation)
+        self.assertEqual((state['rawCalls'],state['matrixReads']),(4,['point','point','root']))
+        for index,(row,budget) in enumerate(zip(rows,state['rawBudgets'])):
+            for key in ('setupComplete','remainingMicros','requestedMs','connectionReadbackMs','transactionReadbackMs'):
+                self.assertEqual(row[key],budget[key])
+            self.assertEqual((row['providerObservedMask'],row['providerVerifiedMask']),(15,3))
+            self.assertEqual((row['entered'],row['completed'],row['hresultObserved'],row['hresultBits']),(1,1,1,0))
+            self.assertEqual((row['boolObserved'],row['boolBits']),(1,(1,1,1,0)[index]))
+            self.assertEqual((row['clockObservedMask'],row['elapsedKnown'],row['elapsedMicros'],row['clockClipped']),(3,1,125000,0))
+            self.assertEqual((row['startedOffsetMicros'],row['finishedOffsetMicros']),(index*125000,(index+1)*125000))
+        self.assertIs(action['success'],False)
+        self.assertEqual((action['startedAt'],action['deadline']),(1.,6.))
+
+    def test_failed_native_hresult_retains_known_prefix_and_never_invents_bool(self):
+        fixture,prepare=self.matrix_fixture(damage='old-hr')
+        fixture[6]['afterRaw']=lambda:setattr(fixture[4],'now',1.25)
+        observation,state,_=self.run_failure(fixture,prepare)
+        rows=self.call_observations(observation)
+        self.assertEqual((state['rawCalls'],state['matrixReads']),(1,[]))
+        self.assertEqual((rows[0]['completed'],rows[0]['hresultObserved'],rows[0]['hresultBits']),(1,1,2147500037))
+        self.assertEqual((rows[0]['boolObserved'],rows[0]['boolBits']),(0,0))
+        self.assertEqual((rows[0]['elapsedKnown'],rows[0]['elapsedMicros']),(1,250000))
+        self.assertTrue(all(row['entered']==row['completed']==row['hresultObserved']==row['boolObserved']==0 for row in rows[1:]))
+
+    def test_scope_start_mutation_cannot_rebase_diagnostic_clocks(self):
+        fixture=self.fixture(raw_bool=1)
+        def mutate():
+            fixture[4].now=1.25
+            fixture[5].probe._identity_scope['startedAt']=1.1
+        fixture[6]['afterRaw']=mutate
+        observation,state,action=self.run_failure(fixture)
+        row=self.call_observations(observation)[0]
+        self.assertEqual(state['rawCalls'],1)
+        self.assertEqual((row['clockObservedMask'],row['elapsedKnown'],row['clockClipped']),(3,1,0))
+        self.assertEqual((row['startedOffsetMicros'],row['finishedOffsetMicros'],row['elapsedMicros']),(0,250000,250000))
+        self.assertNotEqual(observation['statusCode'],1)
+        self.assertIs(action['success'],False)
+        self.assertEqual(action['deadline'],6.)
+
+    def test_late_return_keeps_completed_prefix_without_inventing_a_finish_clock(self):
+        fixture=self.fixture(raw_bool=1)
+        fixture[6]['afterRaw']=lambda:setattr(fixture[4],'now',6.)
+        observation,state,_=self.run_failure(fixture)
+        first=self.call_observations(observation)[0]
+        self.assertEqual(state['rawCalls'],1)
+        self.assertEqual((first['entered'],first['completed'],first['hresultObserved']),(1,1,1))
+        self.assertEqual((first['clockObservedMask'],first['elapsedKnown'],first['elapsedMicros']),(1,0,0))
+        self.assertNotEqual(observation['statusCode'],1)
+
+    def test_unattempted_calls_remain_explicit_numeric_unknown(self):
+        observation,state,_=self.run_failure(self.fixture(profile=False))
+        rows=self.call_observations(observation)
+        self.assertEqual(state['rawCalls'],0)
+        self.assertTrue(all(all(v==0 for k,v in row.items() if k!='callCode') for row in rows))
+
+    def test_failed_fresh_pair_keeps_earlier_rows_and_leaves_later_calls_unknown(self):
+        fixture,prepare=self.matrix_fixture(pair_hr=-2147467259)
+        clock=fixture[4]
+        fixture[6]['afterRaw']=lambda:setattr(clock,'now',clock.now+.125)
+        observation,state,_=self.run_failure(fixture,prepare)
+        rows=self.call_observations(observation)
+        self.assertEqual((state['rawCalls'],state['matrixReads']),(2,['point','point','root']))
+        self.assertEqual((rows[0]['hresultBits'],rows[0]['boolObserved'],rows[0]['boolBits']),(0,1,1))
+        self.assertEqual((rows[1]['completed'],rows[1]['hresultObserved'],rows[1]['hresultBits']),(1,1,2147500037))
+        self.assertEqual((rows[1]['boolObserved'],rows[1]['boolBits'],rows[1]['elapsedKnown'],rows[1]['elapsedMicros']),(0,0,1,125000))
+        self.assertTrue(all(row['entered']==row['completed']==row['hresultObserved']==0 for row in rows[2:]))
+
+    def test_narrowed_deadline_does_not_expand_the_original_observer_scope(self):
+        fixture,prepare=self.matrix_fixture()
+        def narrow(value):
+            prepare(value);value[5].probe.deadline=2.5
+        observation,state,action=self.run_failure(fixture,narrow)
+        rows=self.call_observations(observation)
+        self.assertEqual((state['rawCalls'],state['matrixReads']),(0,[]))
+        self.assertTrue(all(row['entered']==row['completed']==row['clockObservedMask']==0 for row in rows))
+        self.assertEqual((fixture[5].probe.deadline,action['deadline']),(2.5,6.))
 
     def test_invalid_receipt_source_or_point_never_starts_fresh_uia(self):
         for damage in ('receipt-target','receipt-count','receipt-scope','generation','point','old-hr'):

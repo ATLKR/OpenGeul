@@ -3,6 +3,14 @@ import ctypes as C
 import math
 from types import SimpleNamespace
 
+def _call_observation(code):
+    return dict(callCode=code,setupComplete=0,providerObservedMask=0,providerVerifiedMask=0,
+        remainingMicros=0,requestedMs=0,connectionReadbackMs=0,transactionReadbackMs=0,
+        entered=0,completed=0,hresultObserved=0,hresultBits=0,boolObserved=0,boolBits=0,
+        clockObservedMask=0,startedOffsetMicros=0,finishedOffsetMicros=0,
+        elapsedKnown=0,elapsedMicros=0,clockClipped=0)
+
+
 def collect(probe,left,right):
     # Bits: 1 original owner verified, 2 fresh timeout verified, 4 raw HRESULT,
     # 8 S_OK out BOOL, 16 original owner verified after the extra call.
@@ -13,6 +21,8 @@ def collect(probe,left,right):
         phaseCode=0,knownMask=0,acquiredMask=0,pairAttemptMask=0,pairHresultMask=0,
         pairBoolMask=0,pairEqualMask=0,hresult0=0,hresult1=0,hresult2=0)
     value['freshMatrix']=matrix
+    calls=[_call_observation(code)for code in range(1,5)]
+    value['callObservations']=calls
     missing=object();saved=None
     class Halt(Exception):pass
     def require(condition):
@@ -58,8 +68,34 @@ def collect(probe,left,right):
         names=('_diagnostic_sink','_observed_call','_last_call_exception','provider_timeout_verified','last_foreground_snapshot')
         saved=[(name,vars(probe).get(name,missing)) for name in names]
         sink={};probe._diagnostic_sink=sink;probe._observed_call=None
+        pending_clock=None
+        def begin_call(index,now,timeout):
+            nonlocal pending_clock
+            row=calls[index]
+            for target,source,limit in (
+                    ('setupComplete','setupComplete',1),('providerObservedMask','observedMask',15),
+                    ('providerVerifiedMask','verifiedMask',3),('remainingMicros','remainingMicros',5000000),
+                    ('requestedMs','requestedMs',1250),('connectionReadbackMs','connectionReadbackMs',1250),
+                    ('transactionReadbackMs','transactionReadbackMs',1250)):
+                number=timeout.get(source)
+                if type(number)is int and 0<=number<=limit:row[target]=number
+            row.update(entered=1,clockObservedMask=1,
+                startedOffsetMicros=int((now-anchor['startedAt'])*1000000))
+            pending_clock=(row,now)
         def budget():
+            nonlocal pending_clock
             now=probe.clock()
+            # Reuse this existing clock read, never another provider query or
+            # clock. The interval includes return bookkeeping; it is not a
+            # measurement isolated to the SDK call. Missing endpoints stay unknown.
+            if pending_clock is not None and pending_clock[0]['completed']:
+                row,started=pending_clock;pending_clock=None
+                if type(now)in(int,float) and math.isfinite(now):
+                    offset=now-anchor['startedAt'];elapsed=now-started
+                    row.update(clockObservedMask=row['clockObservedMask']|2,
+                        finishedOffsetMicros=int(max(0,min(5,offset))*1000000),
+                        clockClipped=int(not 0<=offset<=5 or not 0<=elapsed<=5))
+                    if elapsed>=0:row.update(elapsedKnown=1,elapsedMicros=int(min(5,elapsed)*1000000))
             require(type(now) in (int,float) and math.isfinite(now)
                 and probe.deadline==deadline and scope['startedAt']<=now<deadline
                 and not probe._provider_pending() and not getattr(probe,'_provider_closed',False)
@@ -119,10 +155,14 @@ def collect(probe,left,right):
                 and 2*timeout['requestedMs']<(deadline-now)*1000 and probe.provider_timeout_verified is True)
             value['observedMask']|=2;out=C.c_int32()
             value['phaseCode']=3;value['nativeAttempted']=1
-            hr=sdk.call('compare',client,left,right,C.byref(out))
+            begin_call(0,now,timeout)
+            hr=sdk.call('compare',client,left,right,C.byref(out));calls[0]['completed']=1
             require(type(hr) is int and -(1<<31)<=hr<1<<31)
             value.update(nativeReturned=1,hresultBits=hr&0xffffffff);value['observedMask']|=4
-            if hr==0:value.update(outBoolBits=out.value&0xffffffff);value['observedMask']|=8
+            calls[0].update(hresultObserved=1,hresultBits=hr&0xffffffff)
+            if hr==0:
+                value.update(outBoolBits=out.value&0xffffffff);value['observedMask']|=8
+                calls[0].update(boolObserved=1,boolBits=out.value&0xffffffff)
             return hr
         # Reuse the original timeout/entry/return wrapper without its lazy
         # _ensure_provider path: observation may never create another client.
@@ -214,9 +254,11 @@ def collect(probe,left,right):
                             and 2*timeout['requestedMs']<(deadline-now)*1000 and probe.provider_timeout_verified is True)
                         timeout_anchor=dict(timeout)
                         out=C.c_int32();matrix['pairAttemptMask']|=1<<index
-                        hr=sdk.call('compare',client,first_arg,second_arg,C.byref(out))
+                        begin_call(index+1,now,timeout)
+                        hr=sdk.call('compare',client,first_arg,second_arg,C.byref(out));calls[index+1]['completed']=1
                         require(type(hr)is int and -(1<<31)<=hr<1<<31)
                         matrix['pairHresultMask']|=1<<index;matrix['hresult'+str(index)]=hr&0xffffffff
+                        calls[index+1].update(hresultObserved=1,hresultBits=hr&0xffffffff)
                         source_budget()
                         require(probe._observed_call is observed and observed.get('apiCode')==5
                             and observed.get('phaseCode')==2 and observed.get('calleeEntered') is True
@@ -224,6 +266,7 @@ def collect(probe,left,right):
                             and all(type(timeout[k])is type(saved) and timeout[k]==saved for k,saved in timeout_anchor.items())
                             and probe.provider_timeout_verified is True and hr==0)
                         matrix['pairBoolMask']|=1<<index
+                        calls[index+1].update(boolObserved=1,boolBits=out.value&0xffffffff)
                         if out.value:matrix['pairEqualMask']|=1<<index
                     read(5,compare_pair)
                 matrix['phaseCode']=4;require(owner()==before);source_budget()
