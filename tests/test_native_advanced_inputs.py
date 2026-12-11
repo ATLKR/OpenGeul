@@ -38,7 +38,7 @@ class NativeAdvancedInputTests(unittest.TestCase):
         self.assertEqual(len(self.advanced),14)
         self.browser={**{'e2e-fixtures/advanced-owned/'+n:v for n,v in self.advanced.items()},
             **{'e2e-fixtures/'+n:b'owned unused baseline'for n in ('basic.hwp','basic.hwpx','blank.hwp','blank.hwpx','invalid.hwpx','missing-font.hwp','missing-font.hwpx','paragraphs.hwp','paragraphs.hwpx','unicode.hwp','unicode.hwpx')},
-            **{'hop/apps/studio-host/dist/'+n:b'owned unused browser dist'for n in ('index.html','favicon.ico','opengeul.ico','images/icon_small_ko.svg','images/icon_small_ko_dark.svg','assets/index-abcdef12.js','assets/index-abcdef12.css','assets/dist-js-abcdef12.js','assets/form-action-worker-abcdef12.js','assets/rhwp_bg-abcdef12.wasm','assets/webviewWindow-abcdef12.js')}}
+            **{'hop/apps/studio-host/dist/'+n:b'owned unused browser dist'for n in ('index.html','favicon.ico','opengeul.ico','images/icon_small_ko.svg','images/icon_small_ko_dark.svg','assets/index-abcdef12.js','assets/index-abcdef12.css','assets/main-abcdef12.js','assets/main-abcdef12.css','assets/event-abcdef12.js','assets/dist-js-abcdef12.js','assets/form-action-worker-abcdef12.js','assets/rhwp_bg-abcdef12.wasm','assets/webviewWindow-abcdef12.js')}}
         self.run=copy.deepcopy(self.context.run);self.producer={**self.context.job,'name':'wasm'}
         self.archives={67:self.zip(self.browser),68:self.zip(self.wasm_files)}
         self.artifacts={i:{**self.context.artifact,'id':i,'name':('opengeul-browser-inputs-'if i==67 else 'opengeul-wasm-')+'123'}for i in self.archives}
@@ -160,9 +160,28 @@ class NativeAdvancedInputTests(unittest.TestCase):
         try:admitted=self.module().zip_members(self.zip(self.browser),browser=True)
         except ValueError:self.fail('Current pinned browser worker was rejected before input staging')
         with admitted as archive:
-            self.assertEqual(len(archive.infolist()),36)
+            self.assertEqual(len(archive.infolist()),39)
+            self.assertEqual(sum(name.startswith('hop/apps/studio-host/dist/')for name in archive.namelist()),14)
             self.assertEqual(set(archive.namelist()),set(self.browser))
             self.assertIn('hop/apps/studio-host/dist/assets/form-action-worker-abcdef12.js',archive.namelist())
+
+    def test_current_split_frontend_roles_are_all_required_once(self):
+        prefix='hop/apps/studio-host/dist/'
+        for role in ('assets/main-abcdef12.js','assets/main-abcdef12.css','assets/event-abcdef12.js'):
+            duplicate='assets/main-abcdefgh.js' if role.startswith('assets/event-') else 'assets/event-abcdefgh.js'
+            for replacement in (None,'assets/foreign-abcdef12.js',duplicate):
+                with self.subTest(role=role,replacement=replacement):
+                    files=dict(self.browser);raw=files.pop(prefix+role)
+                    if replacement is not None:files[prefix+replacement]=raw
+                    with self.assertRaises(ValueError):self.module().zip_members(self.zip(files),browser=True)
+
+    def test_legacy_layout_without_current_i18n_split_is_not_admitted(self):
+        old={name:raw for name,raw in self.browser.items()if name not in {
+            'hop/apps/studio-host/dist/assets/main-abcdef12.js',
+            'hop/apps/studio-host/dist/assets/main-abcdef12.css',
+            'hop/apps/studio-host/dist/assets/event-abcdef12.js'}}
+        self.assertEqual(len(old),36)
+        with self.assertRaises(ValueError):self.module().zip_members(self.zip(old),browser=True)
 
     def test_old_event_and_foreign_worker_names_cannot_replace_the_current_role(self):
         worker='hop/apps/studio-host/dist/assets/form-action-worker-abcdef12.js'
@@ -176,7 +195,7 @@ class NativeAdvancedInputTests(unittest.TestCase):
     def test_worker_inventory_rejects_missing_extra_case_alias_and_duplicate_members(self):
         worker='hop/apps/studio-host/dist/assets/form-action-worker-abcdef12.js'
         missing=dict(self.browser);missing.pop(worker)
-        for files in (missing,{**self.browser,'hop/apps/studio-host/dist/assets/event-abcdef12.js':b'foreign'}):
+        for files in (missing,{**self.browser,'hop/apps/studio-host/dist/assets/event-abcdefgh.js':b'foreign'}):
             with self.subTest(memberCount=len(files)),self.assertRaises(ValueError):
                 self.module().zip_members(self.zip(files),browser=True)
         original=list(self.browser.items())

@@ -27,7 +27,11 @@ BROWSER_BASELINE=NATIVE_NAMES|{'paragraphs.hwp'}
 DIST_STATIC=frozenset(('index.html','favicon.ico','opengeul.ico','images/icon_small_ko.svg','images/icon_small_ko_dark.svg'))
 DIST_DYNAMIC=(r'assets/dist-js-[A-Za-z0-9_-]{8}\.js',r'assets/form-action-worker-[A-Za-z0-9_-]{8}\.js',
     r'assets/index-[A-Za-z0-9_-]{8}\.js',r'assets/index-[A-Za-z0-9_-]{8}\.css',
+    r'assets/main-[A-Za-z0-9_-]{8}\.js',r'assets/main-[A-Za-z0-9_-]{8}\.css',
+    r'assets/event-[A-Za-z0-9_-]{8}\.js',
     r'assets/rhwp_bg-[A-Za-z0-9_-]{8}\.wasm',r'assets/webviewWindow-[A-Za-z0-9_-]{8}\.js')
+DIST_COUNT=len(DIST_STATIC)+len(DIST_DYNAMIC)
+BROWSER_COUNT=len(ADVANCED_FILES)+len(BROWSER_BASELINE)+DIST_COUNT
 STAGES=frozenset(('boundary','native-boundary','native-source','native-input-binding','local-wasm','source-run',
     'wasm-producer','artifact-list','browser-archive','wasm-archive','original-wasm','owned-inputs',
     'native-baseline','publish-owned','publish-receipt'))
@@ -86,7 +90,7 @@ def fetch(name,binding,run,producer,artifacts,backend,pr):
 
 def zip_members(raw,*,browser):
     z=zipfile.ZipFile(io.BytesIO(raw));entries=z.infolist();cap=MAX_BROWSER_EXPANDED if browser else 32*1024*1024
-    need(len(entries)==(36 if browser else 7) and sum(e.file_size for e in entries)<=cap,'Unexpected ZIP inventory or expansion size')
+    need(len(entries)==(BROWSER_COUNT if browser else 7) and sum(e.file_size for e in entries)<=cap,'Unexpected ZIP inventory or expansion size')
     aliases=set();names=set()
     for e in entries:
         name=e.filename;parts=name.split('/');kind=stat.S_IFMT(e.external_attr>>16)
@@ -101,9 +105,9 @@ def zip_members(raw,*,browser):
         selected={'e2e-fixtures/advanced-owned/'+n for n in ADVANCED_FILES}
         baselines={'e2e-fixtures/'+n for n in BROWSER_BASELINE}
         prefix='hop/apps/studio-host/dist/';dist={n[len(prefix):]for n in names if n.startswith(prefix)}
-        need(selected|baselines<=names and len(dist)==11 and DIST_STATIC<=dist,'Unknown browser input inventory')
+        need(selected|baselines<=names and len(dist)==DIST_COUNT and DIST_STATIC<=dist,'Unknown browser input inventory')
         dynamic=dist-DIST_STATIC
-        need(len(dynamic)==6 and all(sum(bool(re.fullmatch(pattern,n))for n in dynamic)==1 for pattern in DIST_DYNAMIC)
+        need(len(dynamic)==len(DIST_DYNAMIC) and all(sum(bool(re.fullmatch(pattern,n))for n in dynamic)==1 for pattern in DIST_DYNAMIC)
              and names==selected|baselines|{prefix+n for n in dist},'Unknown browser distribution member')
     else:need(names==set(wasm_artifacts.FILES)|{'OPEN_GEUL_WASM.json'},'WASM input must have exactly six payload files and its manifest')
     need(z.testzip()is None,'Original ZIP CRC differs')
