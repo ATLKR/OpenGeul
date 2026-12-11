@@ -52,6 +52,17 @@ def collect(probe,left,right):
             and call.get('callCompleted') is True and call.get('failed') is False and call.get('phaseCode')==4
             and type(rows) is list and 1<=len(rows)<=21 and type(rows[-1]) is dict
             and rows[-1].get('areSame') is False and rows[-1].get('samePythonObject') is True)
+        priority=getattr(probe,'_native_point_profile_version',1)==4
+        if priority:
+            primary=comparison.get('nativeComparison')
+            expected=dict(schemaVersion=1,abiVerified=1,sourceScopeUnchanged=1,actualCalls=1,
+                callReturned=1,hresultObserved=1,hresult=0,boolObserved=1,boolBits=0)
+            require(type(probe._native_point_profile_version) is int
+                and left is refs.get('file') and rows[-1].get('roleCode')==1
+                and type(rows[-1].get('roleCode')) is int and type(primary) is dict
+                and primary.keys()==expected.keys()
+                and all(type(primary[k]) is int and primary[k]==v for k,v in expected.items()))
+            value['schemaVersion']=2
         binding=scope.get('binding');deadline=probe.deadline
         require(type(binding) is dict and set(binding)=={'document','parent','child','officePid'}
             and all(type(n) is int and 0<n<1<<64 for n in binding.values())
@@ -173,15 +184,14 @@ def collect(probe,left,right):
                 value.update(outBoolBits=out.value&0xffffffff);value['observedMask']|=8
                 calls[0].update(boolObserved=1,boolBits=out.value&0xffffffff)
             return hr
-        # Reuse the original timeout/entry/return wrapper without its lazy
-        # _ensure_provider path: observation may never create another client.
-        probe._observed_call=probe._call_record(5)
-        probe._call(native)
-        value['phaseCode']=4;require(owner()==before);budget()
-        value['observedMask']|=16;value.update(statusCode=1,phaseCode=5)
-        # This prefix is deliberately separate from the original observation.
-        # No query follows a failed native HRESULT, and no result permits input.
-        if value['observedMask']&8:
+        def retained_self():
+            # Reuse the original wrapper without its client-creating path.
+            probe._observed_call=probe._call_record(5)
+            hr=probe._call(native)
+            if priority:budget();require(hr==0)
+            value['phaseCode']=4;require(owner()==before);budget()
+            value['observedMask']|=16;value.update(statusCode=1,phaseCode=5)
+        def fresh_matrix():
             try:
                 from owned_native_menu import _comparison_proof
                 from suite_window_activation import Point
@@ -251,7 +261,9 @@ def collect(probe,left,right):
                 require(type(hwnd)is int and -(1<<31)<=hwnd<1<<32
                     and (hwnd&0xffffffff if hwnd<0 else hwnd)==binding['child'])
                 matrix['knownMask']|=4;matrix['phaseCode']=3
-                for index,(first_arg,second_arg) in enumerate(((left,first),(first,second),(first,root))):
+                pairs=((left,first),(first,second),(first,root))
+                for index in ((1,2,0) if priority else (0,1,2)):
+                    first_arg,second_arg=pairs[index]
                     def compare_pair():
                         now=source_budget();observed=probe._observed_call;timeout=observed.get('providerBudget')
                         require(type(observed)is dict and observed.get('apiCode')==5
@@ -281,6 +293,13 @@ def collect(probe,left,right):
                 matrix['phaseCode']=4;require(owner()==before);source_budget()
                 matrix['knownMask']|=8;matrix.update(statusCode=1,phaseCode=5)
             except BaseException:matrix['statusCode']=2
+        if priority:
+            fresh_matrix()
+            require(matrix['statusCode']==1)
+            retained_self()
+        else:
+            retained_self()
+            if value['observedMask']&8:fresh_matrix()
     except BaseException:
         value['statusCode']=2
     finally:

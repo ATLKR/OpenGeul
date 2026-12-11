@@ -32,6 +32,7 @@ class SaveBackend:
 
 class SaveDiagnosticsTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(os, 'environ', {}))
         self.worker = importlib.import_module('office_worker')
         self.session_module = importlib.import_module('session')
         self.dispatch_module = importlib.import_module('dispatch')
@@ -223,6 +224,55 @@ class SaveDiagnosticsTests(unittest.TestCase):
         self.assertTrue(all(type(r['details']['requestId']) is int for r in records))
         self.assertLessEqual(next(self.evidence.glob('worker-save-*.jsonl')).stat().st_size, 256 * 4096)
         self.assertEqual(201, len(self.backend.calls))
+
+    def test_hwp_dispatch_tap_has_only_the_constant_code_and_preserves_save_receipts(self):
+        events = [];observed = []
+        def receive(*args):
+            events.append(args)
+            if args == ('new', 'hwp'):observed.append(self.records()[-1])
+        router = self.dispatch_module.DispatchRouter(receive)
+        for name in ('.uno:Save', self.dispatch_module.HWP_NEW_URL, '.uno:SaveAs'):
+            router.dispatch(SimpleNamespace(Complete=name), (object(),))
+        records = self.records()
+        self.assertEqual(events, [('save',), ('new', 'hwp'), ('saveAs',)])
+        self.assertEqual([r['sequence'] for r in records], [1, 2, 3])
+        self.assertEqual(records[1]['event'], 'suite.nativeHwpDispatch')
+        self.assertEqual(records[1]['stage'], 'received')
+        self.assertEqual(records[1]['details'], {'commandCode': 1})
+        self.assertEqual(observed, [records[1]])
+        self.assertIs(type(records[1]['details']['commandCode']), int)
+        self.assertEqual([r['details']['receiptSequence'] for r in (records[0], records[2])], [1, 2])
+        self.assertEqual(router.save_receipt_sequence, 2)
+
+    def test_oversized_save_attempts_and_hwp_tap_share_the_original_sequence_budget(self):
+        self.assertTrue(self.request('x' * 20000)['ok'])
+        self.assertFalse(self.evidence.exists())
+        events = []
+        self.dispatch_module.DispatchRouter(lambda *args: events.append(args)).dispatch(
+            SimpleNamespace(Complete=self.dispatch_module.HWP_NEW_URL), ())
+        records = self.records()
+        self.assertEqual(events, [('new', 'hwp')])
+        self.assertEqual([(r['sequence'], r['event'], r['details']) for r in records],
+                         [(3, 'suite.nativeHwpDispatch', {'commandCode': 1})])
+
+    def test_hwp_tap_keeps_the_existing_opt_in_and_shared_record_budget(self):
+        events = []
+        router = self.dispatch_module.DispatchRouter(lambda *args: events.append(args))
+        hwp = SimpleNamespace(Complete=self.dispatch_module.HWP_NEW_URL)
+        with patch.object(os, 'environ', {}):router.dispatch(hwp, ())
+        self.assertFalse(self.evidence.exists())
+        for _ in range(257):router.dispatch(hwp, ())
+        router.dispatch(SimpleNamespace(Complete='.uno:Save'), ())
+        self.assertEqual(router.save_receipt_sequence, 1)
+        self.assertEqual(len(events), 259)
+        records = self.records()
+        self.assertEqual(len(records), 256)
+        self.assertEqual([r['sequence'] for r in records], list(range(1, 257)))
+        self.assertTrue(all(r['event'] == 'suite.nativeHwpDispatch' and
+                            r['details'] == {'commandCode': 1} for r in records))
+        raw = next(self.evidence.glob('worker-save-*.jsonl')).read_bytes()
+        self.assertTrue(all(len(line) + 1 <= 4096 for line in raw.splitlines()))
+        self.assertLessEqual(len(raw), 256 * 4096)
 
 
 if __name__ == '__main__':

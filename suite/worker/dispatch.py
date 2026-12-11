@@ -1,6 +1,6 @@
 """Route native document-management actions back to the owning Suite form."""
 from session import FACTORIES
-from save_diagnostics import trace_native_dispatch
+from save_diagnostics import trace_native_dispatch, trace_native_hwp_dispatch
 
 FACTORY_MODULES = {factory: module for module, factory in FACTORIES.items()}
 
@@ -37,6 +37,8 @@ class DispatchRouter:
         name = url.Complete.split('?', 1)[0]
         if name.startswith(PRODUCT_PROTOCOL):
             if url.Complete == HWP_NEW_URL:
+                try:trace_native_hwp_dispatch()
+                except BaseException:pass
                 self.on_command('new', 'hwp')
             return
         if name.startswith('private:factory/'):

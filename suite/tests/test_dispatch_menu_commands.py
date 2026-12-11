@@ -1,5 +1,6 @@
 """Native document-menu commands retain the existing Suite command owner."""
 import importlib.util
+import os
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -25,6 +26,9 @@ class NativeProvider:
 
 
 class DispatchMenuCommandsTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(os, 'environ', {}))
+
     def router(self, module='writer'):
         events = []
         router = dispatch.DispatchRouter(
@@ -125,6 +129,44 @@ class DispatchMenuCommandsTests(unittest.TestCase):
                 self.assertIs(states[0].IsEnabled, False)
         self.assertEqual(events, [])
         self.assertEqual(native.calls, [])
+
+    def test_exact_hwp_dispatch_taps_before_the_original_command_without_arguments(self):
+        order = []
+        router = dispatch.DispatchRouter(lambda *args: order.append(('command', args)))
+        with patch.object(dispatch, 'trace_native_hwp_dispatch',
+                          side_effect=lambda: order.append(('trace', ()))) as tap:
+            router.dispatch(SimpleNamespace(Complete=dispatch.HWP_NEW_URL), object())
+        self.assertEqual(order, [('trace', ()), ('command', ('new', 'hwp'))])
+        tap.assert_called_once_with()
+        self.assertEqual(router.save_receipt_sequence, 0)
+
+    def test_hwp_tap_does_not_observe_unknown_query_or_other_native_commands(self):
+        router, _, events = self.router()
+        with patch.object(dispatch, 'trace_native_hwp_dispatch') as tap:
+            for name in (dispatch.HWP_NEW_URL + '?ignored', dispatch.HWP_NEW_URL + '/other',
+                         dispatch.PRODUCT_PROTOCOL + 'unknown', '.uno:Save', 'private:factory/swriter'):
+                router.dispatch(SimpleNamespace(Complete=name), ())
+        tap.assert_not_called()
+        self.assertEqual(events, [('save', 'writer'), ('new', 'writer')])
+
+    def test_failed_hwp_observation_preserves_the_command_and_its_original_exception(self):
+        class SyntheticFailure(BaseException):
+            def __str__(self):raise AssertionError('Exception text read')
+            def __repr__(self):raise AssertionError('Exception representation read')
+        for fails in (False, True):
+            with self.subTest(commandFails=fails):
+                events = [];primary = SyntheticFailure()
+                def receive(*args):
+                    events.append(args)
+                    if fails:raise primary
+                router = dispatch.DispatchRouter(receive)
+                with patch.object(dispatch, 'trace_native_hwp_dispatch', side_effect=SyntheticFailure()):
+                    if fails:
+                        with self.assertRaises(SyntheticFailure) as caught:
+                            router.dispatch(SimpleNamespace(Complete=dispatch.HWP_NEW_URL), ())
+                        self.assertIs(caught.exception, primary)
+                    else:router.dispatch(SimpleNamespace(Complete=dispatch.HWP_NEW_URL), ())
+                self.assertEqual(events, [('new', 'hwp')])
 
     def test_quit_and_exit_request_suite_exit_from_the_current_module(self):
         for module in dispatch.FACTORIES:

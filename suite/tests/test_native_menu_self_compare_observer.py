@@ -1,5 +1,6 @@
 """Synthetic real-controller/SDK comparison observation; no Windows COM or input."""
 import copy
+import _thread
 import ctypes as C
 import importlib
 from pathlib import Path
@@ -20,6 +21,11 @@ class RetainedNativeCompareTests(unittest.TestCase):
         sdk=abi.SdkAbi(**spec);state=dict(rawCalls=0,inRole=False,thread=17,rawBool=raw_bool,rawHr=raw_hr)
         proto=C.CFUNCTYPE(C.c_int32,C.c_void_p,C.c_void_p,C.c_void_p,C.c_void_p)
         def native(this,left,right,out):
+            if state.get('primaryTyped'):
+                state['primaryTypedCalls']=state.get('primaryTypedCalls',0)+1
+                state['primaryTyped']=False
+                C.cast(out,C.POINTER(C.c_int32))[0]=0
+                return 0
             state['rawCalls']+=1
             state.setdefault('rawBudgets',[]).append(dict(probe._observed_call['providerBudget']))
             if 'matrixPair' in state:
@@ -77,9 +83,12 @@ class RetainedNativeCompareTests(unittest.TestCase):
         b.native.engine['handleValue']=9
         original_role=probe._role
         def role(element):
+            if 'beforeRole' in state and not state.get('prepared'):
+                state['prepared']=True;state['beforeRole']()
             state['inRole']=True
+            state['primaryTyped']=state.get('realPrimary',False)
             try:return original_role(element)
-            finally:state['inRole']=False
+            finally:state['inRole']=False;state['primaryTyped']=False
         probe._role=role
         state['keepalive']=(callback,table,obj,client,Node,abi,spec)
         return m,api,process,record,clock,b,state
@@ -237,7 +246,7 @@ class RetainedNativeCompareTests(unittest.TestCase):
         m,api,process,record,clock,b,state=fixture
         original_collect=importlib.import_module('native_menu_self_compare_observer').collect
         state['matrixReads']=[];state['matrixPairs']=[]
-        def prepare(unused):
+        def prepare():
             probe=b.probe;scope=probe._identity_scope;binding=scope['binding']
             probe._native_point_profile_version=4
             selected=object();probe.source_selection=probe._source_bound_selection=selected
@@ -253,11 +262,8 @@ class RetainedNativeCompareTests(unittest.TestCase):
                 inputCallAttempts=1,requestedInputs=2,insertedInputs=2,clickCompleted=True)
             probe._source_input_receipt=receipt;probe._source_input_use_code=3
             old=probe._identity_refs['file'];old_value=old.value
-            calls=0
             def pair(left,right):
-                nonlocal calls
-                calls+=1
-                if calls==1:return state['rawHr'],state['rawBool']
+                if left==right:return state['rawHr'],state['rawBool']
                 state['matrixPairs'].append((left==old_value,state['nodeRoles'].get(left),state['nodeRoles'].get(right)))
                 if damage=='late-pair':clock.now=6.
                 if damage=='generation-pair':probe._source_generation_binding['engineCreationTime']+=1
@@ -267,7 +273,8 @@ class RetainedNativeCompareTests(unittest.TestCase):
                     elif mutation=='timeout-content':probe._observed_call['providerBudget']['setupComplete']=True
                     elif mutation=='timeout-key':probe._observed_call['providerBudget']['syntheticExtra']=1
                     else:probe.provider_timeout_verified=False
-                return pair_hr,pair_bits[len(state['matrixPairs'])-1]
+                index=0 if left==old_value else 2 if state['nodeRoles'].get(right)=='peer' else 1
+                return pair_hr,pair_bits[index]
             state['matrixPair']=pair
             original_point=probe.provider_client.ElementFromPoint
             def point(value):
@@ -290,15 +297,19 @@ class RetainedNativeCompareTests(unittest.TestCase):
             def root(hwnd):
                 state['matrixReads'].append('root');return original_root(hwnd)
             probe.provider_client.ElementFromHandle=root
+        state['realPrimary']=True;state['beforeRole']=prepare
+        self.enterContext(patch.object(_thread,'get_native_id',lambda:17))
+        def after_primary(unused):
+            probe=b.probe;receipt=probe._source_input_receipt
+            for name in ('_role','_chrome','_fresh_proof','_fresh_proof_with_refs','discover_file','_ensure_provider'):
+                setattr(probe,name,lambda *a,**k:(_ for _ in ()).throw(AssertionError('Recursive or creating helper forbidden')))
             if damage=='receipt-target':receipt['target']='save'
             elif damage=='receipt-count':receipt['insertedInputs']=1
             elif damage=='receipt-scope':receipt['snapshots'][0]['identityProof']['scope']['deadline']-=.1
             elif damage=='generation':probe._source_generation_binding['engineCreationTime']+=1
             elif damage=='point':receipt['chosenPhysicalPoint']=[400,400]
             elif damage=='old-hr':state['rawHr']=-2147467259
-            for name in ('_role','_chrome','_fresh_proof','_fresh_proof_with_refs','discover_file','_ensure_provider'):
-                setattr(probe,name,lambda *a,**k:(_ for _ in ()).throw(AssertionError('Recursive or creating helper forbidden')))
-        return fixture,prepare
+        return fixture,after_primary
 
     def test_matrix_uses_actual_primitives_and_typed_three_pairs_without_rebasing(self):
         fixture,prepare=self.matrix_fixture()
@@ -308,7 +319,9 @@ class RetainedNativeCompareTests(unittest.TestCase):
         self.assertEqual((matrix['statusCode'],matrix['pairAttemptMask'],matrix['pairHresultMask'],
             matrix['pairBoolMask'],matrix['pairEqualMask']),(1,7,7,7,2))
         self.assertEqual((state['rawCalls'],state['matrixReads']),(4,['point','point','root']))
-        self.assertEqual(state['matrixPairs'],[(True,'file','file'),(False,'file','file'),(False,'file','peer')])
+        self.assertEqual(state['matrixPairs'],[(False,'file','file'),(False,'file','peer'),(True,'file','file')])
+        self.assertEqual(state['primaryTypedCalls'],1)
+        self.assertEqual(observation['schemaVersion'],2)
         self.assertEqual(matrix['acceptanceEligible'],0)
         self.assertLess(len(__import__('json').dumps(observation)),4096)
         self.assertIs(action['success'],False)
@@ -336,12 +349,13 @@ class RetainedNativeCompareTests(unittest.TestCase):
         observation,state,action=self.run_failure(fixture,prepare)
         rows=self.call_observations(observation)
         self.assertEqual((state['rawCalls'],state['matrixReads']),(4,['point','point','root']))
-        for index,(row,budget) in enumerate(zip(rows,state['rawBudgets'])):
+        ordered=[rows[index]for index in (2,3,1,0)]
+        for index,(row,budget) in enumerate(zip(ordered,state['rawBudgets'])):
             for key in ('setupComplete','remainingMicros','requestedMs','connectionReadbackMs','transactionReadbackMs'):
                 self.assertEqual(row[key],budget[key])
             self.assertEqual((row['providerObservedMask'],row['providerVerifiedMask']),(15,3))
             self.assertEqual((row['entered'],row['completed'],row['hresultObserved'],row['hresultBits']),(1,1,1,0))
-            self.assertEqual((row['boolObserved'],row['boolBits']),(1,(1,1,1,0)[index]))
+            self.assertEqual((row['boolObserved'],row['boolBits']),(1,(1,0,1,1)[index]))
             self.assertEqual((row['clockObservedMask'],row['elapsedKnown'],row['elapsedMicros'],row['clockClipped']),(3,1,125000,0))
             self.assertEqual((row['startedOffsetMicros'],row['finishedOffsetMicros']),(index*125000,(index+1)*125000))
         self.assertIs(action['success'],False)
@@ -349,14 +363,15 @@ class RetainedNativeCompareTests(unittest.TestCase):
 
     def test_failed_native_hresult_retains_known_prefix_and_never_invents_bool(self):
         fixture,prepare=self.matrix_fixture(damage='old-hr')
-        fixture[6]['afterRaw']=lambda:setattr(fixture[4],'now',1.25)
+        fixture[6]['afterRaw']=lambda:setattr(fixture[4],'now',fixture[4].now+.25)
         observation,state,_=self.run_failure(fixture,prepare)
         rows=self.call_observations(observation)
-        self.assertEqual((state['rawCalls'],state['matrixReads']),(1,[]))
+        self.assertEqual((state['rawCalls'],state['matrixReads']),(4,['point','point','root']))
         self.assertEqual((rows[0]['completed'],rows[0]['hresultObserved'],rows[0]['hresultBits']),(1,1,2147500037))
         self.assertEqual((rows[0]['boolObserved'],rows[0]['boolBits']),(0,0))
         self.assertEqual((rows[0]['elapsedKnown'],rows[0]['elapsedMicros']),(1,250000))
-        self.assertTrue(all(row['entered']==row['completed']==row['hresultObserved']==row['boolObserved']==0 for row in rows[1:]))
+        self.assertEqual(observation['freshMatrix']['statusCode'],1)
+        self.assertEqual(observation['freshMatrix']['pairBoolMask'],7)
 
     def test_scope_start_mutation_cannot_rebase_diagnostic_clocks(self):
         fixture=self.fixture(raw_bool=1)
@@ -395,11 +410,11 @@ class RetainedNativeCompareTests(unittest.TestCase):
         fixture[6]['afterRaw']=lambda:setattr(clock,'now',clock.now+.125)
         observation,state,_=self.run_failure(fixture,prepare)
         rows=self.call_observations(observation)
-        self.assertEqual((state['rawCalls'],state['matrixReads']),(2,['point','point','root']))
-        self.assertEqual((rows[0]['hresultBits'],rows[0]['boolObserved'],rows[0]['boolBits']),(0,1,1))
-        self.assertEqual((rows[1]['completed'],rows[1]['hresultObserved'],rows[1]['hresultBits']),(1,1,2147500037))
-        self.assertEqual((rows[1]['boolObserved'],rows[1]['boolBits'],rows[1]['elapsedKnown'],rows[1]['elapsedMicros']),(0,0,1,125000))
-        self.assertTrue(all(row['entered']==row['completed']==row['hresultObserved']==0 for row in rows[2:]))
+        self.assertEqual((state['rawCalls'],state['matrixReads']),(1,['point','point','root']))
+        self.assertEqual((rows[2]['completed'],rows[2]['hresultObserved'],rows[2]['hresultBits']),(1,1,2147500037))
+        self.assertEqual((rows[2]['boolObserved'],rows[2]['boolBits'],rows[2]['elapsedKnown'],rows[2]['elapsedMicros']),(0,0,1,125000))
+        self.assertTrue(all(rows[i]['entered']==rows[i]['completed']==rows[i]['hresultObserved']==0 for i in (0,1,3)))
+        self.assertEqual((observation['nativeAttempted'],observation['freshMatrix']['pairAttemptMask']),(0,2))
 
     def test_narrowed_deadline_does_not_expand_the_original_observer_scope(self):
         fixture,prepare=self.matrix_fixture()
@@ -412,12 +427,12 @@ class RetainedNativeCompareTests(unittest.TestCase):
         self.assertEqual((fixture[5].probe.deadline,action['deadline']),(2.5,6.))
 
     def test_invalid_receipt_source_or_point_never_starts_fresh_uia(self):
-        for damage in ('receipt-target','receipt-count','receipt-scope','generation','point','old-hr'):
+        for damage in ('receipt-target','receipt-count','receipt-scope','generation','point'):
             with self.subTest(damage=damage):
                 fixture,prepare=self.matrix_fixture(damage=damage)
                 observation,state,_=self.run_failure(fixture,prepare)
                 self.assertEqual(state['matrixReads'],[])
-                self.assertEqual(state['rawCalls'],1)
+                self.assertEqual(state['rawCalls'],0)
                 self.assertNotEqual(observation['freshMatrix']['statusCode'],1)
 
     def test_matrix_error_expiry_and_foreign_metadata_preserve_unknown_prefix(self):
@@ -455,7 +470,117 @@ class RetainedNativeCompareTests(unittest.TestCase):
                     observation,state,_=self.run_failure(fixture,prepare)
                     matrix=observation['freshMatrix']
                     self.assertEqual((matrix['statusCode'],len(state['matrixPairs'])),(2,ordinal))
-                    self.assertEqual(matrix['pairBoolMask'],(1<<(ordinal-1))-1)
+                    self.assertEqual(matrix['pairBoolMask'],(0,2,6)[ordinal-1])
                     self.assertEqual(matrix['knownMask']&8,0)
+
+    def test_priority_requires_the_exact_original_typed_file_false_witness(self):
+        for damage in ('missing','extra','bool-type','true','hresult','role','ref'):
+            with self.subTest(damage=damage):
+                fixture,prepare=self.matrix_fixture()
+                def corrupt(value):
+                    prepare(value);probe=value[5].probe
+                    comparison=probe.interop['lastComparison'];primary=comparison['nativeComparison']
+                    if damage=='missing':comparison.pop('nativeComparison')
+                    elif damage=='extra':primary['unexpected']=0
+                    elif damage=='bool-type':primary['actualCalls']=True
+                    elif damage=='true':primary['boolBits']=1
+                    elif damage=='hresult':primary['hresult']=-2147467259
+                    elif damage=='role':
+                        row=probe.interop['lastRoleComparisons'][-1];row['roleCode']=2
+                        return lambda:row.update(roleCode=1)
+                    else:probe._identity_refs['file']=probe._identity_refs['bar']
+                observation,state,_=self.run_failure(fixture,corrupt)
+                self.assertEqual((state['primaryTypedCalls'],state['rawCalls'],state['matrixReads']),(1,0,[]))
+                self.assertEqual((observation['nativeAttempted'],observation['freshMatrix']['pairAttemptMask']),(0,0))
+
+    def test_each_failed_or_throwing_call_stops_all_later_provider_observation(self):
+        for ordinal in (1,2,3,4):
+            for throws in (False,True):
+                with self.subTest(ordinal=ordinal,throws=throws):
+                    fixture,prepare=self.matrix_fixture()
+                    state=fixture[6];state['unexpectedQueries']=0
+                    def poison(value):
+                        prepare(value);probe=value[5].probe;pair=state['matrixPair']
+                        def guarded(original):
+                            def check(*args,**kwargs):
+                                if state.get('failedCall'):
+                                    state['unexpectedQueries']+=1
+                                    raise AssertionError('Provider query after failed call')
+                                return original(*args,**kwargs)
+                            return check
+                        for name in ('_provider_timeout','_require_provider_creator','process_snapshot',
+                                'engine_snapshot','attachment_snapshot','window_snapshot','foreground'):
+                            setattr(probe,name,guarded(getattr(probe,name)))
+                        def failed(left,right):
+                            if state['rawCalls']==ordinal:
+                                state['failedCall']=True
+                                if throws:raise RuntimeError('Synthetic comparison failure')
+                                return -2147467259,1
+                            return pair(left,right)
+                        state['matrixPair']=failed
+                    observation,state,action=self.run_failure(fixture,poison)
+                    matrix=observation['freshMatrix']
+                    self.assertEqual((state['rawCalls'],state['unexpectedQueries']),(ordinal,0))
+                    self.assertEqual(matrix['pairBoolMask'],(0,2,6,7)[ordinal-1])
+                    self.assertEqual(matrix['pairAttemptMask'],(2,6,7,7)[ordinal-1])
+                    self.assertEqual(observation['nativeAttempted'],int(ordinal==4))
+                    self.assertIs(action['success'],False)
+
+    def test_remaining_original_second_is_not_rebased_for_priority_observation(self):
+        fixture,prepare=self.matrix_fixture()
+        def late_start(value):prepare(value);value[4].now=4.953
+        clock=fixture[4];fixture[6]['afterRaw']=lambda:setattr(clock,'now',clock.now+.25)
+        observation,state,action=self.run_failure(fixture,late_start)
+        rows=self.call_observations(observation)
+        self.assertEqual((state['rawCalls'],action['deadline']),(4,6.))
+        self.assertEqual((observation['schemaVersion'],observation['freshMatrix']['pairBoolMask']),(2,7))
+        self.assertTrue(all(budget['requestedMs']*2<(6.-(4.953+i*.25))*1000
+            for i,budget in enumerate(state['rawBudgets'])))
+        self.assertEqual([row['callCode']for row in sorted(rows,key=lambda row:row['startedOffsetMicros'])],[3,4,2,1])
+
+    def test_each_pair_rejects_mutated_original_owner_point_source_and_backend(self):
+        for ordinal in (1,2,3):
+            for damage in ('thread','handle','birth','reference','point','selection','backend'):
+                with self.subTest(ordinal=ordinal,damage=damage):
+                    fixture,prepare=self.matrix_fixture();state=fixture[6]
+                    def mutate(value):
+                        prepare(value);probe=value[5].probe
+                        def after():
+                            if state['rawCalls']!=ordinal:return
+                            if damage=='thread':state['thread']=18;probe._provider_creator['threadId']=18
+                            elif damage=='handle':probe._point_source['engineHandle']+=1
+                            elif damage=='birth':probe._source_generation_binding['engineCreationTime']+=1
+                            elif damage=='reference':probe._identity_refs['file']=probe._identity_refs['bar']
+                            elif damage=='point':probe._source_input_receipt['chosenPhysicalPoint'][0]+=1
+                            elif damage=='selection':probe._source_bound_selection=object()
+                            else:probe._sdk_backend=lambda:object()
+                        state['afterRaw']=after
+                    observation,state,_=self.run_failure(fixture,mutate)
+                    matrix=observation['freshMatrix']
+                    self.assertEqual((state['rawCalls'],matrix['statusCode']),(ordinal,2))
+                    self.assertEqual(matrix['pairBoolMask'],(0,2,6)[ordinal-1])
+                    self.assertEqual(observation['nativeAttempted'],0)
+
+    def test_expiry_during_provider_setup_does_not_enter_a_comparison(self):
+        fixture,prepare=self.matrix_fixture()
+        def expire(value):
+            prepare(value);probe=value[5].probe;original=probe._provider_timeout
+            def timeout():
+                result=original();value[4].now=6.;return result
+            probe._provider_timeout=timeout
+        observation,state,_=self.run_failure(fixture,expire)
+        self.assertEqual((state['rawCalls'],state['matrixReads']),(0,[]))
+        self.assertEqual((observation['nativeAttempted'],observation['freshMatrix']['pairAttemptMask']),(0,0))
+        self.assertEqual(observation['statusCode'],2)
+
+    def test_legacy_profiles_keep_the_original_schema_and_single_self_call(self):
+        baseline=None
+        for profile in (1,2,3):
+            fixture=self.fixture(raw_bool=1)
+            def select(value):value[5].probe._native_point_profile_version=profile
+            observation,state,_=self.run_failure(fixture,select)
+            self.assertEqual((observation['schemaVersion'],state['rawCalls']),(1,1))
+            if baseline is None:baseline=observation
+            else:self.assertEqual(observation,baseline)
 
 if __name__=='__main__':unittest.main()

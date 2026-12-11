@@ -77,6 +77,10 @@ def trace_native_dispatch(sequence, command, native_command):
                   {'receiptSequence': sequence, 'command': command, 'nativeCommand': native_command})
 
 
+def trace_native_hwp_dispatch():
+    _trace.record('suite.nativeHwpDispatch', 'received', {'commandCode': 1})
+
+
 def trace_calc_save(stage, command, *, state=None, result=None, exception_type=None):
     details = {'nativeCommand': command}
     if state is not None:
