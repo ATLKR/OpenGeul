@@ -453,6 +453,11 @@ class BrandingControlTests(unittest.TestCase):
 
     def test_workflow_appends_only_original_cli_controls_after_normal_gates(self):
         workflow = (REPO / '.github/workflows/office-suite.yml').read_text()
+        from suite.tests.reviewed_normal_workflow import _without_engine_stock_control
+        from suite.tests.workflow_scope import suite_workflow_sections
+        _, normal = suite_workflow_sections(workflow)
+        if 'engine-stock-control' in normal:
+            workflow = workflow.replace(normal, _without_engine_stock_control(normal), 1)
         self.assertIn('    - name: Prepare exact ARM engine branding controls', workflow)
         start = workflow.index('    - name: Prepare exact ARM engine branding controls')
         end = workflow.index('\n  writer-server-observer:', start)

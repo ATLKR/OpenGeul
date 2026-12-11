@@ -1023,9 +1023,14 @@ class ReviewedNormalWorkflowTests(unittest.TestCase):
 
     def original_clang_steps(self):
         # Validate the entire exact new tail before taking the older probe view.
-        legacy=self.oracle._without_engine_branding_control(self.normal)
+        reviewed=self.oracle._without_engine_stock_control(self.normal)
+        legacy=self.oracle._without_engine_branding_control(reviewed)
         self.assertTrue(self.normal.startswith(legacy))
         steps=self.policy().load_workflow(ROOT.parent/'.github/workflows/office-suite.yml')['jobs']['windows-suite']['steps']
+        self.assertEqual([step.get('id') for step in steps[-5:]],[
+            'engine-stock-control-setup','engine-stock-control-s','engine-stock-control-collect',
+            'engine-stock-control-report','engine-stock-control-upload'])
+        steps=steps[:-5]
         self.assertEqual(steps[-7].get('id'),'engine-branding-control-setup')
         self.assertEqual(steps[-1]['name'],'Preserve only the closed ARM branding diagnostic receipt')
         return steps[:-7]

@@ -1431,6 +1431,73 @@ jobs:
         retention-days: 1
         if-no-files-found: warn
 
+    - name: Prepare exact ARM stock engine control
+      id: engine-stock-control-setup
+      if: "!cancelled() && github.ref == 'refs/heads/work/opengeul-office-arm64' && env.OPENGEUL_SUITE_RUN_MODE == 'acceptance' && matrix.architecture == 'arm64' && steps.engine-branding-control-report.outcome == 'success' && steps.engine-branding-control-collect-u.outcome == 'success'"
+      timeout-minutes: 16
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        python -B suite/scripts/engine-stock-control.py prepare --fetch-msi --run-id $env:GITHUB_RUN_ID --source-commit $env:GITHUB_SHA
+        if ($LASTEXITCODE -ne 0) { throw 'Exact ARM stock control preparation rejected its inputs.' }
+        python -B suite/scripts/engine-stock-control.py validate --run-id $env:GITHUB_RUN_ID --source-commit $env:GITHUB_SHA
+        if ($LASTEXITCODE -ne 0) { throw 'ARM stock control setup receipt is not closed.' }
+        $receipt = Get-Content -LiteralPath '.work/suite-engine-stock-control-public/receipt.numeric.json' -Raw | ConvertFrom-Json
+        $ready = 0
+        if ($receipt.setupCompleted -ceq $true -and $receipt.buQuiescenceValidated -ceq $true) { $ready = 1 }
+        "ready=$ready" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+    - name: Run original six-module CLI on the stock ARM control
+      id: engine-stock-control-s
+      if: "!cancelled() && github.ref == 'refs/heads/work/opengeul-office-arm64' && env.OPENGEUL_SUITE_RUN_MODE == 'acceptance' && matrix.architecture == 'arm64' && steps.engine-stock-control-setup.outcome == 'success' && steps.engine-stock-control-setup.outputs.ready == '1'"
+      timeout-minutes: 16
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $false
+        $adapter = [IO.Path]::GetFullPath('.work/suite-engine-branding-control/S000 휴대용 검증')
+        $output = [IO.Path]::GetFullPath('.work/suite-engine-branding-control/evidence-S')
+        & "$adapter/Office/program/python.exe" suite/e2e/engine_smoke.py --suite $adapter --output $output
+        $originalExit = $LASTEXITCODE
+        if ($originalExit -cnotin @(0, 1)) { throw 'Stock original CLI did not return its normal exit domain.' }
+        python -B suite/scripts/engine-stock-control.py returned --exit-code $originalExit --run-id $env:GITHUB_RUN_ID --source-commit $env:GITHUB_SHA
+        if ($LASTEXITCODE -ne 0) { throw 'Stock original CLI return marker was not recorded.' }
+        exit $originalExit
+
+    - name: Collect stock ARM control and require owned quiescence
+      id: engine-stock-control-collect
+      if: "!cancelled() && github.ref == 'refs/heads/work/opengeul-office-arm64' && env.OPENGEUL_SUITE_RUN_MODE == 'acceptance' && matrix.architecture == 'arm64' && steps.engine-stock-control-setup.outputs.ready == '1' && (steps.engine-stock-control-s.outcome == 'success' || steps.engine-stock-control-s.outcome == 'failure')"
+      timeout-minutes: 2
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        python -B suite/scripts/engine-stock-control.py collect --run-id $env:GITHUB_RUN_ID --source-commit $env:GITHUB_SHA
+        if ($LASTEXITCODE -ne 0) { throw 'Stock control collection is unavailable.' }
+        python -B suite/scripts/engine-stock-control.py validate --run-id $env:GITHUB_RUN_ID --source-commit $env:GITHUB_SHA
+        if ($LASTEXITCODE -ne 0) { throw 'Stock control collection receipt is not closed.' }
+        $receipt = Get-Content -LiteralPath '.work/suite-engine-stock-control-public/receipt.numeric.json' -Raw | ConvertFrom-Json
+        if (-not ($receipt.diagnosticIncomplete -ceq $false -and $receipt.ownedQuiescenceVerified -ceq $true -and $receipt.cleanupKnown -ceq $true)) { throw 'Stock control is incomplete or owned cleanup is unknown.' }
+
+    - name: Validate only the closed ARM stock diagnostic receipt
+      id: engine-stock-control-report
+      if: "!cancelled() && github.ref == 'refs/heads/work/opengeul-office-arm64' && env.OPENGEUL_SUITE_RUN_MODE == 'acceptance' && matrix.architecture == 'arm64' && (steps.engine-stock-control-setup.outcome == 'success' || steps.engine-stock-control-setup.outcome == 'failure')"
+      timeout-minutes: 2
+      shell: pwsh
+      run: |
+        python -B suite/scripts/engine-stock-control.py validate --run-id $env:GITHUB_RUN_ID --source-commit $env:GITHUB_SHA
+        if ($LASTEXITCODE -ne 0) { throw 'ARM stock diagnostic receipt is not closed.' }
+
+    - name: Preserve only the closed ARM stock diagnostic receipt
+      id: engine-stock-control-upload
+      if: "!cancelled() && github.ref == 'refs/heads/work/opengeul-office-arm64' && env.OPENGEUL_SUITE_RUN_MODE == 'acceptance' && matrix.architecture == 'arm64' && steps.engine-stock-control-report.outcome == 'success'"
+      timeout-minutes: 2
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: opengeul-engine-stock-control-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+        path: .work/suite-engine-stock-control-public/receipt.numeric.json
+        retention-days: 1
+        if-no-files-found: error
+
   writer-server-observer:
     if: >-
       github.event.repository.private == false && (

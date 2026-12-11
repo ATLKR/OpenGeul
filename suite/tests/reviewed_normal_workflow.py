@@ -140,6 +140,8 @@ ENGINE_BRANDING_CONTROL_SHA256 = '883eb5dcaa3a72ac84152a0b759bb7d02e200f4219e623
 
 def _without_engine_branding_control(normal):
     import hashlib
+    if type(normal) is str and 'engine-stock-control' in normal:
+        normal = _without_engine_stock_control(normal)
     if type(normal) is not str or normal.count(ENGINE_BRANDING_CONTROL_START) != 1:
         raise ValueError('Exactly one reviewed ARM branding control tail is required')
     start = normal.index(ENGINE_BRANDING_CONTROL_START)
@@ -153,6 +155,28 @@ def _without_engine_branding_control(normal):
             or block.count('    - name:') != 7
             or hashlib.sha256(block.encode()).hexdigest() != ENGINE_BRANDING_CONTROL_SHA256):
         raise ValueError('Reviewed ARM branding control position or exact bytes differ')
+    return prefix[:-1]
+
+
+ENGINE_STOCK_CONTROL_START = '    - name: Prepare exact ARM stock engine control\n'
+ENGINE_STOCK_CONTROL_SHA256 = 'ed3c6f203b2a494086f8a6f4957d59d3ebc7079f1e1fb7f9684f1f800d51287b'
+
+
+def _without_engine_stock_control(normal):
+    """Remove only the sealed five-step stock tail after the unchanged B/U tail."""
+    import hashlib
+    if type(normal) is not str or normal.count(ENGINE_STOCK_CONTROL_START) != 1:
+        raise ValueError('Exactly one reviewed ARM stock control tail is required')
+    start = normal.index(ENGINE_STOCK_CONTROL_START)
+    prefix, block = normal[:start], normal[start:]
+    upload = '    - name: Preserve only the closed ARM branding diagnostic receipt\n'
+    if (not prefix.endswith('\n\n') or prefix.count(ENGINE_BRANDING_CONTROL_START) != 1
+            or prefix.count(upload) != 1 or prefix.rfind('    - name:') != prefix.index(upload)
+            or hashlib.sha256(prefix[prefix.index(ENGINE_BRANDING_CONTROL_START):-1].encode()).hexdigest()
+               != ENGINE_BRANDING_CONTROL_SHA256
+            or block.count('    - name:') != 5
+            or hashlib.sha256(block.encode()).hexdigest() != ENGINE_STOCK_CONTROL_SHA256):
+        raise ValueError('Reviewed ARM stock control position or exact bytes differ')
     return prefix[:-1]
 
 
