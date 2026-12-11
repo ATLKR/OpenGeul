@@ -64,6 +64,256 @@ _GETTER_SITE_CODES=frozenset(range(19))
 _GETTER_SITE_UNSET=object()
 
 
+def _pre_uia_win32_packet(value):
+    """Closed, non-authoritative last observation; no readiness admission."""
+    scalars={'schemaVersion','diagnosticOnly','authority','acceptanceEligible','readinessQualified',
+        'snapshotOrdinal','targetCode','inputUseCode','shortcutCode','inputRequested','inputInserted',
+        'inputTargetCode','operationCode','gestureMode','knownMask','stageCode','errorCode','complete','sourceUnchanged','nativeCalls','dpiVerified'}
+    shapes={'generationBefore':2,'generationAfter':2,'attachmentBefore':13,'attachmentAfter':13,
+        'foregroundBefore':5,'foregroundAfter':5,'foregroundOwnerBefore':3,'foregroundOwnerAfter':3,
+        'hostGui':9,'engineGui':9,'pointOwner':7}
+    assert type(value) is dict and set(value)==scalars|set(shapes)
+    assert all(type(value[key]) is int and 0<=value[key]<1<<32 for key in scalars)
+    assert value['schemaVersion']==value['diagnosticOnly']==1
+    assert value['authority']==value['acceptanceEligible']==value['readinessQualified']==0
+    assert 1<=value['snapshotOrdinal']<=1024 and 0<=value['targetCode']<=len(LABELS)
+    assert value['inputUseCode'] in (0,3,4) and 0<=value['shortcutCode']<=3
+    assert value['inputTargetCode']<=len(LABELS)+1 and value['operationCode']<=len(GESTURES+COMMANDS) and value['gestureMode'] in (0,1)
+    assert 0<=value['inputInserted']<=value['inputRequested']<=4
+    assert value['knownMask']<1<<12 and value['stageCode']<=8 and value['errorCode']<=7
+    assert all(value[key] in (0,1) for key in ('complete','sourceUnchanged','dpiVerified'))
+    assert value['nativeCalls']<=96
+    for key,size in shapes.items():
+        row=value[key]
+        assert type(row) is list and len(row)==size and all(type(n) is int and 0<=n<1<<64 for n in row)
+    for key in ('generationBefore','generationAfter'):
+        assert all(n in (0,258) for n in value[key])
+    for key in ('hostGui','engineGui'):
+        row=value[key];assert all(row[i]<1<<32 for i in (0,3,7)) and row[8] in (0,1)
+    for key in ('foregroundBefore','foregroundAfter'):
+        assert all(value[key][i]<1<<32 for i in (1,2))
+    for key in ('attachmentBefore','attachmentAfter'):
+        assert all(value[key][i]<1<<32 for i in (0,1,3,4,6,7)) and value[key][11:] in ([0,0],[1,1])
+    assert value['pointOwner'][1]<1<<32 and value['pointOwner'][2]<1<<32
+    assert value['pointOwner'][4]<=5 and value['pointOwner'][5]<=16 and value['pointOwner'][6] in (0,1)
+    for key in ('foregroundOwnerBefore','foregroundOwnerAfter'):
+        assert value[key][0]<=5 and value[key][1]<=16 and value[key][2] in (0,1)
+    for bit,key in ((4,'generationBefore'),(8,'attachmentBefore'),(16,'foregroundBefore'),
+            (32,'hostGui'),(64,'engineGui'),(128,'pointOwner'),(256,'attachmentAfter'),
+            (512,'generationAfter'),(1024,'foregroundAfter')):
+        assert value['knownMask']&bit or not any(value[key])
+    assert value['knownMask']&2 or not any(value[k] for k in ('inputUseCode','shortcutCode','inputRequested','inputInserted','inputTargetCode'))
+    assert value['knownMask']&1 or not any(value[k] for k in ('operationCode','gestureMode'))
+    for bit,key in ((16,'foregroundOwnerBefore'),(1024,'foregroundOwnerAfter')):
+        assert value['knownMask']&bit or not any(value[key])
+    assert value['knownMask']&2048 or value['dpiVerified']==0
+    if value['complete']:
+        assert value['errorCode']==0 and value['sourceUnchanged']==1 and value['knownMask']&3967==3967
+    assert len(json.dumps(value,separators=(',',':'),allow_nan=False).encode('ascii'))<=4096
+    return value
+
+
+def _observe_pre_uia_win32(probe,binding,target):
+    """One native-only pass before UIA, preserving every primary failure path.
+
+    The latest packet replaces its predecessor, including on failed/late reads.
+    Native metadata is sequential, not an atomic desktop or readiness proof.
+    """
+    value=None;last_error=None;restore_error=None
+    try:
+        if type(getattr(probe,'_native_point_profile_version',None)) is not int or probe._native_point_profile_version!=4:return
+        sink=probe.interop
+        if type(sink) is not dict:return
+        get_error=getattr(C,'get_last_error',None);restore_error=getattr(C,'set_last_error',None)
+        if callable(get_error) and callable(restore_error):last_error=get_error()
+        previous=sink.get('preUiaWin32');ordinal=1
+        if type(previous) is dict and type(previous.get('snapshotOrdinal')) is int:
+            ordinal=previous['snapshotOrdinal']+1
+        if not 1<=ordinal<=1024:return
+        value=dict(schemaVersion=1,diagnosticOnly=1,authority=0,acceptanceEligible=0,readinessQualified=0,
+            snapshotOrdinal=ordinal,targetCode=tuple(LABELS).index(target)+1 if type(target) is str and target in LABELS else 0,
+            inputUseCode=0,shortcutCode=0,inputRequested=0,inputInserted=0,inputTargetCode=0,operationCode=0,gestureMode=0,knownMask=0,
+            stageCode=0,errorCode=1,complete=0,sourceUnchanged=0,nativeCalls=0,dpiVerified=0,
+            generationBefore=[0]*2,generationAfter=[0]*2,attachmentBefore=[0]*13,attachmentAfter=[0]*13,
+            foregroundBefore=[0]*5,foregroundAfter=[0]*5,foregroundOwnerBefore=[0]*3,foregroundOwnerAfter=[0]*3,
+            hostGui=[0]*9,engineGui=[0]*9,pointOwner=[0]*7)
+        scope=probe._identity_scope;generation=probe._source_generation_binding
+        source=probe._point_source;context=probe._menu_classification_context
+        selection=probe.source_selection;receipt=probe._source_input_receipt
+        references=probe._identity_refs
+        assert type(references) is dict
+        saved_references=dict(references)
+        scope_keys=('version','binding','shellPid','shellCreationTime','officeCreationTime','startedAt','deadline')
+        generation_keys={'document','parent','child','officePid','shellPid','shellCreationTime',
+            'shellHandleValue','engineCreationTime','engineHandleValue'}
+        assert type(binding) is dict and set(binding)=={'document','parent','child','officePid'}
+        assert all(type(n) is int and 0<n<1<<64 for n in binding.values()) and binding['officePid']<1<<32
+        assert type(generation) is dict and set(generation)==generation_keys
+        assert all(type(n) is int and 0<n<1<<64 for n in generation.values())
+        assert generation['shellPid']<1<<32 and generation['shellPid']!=binding['officePid']
+        assert all(generation[k]==binding[k] for k in binding)
+        assert generation['engineCreationTime']>=generation['shellCreationTime']
+        assert type(scope) is dict and set(scope)==set(scope_keys)|{'operation','gesture'}
+        assert scope['operation'] in GESTURES+COMMANDS and type(scope['operation']) is str and type(scope['gesture']) is bool
+        assert type(scope['binding']) is dict and scope['binding']==binding and all(type(n) is int for n in scope['binding'].values())
+        assert all(type(scope[k]) is int for k in ('version','shellPid','shellCreationTime','officeCreationTime'))
+        assert scope['version']==1 and (scope['shellPid'],scope['shellCreationTime'],scope['officeCreationTime'])==(
+            generation['shellPid'],generation['shellCreationTime'],generation['engineCreationTime'])
+        assert all(type(scope[k]) in (int,float) and math.isfinite(scope[k]) for k in ('startedAt','deadline'))
+        assert scope['startedAt']<scope['deadline']<=scope['startedAt']+5 and scope['deadline']==probe.deadline
+        assert type(source) is dict and source==dict(shellHandle=generation['shellHandleValue'],engineHandle=generation['engineHandleValue'])
+        assert all(type(n) is int for n in source.values())
+        assert type(context) is tuple and len(context)==2 and type(context[0]) is dict and set(context[0])==set(scope_keys)
+        assert all(context[0][k]==scope[k] and type(context[0][k]) is type(scope[k]) for k in scope_keys) and callable(context[1])
+        assert selection is not None and probe._source_bound_selection is selection
+        saved_scope=copy.deepcopy(scope);saved_generation=dict(generation);saved_source=dict(source);saved_context=copy.deepcopy(context[0]);input_anchor=None
+        def same():
+            def unchanged(current,anchor):
+                return (type(current) is dict and set(current)==set(anchor)
+                    and all(type(current[k]) is type(anchor[k]) for k in anchor)
+                    and (type(current.get('binding')) is not dict or all(type(n) is int for n in current['binding'].values()))
+                    and current==anchor)
+            return (probe._identity_scope is scope and unchanged(scope,saved_scope)
+                and probe._source_generation_binding is generation and unchanged(generation,saved_generation)
+                and probe._point_source is source and unchanged(source,saved_source)
+                and probe._menu_classification_context is context and unchanged(context[0],saved_context)
+                and probe.source_selection is selection and probe._source_bound_selection is selection
+                and probe._identity_refs is references and set(references)==set(saved_references)
+                and all(references[k] is v for k,v in saved_references.items())
+                and type(probe._native_point_profile_version) is int and probe._native_point_profile_version==4
+                and type(probe._native_identity_diagnostic) is int and probe._native_identity_diagnostic==0
+                and probe.deadline==saved_scope['deadline'] and binding==saved_scope['binding']
+                and all(type(n) is int for n in binding.values()) and probe._source_input_receipt is receipt
+                and (input_anchor is None or type(probe._source_input_use_code) is int and probe._source_input_use_code==uses
+                    and all(type(receipt.get(k)) is type(v) and receipt[k]==v
+                        and (type(v) is not list or all(type(n) is int for n in receipt[k]))for k,v in input_anchor.items())))
+        assert same();value.update(knownMask=1,operationCode=(GESTURES+COMMANDS).index(scope['operation'])+1,gestureMode=int(scope['gesture']))
+        uses=probe._source_input_use_code
+        assert type(receipt) is dict and type(uses) is int and uses in (3,4)
+        assert all(type(receipt.get(k)) is int for k in ('inputCallAttempts','requestedInputs','insertedInputs'))
+        requested=receipt['requestedInputs']
+        assert receipt['inputCallAttempts']==1 and 0<requested<=4 and receipt['insertedInputs']==requested
+        at=receipt.get('inputStartedAt');assert type(at) in (int,float) and math.isfinite(at) and scope['startedAt']<=at<scope['deadline']
+        shortcut=receipt.get('shortcut');point=None
+        if uses==4:
+            assert type(shortcut) is str and shortcut in KEY_COUNTS and requested==KEY_COUNTS[shortcut]
+            value['shortcutCode']=('ALT_F','DOWN','ESCAPE').index(shortcut)+1
+        else:
+            assert requested==2
+            point=receipt.get('chosenPhysicalPoint')
+            assert type(point) is list and len(point)==2 and all(type(n) is int and -(1<<31)<=n<1<<31 for n in point)
+            point=tuple(point)
+            input_target=receipt.get('target');assert type(input_target) is str and input_target in (*LABELS,'outside')
+        value.update(inputUseCode=uses,inputRequested=requested,inputInserted=requested,knownMask=3,
+            inputTargetCode=(tuple(LABELS)+('outside',)).index(input_target)+1 if uses==3 else 0)
+        input_anchor={k:receipt[k] for k in ('inputCallAttempts','requestedInputs','insertedInputs','inputStartedAt')}
+        if uses==4:input_anchor['shortcut']=shortcut
+        else:input_anchor.update(chosenPhysicalPoint=list(point),target=input_target)
+        class Stop(Exception):
+            def __init__(self,code):self.code=code
+        def budget():
+            if probe.deadline-probe.clock()<=.05:raise Stop(2)
+        def read(function,*args):
+            budget()
+            if not same():raise Stop(3)
+            if not probe._native_timeout_exempt(function,{'apiCode':0}):raise Stop(4)
+            if value['nativeCalls']>=96:raise Stop(6)
+            value['nativeCalls']+=1
+            result=NativeActivationProbe._call(probe,function,*args)
+            budget()
+            if not same():raise Stop(3)
+            if not probe._native_timeout_exempt(function,{'apiCode':0}):raise Stop(4)
+            return result
+        view=SimpleNamespace(user=probe.user,_call=read,_required=NativeActivationProbe._required)
+        view.native_focus=lambda thread:NativeControlProbe.native_focus(view,thread)
+        def window(hwnd):
+            if not hwnd:return [0]*5
+            assert read(probe.user.IsWindow,hwnd)
+            pid=C.c_uint32();thread=read(probe.user.GetWindowThreadProcessId,hwnd,C.byref(pid))
+            assert type(thread) is int and 0<thread<1<<32
+            return [hwnd,int(pid.value),thread,int(read(probe.user.GetAncestor,hwnd,2) or 0),int(read(probe.user.GetWindow,hwnd,4) or 0)]
+        def owners(hit):
+            row=hit if hit[0]==hit[3] else window(hit[3]);cursor=row[0];seen=set();count=0
+            while count<16:
+                if not cursor:return [1,count,0]
+                if cursor in seen:return [3,count,0]
+                seen.add(cursor);count+=1
+                if cursor in (binding['document'],binding['child']):return [2,count,int(hit[1]==binding['officePid'])]
+                if row[1]!=binding['officePid']:return [5,count,0]
+                cursor=row[4]
+                if cursor and cursor not in (binding['document'],binding['child']):row=window(cursor)
+            return [4,count,0]
+        def generation_read():
+            from suite_window_activation import FileTime
+            waits=[]
+            for handle,pid,birth in ((generation['shellHandleValue'],generation['shellPid'],generation['shellCreationTime']),
+                    (generation['engineHandleValue'],generation['officePid'],generation['engineCreationTime'])):
+                if read(probe.kernel.GetProcessId,handle)!=pid:raise Stop(5)
+                times=[FileTime() for _ in range(4)]
+                if not read(probe.kernel.GetProcessTimes,handle,*(C.byref(t) for t in times)):raise Stop(5)
+                if (int(times[0].high)<<32)|int(times[0].low)!=birth:raise Stop(5)
+                wait=read(probe.kernel.WaitForSingleObject,handle,0)
+                if type(wait) is not int or wait not in (0,258):raise Stop(5)
+                waits.append(wait)
+            return waits
+        def attachment():
+            row=NativeControlProbe.attachment_snapshot(view,binding,include_gui=True)
+            assert row['valid'] is True and row['binding']==binding
+            windows=row['windows'];assert windows['document']['pid']==windows['parent']['pid']==generation['shellPid']
+            return row,[n for role in ('document','parent','child') for n in (
+                windows[role]['pid'],windows[role]['threadId'],windows[role]['rootHwnd'])]+row['exported']+[1,1]
+        def attachment_after(before):
+            # Recheck attachment metadata without a second GUI-thread sample.
+            for role in ('document','parent','child'):
+                observed=window(binding[role]);expected=before['windows'][role]
+                assert observed[:4]==[expected[k] for k in ('hwnd','pid','threadId','rootHwnd')]
+            exported=[int(read(probe.user.GetPropW,binding['document'],'OpenGeul.Office.'+k+'Hwnd') or 0)for k in ('Parent','Child')]
+            assert exported==before['exported']==[binding['parent'],binding['child']]
+            assert read(probe.user.IsChild,binding['document'],binding['parent']) and read(probe.user.IsChild,binding['parent'],binding['child'])
+            return [n for role in ('document','parent','child')for n in (
+                before['windows'][role]['pid'],before['windows'][role]['threadId'],before['windows'][role]['rootHwnd'])]+exported+[1,1]
+        def gui(row):
+            focus=row['focusHwnd'];under=int(bool(focus and (focus==binding['child'] or read(probe.user.IsChild,binding['child'],focus))))
+            return [row[k] for k in ('threadId','activeHwnd','focusHwnd','focusPid','focusRootHwnd','captureHwnd','menuOwnerHwnd','flags')]+[under]
+        try:
+            budget();value['stageCode']=1
+            value['generationBefore']=generation_read();value['knownMask']|=4
+            value['stageCode']=2;before,numbers=attachment()
+            value['attachmentBefore']=numbers;value['knownMask']|=8
+            foreground=window(int(read(probe.user.GetForegroundWindow) or 0));owner=owners(foreground)
+            value['foregroundBefore']=foreground;value['foregroundOwnerBefore']=owner;value['knownMask']|=16
+            value['stageCode']=3;value['hostGui']=gui(before['hostGui']);value['knownMask']|=32
+            value['engineGui']=gui(view.native_focus(before['windows']['child']['threadId']));value['knownMask']|=64
+            value['stageCode']=4
+            dpi=read(probe.user.GetThreadDpiAwarenessContext)
+            value['dpiVerified']=int(bool(dpi and read(probe.user.AreDpiAwarenessContextsEqual,dpi,-4)));value['knownMask']|=2048
+            if point is not None and value['dpiVerified']:
+                from suite_window_activation import Point
+                hit=window(int(read(probe.user.WindowFromPhysicalPoint,Point(*point)) or 0))
+                value['pointOwner']=hit[:4]+owners(hit);value['knownMask']|=128
+            value['stageCode']=5;numbers=attachment_after(before)
+            value['attachmentAfter']=numbers;value['knownMask']|=256
+            value['stageCode']=6;value['generationAfter']=generation_read();value['knownMask']|=512
+            value['stageCode']=7;foreground=window(int(read(probe.user.GetForegroundWindow) or 0));owner=owners(foreground)
+            value['foregroundAfter']=foreground;value['foregroundOwnerAfter']=owner;value['knownMask']|=1024
+            budget()
+            if not same():raise Stop(3)
+            value.update(sourceUnchanged=1,errorCode=0,complete=1,stageCode=8)
+        except Stop as exc:value['errorCode']=exc.code
+        except BaseException:
+            value['errorCode']=2 if probe.clock()>=probe.deadline else 3 if not same() else 7
+    except BaseException:pass
+    finally:
+        if value is not None:
+            try:
+                _pre_uia_win32_packet(value)
+                if type(probe.interop) is dict and probe.interop is sink:probe.interop['preUiaWin32']=value
+            except BaseException:pass
+        if last_error is not None:
+            try:restore_error(last_error)
+            except BaseException:pass
+
+
 def _getter_call_site(probe,code,function,*args):
     previous=getattr(probe,'_getter_site_code',_GETTER_SITE_UNSET)
     probe._getter_site_code=code
@@ -3035,6 +3285,7 @@ class NativeMenuProbe(NativeControlProbe):
             raise NativeIdentityDiagnosticTerminal('The diagnostic source cannot be rediscovered')
         doc=binding['document'];child=binding['child'];pid=binding['officePid']
         self._active_target=target
+        _observe_pre_uia_win32(self,binding,target)
         physical=(getattr(self,'_physical_file_refresh',False) and hasattr(self,'file_element') and
             'contrast-edit' in self._identity_refs)
         fresh=self._physical_base() if physical else None

@@ -35,6 +35,24 @@ def without_compiled_runtime(tree):
     return tree
 
 
+def without_pre_uia_win32(tree):
+    """Reverse only the reviewed observation call, preserving the old hashes."""
+    tree=copy.deepcopy(tree)
+    probe,=[node for node in tree.body if isinstance(node,ast.ClassDef)and node.name=='NativeMenuProbe']
+    method,=[node for node in probe.body if isinstance(node,ast.FunctionDef)and node.name=='snapshot']
+    expected=ast.dump(ast.parse('_observe_pre_uia_win32(self,binding,target)').body[0],include_attributes=False)
+    found=[i for i,node in enumerate(method.body)if ast.dump(node,include_attributes=False)==expected]
+    if len(found)!=1:raise ValueError('Unexpected pre-UIA observation call count')
+    index=found[0]
+    if (index==0 or index+1==len(method.body)
+            or ast.dump(method.body[index-1],include_attributes=False)!=ast.dump(ast.parse('self._active_target=target').body[0],include_attributes=False)
+            or not isinstance(method.body[index+1],ast.Assign)
+            or ast.dump(method.body[index+1].targets[0],include_attributes=False)!=ast.dump(ast.Name(id='physical',ctx=ast.Store()),include_attributes=False)):
+        raise ValueError('Unreviewed pre-UIA observation placement')
+    method.body.pop(index)
+    return tree
+
+
 class FocusedBoundaryTests(unittest.TestCase):
     def test_compiled_runtime_inverse_rejects_missing_duplicate_or_changed_guards(self):
         source=(BASE/'suite/e2e/owned_native_menu.py').read_text()
@@ -260,7 +278,7 @@ class FocusedBoundaryTests(unittest.TestCase):
                     if isinstance(child,ast.FunctionDef) and child.name in names:
                         result['.'.join(path)]=hashlib.sha256(ast.dump(child,include_attributes=False).encode()).hexdigest()
                     visit(child,path)
-            tree=without_compiled_runtime(ast.parse(text))
+            tree=without_pre_uia_win32(without_compiled_runtime(ast.parse(text)))
             probe,=[node for node in tree.body if isinstance(node,ast.ClassDef) and node.name=='NativeMenuProbe']
             # Independently reviewed final Base source 441b2892. These are new
             # boundaries, not replacements for any of the immutable 14 hashes.
