@@ -1,21 +1,21 @@
-"""Exact new-insertion frames derived from source and font metrics, not UI output.
+"""Independent source-derived frames for legacy, preview, and native insertion.
 
-rhwp 0.8.7/1a76570 used width guesses (.55, italic1.05, symbol .5) and
-fraction height 2.44em. Its positive continuous width2712.5HU truncates to2712.
-rhwp 0.9.2/c520877 retains the reviewed Latin Modern Math advances and
-MATH positioning for this simple Latin superscript and numeric fraction:
-italic x572, plus778, digit500, script70%; fraction shifts677/686, gap120,
-axis250 and rule40 (UPM1000). The independently read source font has SHA256
-b11060f37967c090457580275129d0d7da1d5fbfc82b04e78c91aa31977f547c.
-The glyph-source comment names a different byte SHA1177d9; formula-relevant
-font tables were read independently and match, without claiming byte equality.
+The old 0.8.7 generic frame truncates to2712x2440HU. The 0.9.1 Latin
+Modern preview frame is2900x2367HU and remains unchanged in0.9.2.
+The 0.9.2 insert command instead selects produced_frame for an explicit
+HYhwpEQ/Equation Version60. Its independent 75HU advance grid, script
+scale, operator spacing and font-frame table yield3165x2250HU at BaseUnit1000.
+No saved browser output supplies these expectations; no font program is read.
 
-Primary references (exact public source, not saved browser documents):
-https://github.com/edwardkim/rhwp/blob/1a76570e833917d15817415a53c09ad61ab3203f/src/renderer/equation/layout.rs
-https://github.com/edwardkim/rhwp/blob/c5208776a4d6c53eb228ad240a5253f79934eb19/src/renderer/equation/layout/glyph_advances.rs
-https://github.com/edwardkim/rhwp/blob/c5208776a4d6c53eb228ad240a5253f79934eb19/src/renderer/equation/layout/fraction_geometry.rs
-https://github.com/edwardkim/rhwp/blob/c5208776a4d6c53eb228ad240a5253f79934eb19/src/renderer/equation/layout/script_geometry.rs
-These tests invoke the real live checkpoint oracle with authored metadata only.
+Pinned c5208776a4d6c53eb228ad240a5253f79934eb19 source references:
+https://github.com/edwardkim/rhwp/blob/c5208776a4d6c53eb228ad240a5253f79934eb19/src/document_core/commands/object_ops/equation.rs
+https://github.com/edwardkim/rhwp/blob/c5208776a4d6c53eb228ad240a5253f79934eb19/src/renderer/equation/produced_frame.rs
+https://github.com/edwardkim/rhwp/blob/c5208776a4d6c53eb228ad240a5253f79934eb19/src/renderer/equation/hancom_glyphs.rs
+https://github.com/edwardkim/rhwp/blob/c5208776a4d6c53eb228ad240a5253f79934eb19/src/renderer/equation/layout/source_glyph_runs.rs
+https://github.com/edwardkim/rhwp/blob/c5208776a4d6c53eb228ad240a5253f79934eb19/src/renderer/equation/layout/source_font_symbol.rs
+https://github.com/edwardkim/rhwp/blob/c5208776a4d6c53eb228ad240a5253f79934eb19/src/renderer/equation/layout/symbol_spacing.rs
+https://github.com/edwardkim/rhwp/blob/c5208776a4d6c53eb228ad240a5253f79934eb19/src/renderer/equation/font_frame_metrics.rs
+These tests execute the real checkpoint oracle with authored metadata only.
 They do not perform browser input, prove paint, or replace the full UI cases.
 """
 import ast
@@ -33,7 +33,7 @@ from advanced_edit_oracle import assert_equation
 
 NEW_CORE='c5208776a4d6c53eb228ad240a5253f79934eb19'
 
-def declared_frames():
+def generic_frames():
     # One-letter base, one superscript digit, plus, one-over-two fraction.
     old_width=F(55,100)*F(105,100)+F(55,100)*F(7,10)+F(1,2)+F(15,100)*2+F(55,100)+F(2,10)*2
     old_height=(1+F(2,10))*2+F(4,100)
@@ -51,6 +51,32 @@ def declared_frames():
     sup_descent=max(1-baseline,scale*(1-baseline)-sup_shift)
     height=max(ascent,sup_ascent)+max(descent,sup_descent)
     return tuple(int(v*1000) for v in (old_width,old_height)),tuple(int(v*1000) for v in (width,height))
+
+
+def declared_frames():
+    # HYhwpEQ/Version60 insertion selects produced_frame and Hancom glyph runs.
+    # At96dpi the even-pixel grid is75HU/pixel; use positive half-up rounding.
+    def rounded(value):
+        value+=F(1,2)
+        return value.numerator//value.denominator
+    def glyph(advance,pixels):
+        return rounded(F(advance,1024)*pixels)*75
+    base=1000
+    pixels=2*rounded(F(base,150))
+    superscript_pixels=2*rounded(F(base*68,100*150))
+    x=glyph(585,pixels)
+    superscript=glyph(512,superscript_pixels)
+    plus=glyph(795,pixels)
+    before_plus=max(F(14,100)*base,F(20,100)*base)
+    after_plus=F(14,100)*base
+    fraction=glyph(512,pixels)+2*F(25,100)*base
+    width=x+superscript+plus+before_plus+after_plus+fraction
+    # Fraction table2250/66 dominates the975/86 line and1163/89 superscript.
+    frames=((975,F(86,100)),(1163,F(89,100)),(2250,F(66,100)))
+    ascent=max(height*baseline for height,baseline in frames)
+    descent=max(height*(1-baseline)for height,baseline in frames)
+    return generic_frames()[0],(int(width),int(ascent+descent))
+
 
 def authored_result(size):
     return dict(tables={},fields=[],notes=[],headers=[],footers=[],shapes=[],
@@ -85,10 +111,14 @@ class EquationSourceGeometryTests(unittest.TestCase):
         self.assertEqual((pin['version'],pin['commit']),('0.9.2',NEW_CORE))
 
     def test_old_and_new_declared_metrics_are_independently_exact(self):
-        self.assertEqual(declared_frames(),((2712,2440),(2900,2367)))
+        self.assertEqual(generic_frames(),((2712,2440),(2900,2367)))
+        self.assertEqual(declared_frames(),((2712,2440),(3165,2250)))
 
     def test_new_live_insertion_accepts_only_the_new_source_frame(self):
         self.assertTrue(live_checkpoint_accepts(authored_result(declared_frames()[1])))
+
+    def test_generic_preview_frame_is_not_a_second_allowed_new_insertion_frame(self):
+        self.assertFalse(live_checkpoint_accepts(authored_result(generic_frames()[1])))
 
     def test_legacy_frame_is_not_a_second_allowed_new_insertion_frame(self):
         self.assertFalse(live_checkpoint_accepts(authored_result(declared_frames()[0])))

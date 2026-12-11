@@ -1,0 +1,18 @@
+{
+  "repository": "https://github.com/golbin/hop.git",
+  "commit": "17dcacfae0a01e5b8ce16b035c2fa9cbc4971d89",
+  "files": {
+    "ko": {
+      "path": "apps/studio-host/src/hop-i18n/locales/ko.ts",
+      "sha256": "e604175926ca41a61d66d9ffc5d0953fff827e445159dfd0dcfc0daa137000b3",
+      "gitBlob": "e16060fb0c9d6f899d320015d778cccd5b8fd26d",
+      "bytes": 7361
+    },
+    "en": {
+      "path": "apps/studio-host/src/hop-i18n/locales/en.ts",
+      "sha256": "3f98594a777a569e6995581ffdc8963820f5cb2874975050cec6383affa0c0dc",
+      "gitBlob": "8d2d89b029e37dd37250cfa3c5291670338d97c8",
+      "bytes": 6280
+    }
+  }
+}

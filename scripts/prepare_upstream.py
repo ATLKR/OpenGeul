@@ -248,9 +248,45 @@ def restore_compile_inputs(source: Path) -> None:
     }, indent=2)+'\n', encoding='utf-8')
 
 
+STORE_MENU_LOCALE_SOURCE_SHA256 = {
+    'ko': 'e604175926ca41a61d66d9ffc5d0953fff827e445159dfd0dcfc0daa137000b3',
+    'en': '3f98594a777a569e6995581ffdc8963820f5cb2874975050cec6383affa0c0dc',
+}
+STORE_MENU_LOCALE_OUTPUT_SHA256 = {
+    'ko': '401c5ef93827c223f6597ef104c9e8ea4e2494dd314a60fab85e8537e5b66520',
+    'en': '3c7307bda126e06700cd91133c023612e4ef7fea6ff5a426bce00776e4a2f369',
+}
+
+
+def install_store_menu_translations(source: Path) -> None:
+    """Extend the pinned real catalogs without changing Store commands or access."""
+    entries = {
+        'ko': ('새 창', 'Store 업데이트 확인', 'Store 업데이트 자동 확인'),
+        'en': ('New Window', 'Check for Store Updates', 'Check for Store Updates Automatically'),
+    }
+    pending = {}
+    for language, (new_window, check, auto_check) in entries.items():
+        path = source/f'apps/studio-host/src/hop-i18n/locales/{language}.ts'
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('Pinned Store menu locale source required')
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != STORE_MENU_LOCALE_SOURCE_SHA256[language]:
+            raise ValueError('Pinned Store menu locale source changed')
+        anchor = f'  "hop.menu.newWindow": "{new_window}",'
+        extra = (f'\n  "hop.menu.checkStoreUpdate": "{check}",'
+                 f'\n  "hop.menu.autoCheckStoreUpdate": "{auto_check}",')
+        value = replace_once(raw.decode('utf-8'), anchor, anchor+extra).encode('utf-8')
+        if hashlib.sha256(value).hexdigest() != STORE_MENU_LOCALE_OUTPUT_SHA256[language]:
+            raise ValueError('Pinned Store menu locale output changed')
+        pending[path] = value
+    for path, value in pending.items():
+        path.write_bytes(value)
+
+
 def install_store_updates(source: Path) -> None:
     """고정 Store 공개 메타데이터 확인과 사용자가 선택하는 Store 링크만 연결한다."""
     integration = json.loads((ROOT/'overlay/store-update-integration.json').read_text(encoding='utf-8'))
+    install_store_menu_translations(source)
     for local, target in integration['copies'].items():
         destination = source/target
         destination.parent.mkdir(parents=True, exist_ok=True)

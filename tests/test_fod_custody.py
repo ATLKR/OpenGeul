@@ -133,6 +133,8 @@ class WrapperTests(unittest.TestCase):
     def test_array_compatibility_preserves_every_original_custody_guard_byte(self):
         raw=(ROOT/'scripts/korean_fod_custody.ps1').read_bytes()
         changes=(
+            (b'"sha256":"11b506ba58dd26c860cce7d4f46596dc330accf9249edae6a0e1729dc05f74d8"',
+             b'"sha256":"a4f56a36d3c38a1a7ff942b27e20679713e92579fe8639dc98d3eaeb2b4921a4"'),
             (b'"sha256":"a4f56a36d3c38a1a7ff942b27e20679713e92579fe8639dc98d3eaeb2b4921a4"',
              b'"sha256":"5deed433be1ea3832decad22f3db33889e50f30cc862d6e62a86353bf3e12ff2"'),
             (b"function Get-OpenGeulFodPackages {\n    $packages = @'\n",
@@ -158,6 +160,65 @@ class WrapperTests(unittest.TestCase):
 
 @unittest.skipUnless(PWSH, 'PowerShell Core is required for synthetic custody gates')
 class FodPowerShellGateTests(unittest.TestCase):
+
+    def test_reviewed_callers_accept_only_exact_bytes_and_reject_foreign_workflow_drift(self):
+        body = r'''param([string]$CandidateRoot,[string]$SyntheticRoot)
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+. (Join-Path $CandidateRoot 'scripts/korean_fod_custody.ps1')
+$script:UnsafeAttempts=0
+function Initialize-OpenGeulFodNative { $script:UnsafeAttempts++;throw 'Native API forbidden in source-pin fixture.' }
+function Start-OpenGeulFodOwnedProcess { $script:UnsafeAttempts++;throw 'Process launch forbidden in source-pin fixture.' }
+Assert-OpenGeulFodSourcePins $SyntheticRoot
+$rejected=0;$restored=0
+foreach($name in @('.github/workflows/msix.yml','.github/workflows/office-native31-desktop-control.yml','.github/workflows/office-native31-privacy-prepare.yml')) {
+    $path=Join-Path $SyntheticRoot $name
+    $original=[IO.File]::ReadAllBytes($path)
+    try {
+        [IO.File]::AppendAllText($path,"`n# synthetic foreign workflow drift`n")
+        $failed=$false
+        try { Assert-OpenGeulFodSourcePins $SyntheticRoot } catch { $failed=$true }
+        if(-not $failed){throw 'Unreviewed workflow bytes were accepted.'}
+        $rejected++
+    } finally { [IO.File]::WriteAllBytes($path,$original) }
+    Assert-OpenGeulFodSourcePins $SyntheticRoot
+    $restored++
+}
+[ordered]@{schemaVersion=1;initialAccepted=1;workflowDriftRejected=$rejected;restoredAccepted=$restored;unsafeAttempts=$script:UnsafeAttempts}|ConvertTo-Json -Compress
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for part in ('config', 'cache', 'data', 'repo'):
+                (root/part).mkdir()
+            files = ('suite/scripts/korean_fod_source.py', 'scripts/korean_fod_acquire_silent.py',
+                     '.github/workflows/msix.yml', '.github/workflows/office-native31-desktop-control.yml',
+                     '.github/workflows/office-native31-privacy-prepare.yml')
+            for name in files:
+                target = root/'repo'/name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT/name, target)
+            script = root/'caller-pins.ps1'
+            script.write_text(body, encoding='utf-8')
+            env = child_environment(root)
+            env.update({'PATH':str(Path(PWSH).parent)+os.pathsep+env['PATH'],
+                'XDG_CONFIG_HOME':str(root/'config'),'XDG_CACHE_HOME':str(root/'cache'),
+                'XDG_DATA_HOME':str(root/'data'),'POWERSHELL_TELEMETRY_OPTOUT':'1',
+                'POWERSHELL_UPDATECHECK':'Off','DOTNET_CLI_TELEMETRY_OPTOUT':'1'})
+            with tempfile.TemporaryFile() as numeric_output:
+                result = subprocess.run([PWSH, '-NoLogo', '-NoProfile', '-NonInteractive', '-File', str(script),
+                    '-CandidateRoot', str(ROOT), '-SyntheticRoot', str(root/'repo')],
+                    env=env, stdin=subprocess.DEVNULL, stdout=numeric_output, stderr=subprocess.DEVNULL, timeout=10)
+                self.assertLessEqual(numeric_output.tell(), 512)
+                numeric_output.seek(0)
+                raw = numeric_output.read(513)
+            try:
+                row = json.loads(raw)
+            except (ValueError, UnicodeError):
+                self.fail('Numeric caller-pin result unavailable')
+            self.assertEqual(row, {'schemaVersion':1,'initialAccepted':1,'workflowDriftRejected':3,
+                                  'restoredAccepted':3,'unsafeAttempts':0})
+            self.assertTrue(all(type(value) is int for value in row.values()))
+            self.assertEqual(result.returncode, 0)
 
     def test_package_pin_output_is_flat_under_legacy_json_array_semantics(self):
         # PS7 -NoEnumerate models the documented pre-7 array-output contract.

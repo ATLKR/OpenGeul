@@ -840,6 +840,7 @@ jobs:
       env:
         E2E_BROWSER: ${{ matrix.browser }}
         E2E_MODE: browser
+        E2E_URL: http://127.0.0.1:7700/?lang=ko
         E2E_FIXTURES: ${{ github.workspace }}/inputs/e2e-fixtures
         E2E_OUTPUT: ${{ github.workspace }}/evidence
       run: |

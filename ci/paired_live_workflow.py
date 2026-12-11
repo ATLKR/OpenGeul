@@ -1,4 +1,4 @@
-"""Exact inverse of two diagnostic-only live-prefix steps; original hashes stay."""
+"""Exact inverses of one browser setting and two live-prefix steps; old hashes stay."""
 from copy import deepcopy
 import hashlib
 import json
@@ -22,6 +22,37 @@ _TAIL = [
               'if-no-files-found': 'error', 'compression-level': '9'}},
 ]
 _PREIMAGE = '07cae4466618ff4e7d4afc0e1d2b818c28e14e2f038cf7f94c4f4d7844c5d80e'
+_BROWSER_ENV = {
+    'E2E_BROWSER': '${{ matrix.browser }}',
+    'E2E_MODE': 'browser',
+    'E2E_URL': 'http://127.0.0.1:7700/?lang=ko',
+    'E2E_FIXTURES': '${{ github.workspace }}/inputs/e2e-fixtures',
+    'E2E_OUTPUT': '${{ github.workspace }}/evidence',
+}
+
+
+def _remove_exact_browser_url(result):
+    steps = result['jobs']['browser-e2e']['steps']
+    assert type(steps) is list and len(steps) > 4
+    target = steps[4]
+    assert type(target) is dict and set(target) == {'name', 'env', 'run'}
+    assert target['name'] == '실제 제품 화면과 다운로드·재열기 검사'
+    env = target['env']
+    assert type(env) is dict and env == _BROWSER_ENV
+    assert all(type(value) is str for value in env.values())
+    top_env = result.get('env', {})
+    assert type(top_env) is dict and 'E2E_URL' not in top_env
+    locations = []
+    for name, job in result['jobs'].items():
+        job_env = job.get('env', {})
+        assert type(job_env) is dict and 'E2E_URL' not in job_env
+        for index, step in enumerate(job['steps']):
+            step_env = step.get('env', {})
+            assert type(step_env) is dict
+            if 'E2E_URL' in step_env:
+                locations.append((name, index))
+    assert locations == [('browser-e2e', 4)]
+    del env['E2E_URL']
 
 
 def _strings(value):
@@ -38,8 +69,9 @@ def _strings(value):
 
 
 def without_live_prefix_addendum(workflow):
-    """Remove only the exact two-step tail and require the entire old workflow."""
+    """Invert the exact browser URL and two-step tail; require the whole old hash."""
     result = deepcopy(workflow)
+    _remove_exact_browser_url(result)
     steps = result['jobs']['virtual-print']['steps']
     assert len(steps) >= 4
     assert [step.get('id') for step in steps[-4:-2]] == ['paired-failure-admit', 'paired-failure-evidence']

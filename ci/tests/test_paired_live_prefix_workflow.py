@@ -96,6 +96,16 @@ class PairedLivePrefixWorkflowTests(unittest.TestCase):
 
     def test_removing_the_one_raw_addendum_restores_every_original_workflow_byte(self):
         raw = (ROOT / '.github/workflows/msix.yml').read_bytes()
+        browser_env = (b'      env:\n'
+            b'        E2E_BROWSER: ${{ matrix.browser }}\n'
+            b'        E2E_MODE: browser\n'
+            b'        E2E_URL: http://127.0.0.1:7700/?lang=ko\n'
+            b'        E2E_FIXTURES: ${{ github.workspace }}/inputs/e2e-fixtures\n'
+            b'        E2E_OUTPUT: ${{ github.workspace }}/evidence\n')
+        url = b'        E2E_URL: http://127.0.0.1:7700/?lang=ko\n'
+        self.assertEqual(raw.count(browser_env), 1)
+        self.assertEqual(raw.count(url), 1)
+        raw = raw.replace(browser_env, browser_env.replace(url, b'', 1), 1)
         start = raw.index('    - name: 실패한 비교의 제한된 실시간 숫자 prefix만 독립 재검증\n'.encode())
         end = raw.index(b'    if: github.event.repository.private == false\n  virtual-print-arm64:', start)
         block = raw[start:end]

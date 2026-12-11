@@ -13,6 +13,25 @@ class HopIntegrationTests(unittest.TestCase):
         text=(ROOT/'scripts/build-wasm.sh').read_text()
         self.assertNotIn('prepare_hop_fixes',text)
         self.assertIn('--loader ./tests/hop/loader.mjs --test tests/hop/*.test.mjs',text)
+    def test_browser_native_api_checks_use_the_new_source_bound_wasm(self):
+        text=(ROOT/'scripts/build-wasm.sh').read_text()
+        node='node --experimental-strip-types --loader ./tests/hop/loader.mjs --test tests/hop/*.test.mjs'
+        install='python scripts/wasm_artifacts.py install .work/rebuilt-wasm .work/hop'
+        self.assertEqual(text.count(node),1)
+        self.assertLess(text.index(install),text.index(node))
+        self.assertLess(text.index(node),text.index('pnpm run test:studio'))
+        # Original vendor observations remain before source preparation/rebuild.
+        self.assertLess(text.index('e2e/check_namespaces.py .work/hop .work/hop/apps/studio-host/vendor/rhwp-core .work/namespace-red --red'),text.index('scripts/prepare_upstream.py --patch-only'))
+        self.assertLess(text.index('e2e/table_height.mjs generate'),text.index('scripts/prepare_upstream.py --patch-only'))
+    def test_windows_native_api_checks_use_the_verified_wasm_input(self):
+        text=(ROOT/'scripts/build-msix.ps1').read_text()
+        node='node --experimental-strip-types --loader ./tests/hop/loader.mjs --test tests/hop/*.test.mjs'
+        install='python scripts/wasm_artifacts.py install $WasmDirectory $source'
+        self.assertEqual(text.count(node),1)
+        self.assertLess(text.index(install),text.index(node))
+        # Windows also tests pristine HOP before applying any product overlays.
+        self.assertLess(text.index('pnpm run test:studio'),text.index('python scripts/prepare_upstream.py --patch-only'))
+        self.assertLess(text.index(node),text.index('pnpm run test:studio',text.index(install)))
     def test_release_tests_include_followups_without_dropping_baseline(self):
         text=(ROOT/'e2e/run.py').read_text()
         self.assertIn('from test_hop_followups import suite',text)

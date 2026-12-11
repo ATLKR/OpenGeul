@@ -25,7 +25,6 @@ python scripts/font_test_contract.py .work/hop
 python scripts/prepare_upstream.py --patch-only
 python scripts/prepare_hwpx.py .work/hop
 python scripts/patch_composition.py .work/hop
-node --experimental-strip-types --loader ./tests/hop/loader.mjs --test tests/hop/*.test.mjs
 python scripts/patch_namespaces.py .work/hop/third_party/rhwp
 mkdir -p .work/tooling
 curl --fail --location --proto '=https' --tlsv1.2 https://github.com/wasm-bindgen/wasm-pack/releases/download/v0.14.0/wasm-pack-v0.14.0-x86_64-unknown-linux-musl.tar.gz -o .work/tooling/wasm-pack.tar.gz
@@ -36,6 +35,7 @@ wasmpack="$root/.work/tooling/wasm-pack-v0.14.0-x86_64-unknown-linux-musl/wasm-p
 cp .work/hop/third_party/rhwp/LICENSE .work/rebuilt-wasm/LICENSE
 python scripts/wasm_artifacts.py capture .work/rebuilt-wasm
 python scripts/wasm_artifacts.py install .work/rebuilt-wasm .work/hop
+node --experimental-strip-types --loader ./tests/hop/loader.mjs --test tests/hop/*.test.mjs
 equation_dom_deps="$root/tests/hop/equation-focus-dom"
 equation_npm_global="$root/.work/equation-focus-empty-global.npmrc"
 : > "$equation_npm_global"
