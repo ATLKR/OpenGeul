@@ -61,13 +61,13 @@ HISTORICAL_OUTPUT_SOURCE_SHA256 = {'third_party/rhwp/src/cli/commands/edit/runti
  'third_party/rhwp/src/parser/hwpx/content.rs': '3930d8d2c861a72c05b0196a73d8fb331cfb2781bebb28f109e115f16c25341d'}
 INPUT_SOURCE_SHA256 = {'third_party/rhwp/src/cli/commands/edit/runtime.rs': 'ae6d2cb181e719e548cfbe61da0393ccb837e3749b2422d68267d438db6a295c',
  'third_party/rhwp/src/serializer/hwpx/roundtrip.rs': '962ccc921c30bb3f36c9015d63a16ab44d5d3078b7ba11ce4ee8a3d240beedaa',
- 'third_party/rhwp/src/serializer/hwpx/section.rs': '361f58fdb930f072c731c4a746f56a2674f67087915459ce0d46f10d21400655',
+ 'third_party/rhwp/src/serializer/hwpx/section.rs': '6912224f659c1babca3bf8e75cc4450bae24618c9b1c4b962949b90d27837eb2',
  'third_party/rhwp/src/model/identity/walk.rs': '6381910852edfcdeed8916a8b8f8998d6a06d3568a5f420e3f5cf834dbe87d08',
  'third_party/rhwp/src/model/identity.rs': 'f9791f7dcce9f81e2fc260a0519971bd45838b8b9fb5453eba9682cf6d52efd9',
  'third_party/rhwp/src/serializer/hwpx/field.rs': 'eba22b7936e3e36ef30ee5aafe57ab320e6f1a86dcd37bcdf5476616c593b505',
- 'third_party/rhwp/src/serializer/line_cache.rs': 'c086890c5dd602226c883454e80a82d47de157ce7bd1c4b29d48d6e24668ea52',
+ 'third_party/rhwp/src/serializer/line_cache.rs': 'ff7cc90c0dcf3b3a3e0d29fbff466cce2ee99847cc81c10410f0af8278c32fe2',
  'third_party/rhwp/src/document_core/commands/object_ops/picture_inline_migration.rs': '8da5248dc46339f9c00f292b38e265ea038707436edd76ff253b71943d47032e',
- 'third_party/rhwp/src/serializer/hwpx/roundtrip/export_cache.rs': '4e44962d791b4df7e44241f30a7dc86ba3b401e2c96215f25ab647855eaaf9e7',
+ 'third_party/rhwp/src/serializer/hwpx/roundtrip/export_cache.rs': 'ab7096e867697df6a9226336f0df2b9bac8089a14fe130c0dac7662e33f97269',
  'third_party/rhwp/src/serializer/hwpx_lineage_lines.rs': 'af249806432969f5665c017b7001363fb096bab326721c7c24c43d8ef5749797',
  'third_party/rhwp/src/serializer/cfb_writer.rs': '27e93e5157ee3f2780804fbac6d50126c60d49660485e8865ec1b08c874d8e01',
  'third_party/rhwp/src/model/document.rs': 'f788f60bd309928551e8af87b226cda4bb810e9c12b9d557dac25cd4f775ddd0',
@@ -78,14 +78,14 @@ INPUT_SOURCE_SHA256 = {'third_party/rhwp/src/cli/commands/edit/runtime.rs': 'ae6
  'third_party/rhwp/src/serializer/hwpx/context.rs': '73706779d12d2e76112f508a9b6406136564af8dad696c619559e52800409d40',
  'third_party/rhwp/src/parser/hwpx/content.rs': '7083aecfd13d667c36bfc34ab1bdd7034a8ee1114e56b7ced91a49244d35f423'}
 OUTPUT_SOURCE_SHA256 = {'third_party/rhwp/src/cli/commands/edit/runtime.rs': '654b582680a323f8472515be4f45f54677b8952802914fa4e9f5bc7ce16c43c5',
- 'third_party/rhwp/src/serializer/hwpx/roundtrip.rs': '0e15433c57343acf5269dca71ac09e6da6e7eb1ade82576fd5c12df989f4e6c3',
- 'third_party/rhwp/src/serializer/hwpx/section.rs': '361f58fdb930f072c731c4a746f56a2674f67087915459ce0d46f10d21400655',
+ 'third_party/rhwp/src/serializer/hwpx/roundtrip.rs': '9101fbe41ae2bd5a618bba4f1e2b7710426e9096b92eca665e771dd3d25a6fd3',
+ 'third_party/rhwp/src/serializer/hwpx/section.rs': '6912224f659c1babca3bf8e75cc4450bae24618c9b1c4b962949b90d27837eb2',
  'third_party/rhwp/src/model/identity/walk.rs': '6381910852edfcdeed8916a8b8f8998d6a06d3568a5f420e3f5cf834dbe87d08',
  'third_party/rhwp/src/model/identity.rs': 'f9791f7dcce9f81e2fc260a0519971bd45838b8b9fb5453eba9682cf6d52efd9',
  'third_party/rhwp/src/serializer/hwpx/field.rs': 'bef1e3781454b1ae3ff24fe45f74163d24e2eb52c3f6e6791588ed23e0e8559e',
- 'third_party/rhwp/src/serializer/line_cache.rs': 'c086890c5dd602226c883454e80a82d47de157ce7bd1c4b29d48d6e24668ea52',
+ 'third_party/rhwp/src/serializer/line_cache.rs': 'ff7cc90c0dcf3b3a3e0d29fbff466cce2ee99847cc81c10410f0af8278c32fe2',
  'third_party/rhwp/src/document_core/commands/object_ops/picture_inline_migration.rs': '8da5248dc46339f9c00f292b38e265ea038707436edd76ff253b71943d47032e',
- 'third_party/rhwp/src/serializer/hwpx/roundtrip/export_cache.rs': '4e44962d791b4df7e44241f30a7dc86ba3b401e2c96215f25ab647855eaaf9e7',
+ 'third_party/rhwp/src/serializer/hwpx/roundtrip/export_cache.rs': 'ab7096e867697df6a9226336f0df2b9bac8089a14fe130c0dac7662e33f97269',
  'third_party/rhwp/src/serializer/hwpx_lineage_lines.rs': 'af249806432969f5665c017b7001363fb096bab326721c7c24c43d8ef5749797',
  'third_party/rhwp/src/serializer/cfb_writer.rs': '27e93e5157ee3f2780804fbac6d50126c60d49660485e8865ec1b08c874d8e01',
  'third_party/rhwp/src/model/document.rs': 'f788f60bd309928551e8af87b226cda4bb810e9c12b9d557dac25cd4f775ddd0',
@@ -105,10 +105,10 @@ pub fn hwpx_persistence_document(live: &Document) -> Document {
 
     fn project(para: &mut Paragraph, body_uses_source_frames: bool) {
         let serializable = para.serializable_line_segs();
-        // Snapshot ownership covers the original full row vector, before a
-        // runtime-only fill suffix is removed from the persistent partition.
+        // The parser snapshot owns exactly the serializable prefix. Runtime
+        // fill suffixes never acquire imported source positions.
         let source_vpos = para.source_line_seg_vertical_pos.as_deref()
-            .filter(|positions| positions.len() == para.line_segs.len());
+            .filter(|positions| positions.len() == serializable.len());
         let imported_stored_origin = source_vpos.is_some() && serializable.iter().all(|row|
             row.tag & LineSeg::TAG_EMPTY_SEGMENT == 0 && row.line_height > 0 && row.text_height > 0);
         let unresolved_tab = !para.layout_space_metrics.is_empty()
@@ -790,7 +790,7 @@ REPLACEMENTS['third_party/rhwp/src/document_core/commands/bin_data_prune.rs'] = 
 REPLACEMENTS['third_party/rhwp/src/document_core/mod.rs'] = (('mod commands;\n', 'mod commands;\npub(crate) use commands::bin_data_prune::BinDataRetentionKey;\n'),)
 
 HISTORICAL_OWNER_POLICY = '        let imported_stored_origin = para\n            .source_line_seg_vertical_pos\n            .as_ref()\n            .is_some_and(|v| v.len() == serializable_line_segs.len())\n            && serializable_line_segs.iter().all(|s| {\n                s.tag & LineSeg::TAG_EMPTY_SEGMENT == 0\n                    && s.line_height > 0\n                    && s.text_height > 0\n            });\n        let all_synthetic = !imported_stored_origin\n            && line_segs_are_all_synthetic(axis_line_segs);\n'
-OWNER_POLICY = '        let imported_stored_origin = para\n            .source_line_seg_vertical_pos\n            .as_ref()\n            .is_some_and(|v| v.len() == para.line_segs.len())\n            && serializable_line_segs.iter().all(|s| {\n                s.tag & LineSeg::TAG_EMPTY_SEGMENT == 0\n                    && s.line_height > 0\n                    && s.text_height > 0\n            });\n        let all_synthetic = !imported_stored_origin\n            && line_segs_are_all_synthetic(axis_line_segs);\n'
+OWNER_POLICY = '        let imported_stored_origin = para\n            .source_line_seg_vertical_pos\n            .as_ref()\n            .is_some_and(|v| v.len() == serializable_line_segs.len())\n            && serializable_line_segs.iter().all(|s| {\n                s.tag & LineSeg::TAG_EMPTY_SEGMENT == 0\n                    && s.line_height > 0\n                    && s.text_height > 0\n            });\n        let all_synthetic = !imported_stored_origin\n            && line_segs_are_all_synthetic(axis_line_segs);\n'
 
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()

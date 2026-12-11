@@ -1,6 +1,7 @@
 from pathlib import Path
 import copy
 import hashlib
+import json
 import sys
 import tempfile
 import unittest
@@ -45,7 +46,10 @@ class StoredLineSegOriginPolicyTests(unittest.TestCase):
         self.assertIn('cargo test --locked --target $target --test opengeul_stored_lineseg_origin --features native-skia',body)
 
     def test_exact_origin_and_fresh_source_proof_and_owned_helper(self):
-        self.assertEqual(len(origin.SOURCE_FILES), 5)
+        self.assertEqual(len(origin.SOURCE_FILES), 6)
+        self.assertEqual(set(origin.SOURCE_FILES),set(origin.INPUT_SOURCE_SHA256))
+        self.assertEqual(set(origin.SOURCE_FILES),set(origin.OUTPUT_SOURCE_SHA256))
+        self.assertEqual(origin.SOURCE_FILES[-1],'third_party/rhwp/src/serializer/line_cache.rs')
         self.assertIn('third_party/rhwp/src/renderer/composer/line_breaking.rs', origin.SOURCE_FILES)
         proof,helpers=self.applied()
         self.assertEqual(set(proof), {'beforeSha256','afterSha256','helperSha256'})
@@ -105,5 +109,107 @@ class StoredLineSegOriginPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):origin.validate_contract(proof,self.after,{origin.HELPER:'0'*64})
         missing=dict(self.after);missing.pop(origin.SOURCE_FILES[0])
         with self.assertRaises(ValueError):origin.validate_contract(proof,missing,helpers)
+
+    def test_new_sixth_source_is_required_in_each_proof_and_compiled_inventory(self):
+        name='third_party/rhwp/src/serializer/line_cache.rs';proof,helpers=self.applied()
+        self.assertIn(name,proof['beforeSha256']);self.assertIn(name,proof['afterSha256'])
+        for field in ('beforeSha256','afterSha256'):
+            bad=copy.deepcopy(proof);bad[field].pop(name)
+            with self.subTest(field=field),self.assertRaises(ValueError):origin.validate_contract(bad,self.after,helpers)
+        for digest in (None,'0'*64):
+            bad=dict(self.after)
+            if digest is None:bad.pop(name)
+            else:bad[name]=digest
+            with self.subTest(digestKnown=digest is not None),self.assertRaises(ValueError):origin.validate_contract(proof,bad,helpers)
+
+    def test_sixth_anchor_mutation_or_duplication_cannot_change_the_other_five(self):
+        name='third_party/rhwp/src/serializer/line_cache.rs'
+        old,_=origin.REPLACEMENTS[name][0]
+        for raw in (b'// missing source-position boundary\n',(old+old).encode()):
+            (self.source/name).write_bytes(raw);self.before[name]=sha(raw)
+            with self.assertRaises(ValueError):origin.apply(self.source)
+            for other in origin.SOURCE_FILES[:-1]:
+                self.assertEqual(sha((self.source/other).read_bytes()),self.before[other])
+
+class PinnedPrefixBoundaryTests(unittest.TestCase):
+    CACHE='third_party/rhwp/src/serializer/line_cache.rs'
+    RAW='c086890c5dd602226c883454e80a82d47de157ce7bd1c4b29d48d6e24668ea52'
+    AFTER='ff7cc90c0dcf3b3a3e0d29fbff466cce2ee99847cc81c10410f0af8278c32fe2'
+    BEFORE_LINE='        .filter(|positions| positions.len() == para.line_segs.len())\n'
+    AFTER_LINE='        .filter(|positions| positions.len() == para.serializable_line_segs().len())\n'
+
+    def cache(self):
+        # A tracked public fixture keeps these checks mandatory in fresh CI;
+        # preparation of .work or availability of Git objects is not required.
+        raw=(ROOT/'tests/fixtures/rhwp-0.9.2-line_cache.rs').read_bytes()
+        self.assertEqual(sha(raw),self.RAW)
+        self.assertEqual(hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest(),
+            'd277b0564e4a7aa47218edccc411e0091475e4e3')
+        return raw
+
+    def inverse(self,raw):
+        # Admit only this one reviewed immutable c520 delta, never a new hash
+        # or a generic replacement that could hide a changed body-frame guard.
+        if sha(raw)!=self.AFTER or raw.count(self.AFTER_LINE.encode())!=1:
+            raise ValueError('Unreviewed prefix boundary')
+        raw=raw.replace(self.AFTER_LINE.encode(),self.BEFORE_LINE.encode(),1)
+        if sha(raw)!=self.RAW:raise ValueError('Original c520 boundary was not restored')
+        return raw
+
+    def test_cached_public_fixture_requires_sha_and_blob_without_worktree_reads(self):
+        import subprocess
+        fixture=ROOT/'tests/fixtures/rhwp-0.9.2-line_cache.rs';raw=fixture.read_bytes();seen=[]
+        def only_fixture(path):
+            self.assertEqual(path,fixture,'The mandatory boundary cannot read mutable .work sources')
+            seen.append(1);return raw
+        with patch.object(Path,'read_bytes',only_fixture),patch.object(subprocess,'run',side_effect=AssertionError('Mandatory fixture checks cannot invoke Git')):
+            self.assertEqual(self.cache(),raw)
+        self.assertEqual(seen,[1])
+        with patch.object(Path,'read_bytes',return_value=raw+b'\n'),self.assertRaises(AssertionError):self.cache()
+        with patch.object(hashlib,'sha1') as blob:
+            blob.return_value.hexdigest.return_value='0'*40
+            with self.assertRaises(AssertionError):self.cache()
+
+    def test_fixed_sixth_source_one_guard_inverse_restores_exact_c520_bytes(self):
+        raw=self.cache();self.assertEqual(raw.count(self.BEFORE_LINE.encode()),1)
+        self.assertEqual(origin.REPLACEMENTS[self.CACHE],((self.BEFORE_LINE,self.AFTER_LINE),))
+        after=raw.replace(self.BEFORE_LINE.encode(),self.AFTER_LINE.encode(),1)
+        self.assertEqual(sha(after),self.AFTER);self.assertEqual(self.inverse(after),raw)
+        self.assertEqual(origin.INPUT_SOURCE_SHA256[self.CACHE],self.RAW)
+        self.assertEqual(origin.OUTPUT_SOURCE_SHA256[self.CACHE],self.AFTER)
+        self.assertIn(b'&& (!body_uses_source_frames || source_vertical_positions(para).is_some())',after)
+
+    def test_exact_inverse_rejects_missing_duplicate_changed_guard_or_extra_source(self):
+        raw=self.cache().replace(self.BEFORE_LINE.encode(),self.AFTER_LINE.encode(),1)
+        for damaged in (raw.replace(self.AFTER_LINE.encode(),b''),
+                raw.replace(self.AFTER_LINE.encode(),2*self.AFTER_LINE.encode()),
+                raw.replace(self.AFTER_LINE.encode(),b'        .filter(|positions| true)\n'),
+                raw.replace(b'!body_uses_source_frames',b'body_uses_source_frames'),
+                raw+b'\n// unreviewed extra source\n'):
+            with self.assertRaises(ValueError):self.inverse(damaged)
+
+    def test_original_five_and_historical_pin_families_cannot_be_relabelled(self):
+        def canonical(value):return sha(json.dumps(value,sort_keys=True,separators=(',',':')).encode())
+        current=dict(origin.INPUT_SOURCE_SHA256);current.pop(self.CACHE)
+        self.assertEqual(canonical(current),'0e3e3163c45efff77d981e0f43bf3457d9b52f331dadf0db3922486f946c3e91')
+        current=dict(origin.OUTPUT_SOURCE_SHA256);current.pop(self.CACHE)
+        current['third_party/rhwp/src/serializer/hwpx/section.rs']='361f58fdb930f072c731c4a746f56a2674f67087915459ce0d46f10d21400655'
+        current['third_party/rhwp/src/serializer/hwpx/roundtrip/export_cache.rs']='4e44962d791b4df7e44241f30a7dc86ba3b401e2c96215f25ab647855eaaf9e7'
+        self.assertEqual(canonical(current),'7e8c49613e9a170c85680b46ab57242df4eead6ed85018a329e062f72f1e595c')
+        self.assertEqual(canonical(origin.RHWP_091_INPUT_SOURCE_SHA256),'b64bab05fd7ab475bb7a3a532348cddc5e749ac43d4fd594411c16429a178135')
+        self.assertEqual(canonical(origin.RHWP_091_OUTPUT_SOURCE_SHA256),'eeb99e592f9fbacd712d3cefc51df9618db4d56e52dedbcf4f44bf8d38ce01af')
+
+    def test_writer_and_independent_oracle_require_exact_owned_prefix(self):
+        import hwpx_persistence_verification as policy
+        for body in (origin._AFTER_2,origin._AFTER_3):
+            self.assertEqual(body.count('v.len() == serializable_line_segs.len()'),2)
+            self.assertNotIn('v.len() == para.line_segs.len()',body)
+            self.assertNotIn('.min(',body)
+        self.assertIn('positions.len() == serializable.len()',policy.LINE_CACHE_PROJECTION)
+        self.assertNotIn('positions.len() == para.line_segs.len()',policy.LINE_CACHE_PROJECTION)
+        self.assertIn('&& (!body_uses_source_frames || source_vpos.is_some())',policy.LINE_CACHE_PROJECTION)
+        self.assertIn('can_serialize_hwpx_line_partition(para, body_uses_source_frames)',origin._AFTER_3)
+        self.assertEqual(policy.OWNER_POLICY.count('v.len() == serializable_line_segs.len()'),1)
+
 
 if __name__=='__main__':unittest.main()

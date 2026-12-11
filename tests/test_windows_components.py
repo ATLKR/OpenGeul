@@ -836,9 +836,12 @@ class WindowsComponentsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Native integration test is not correctly registered'):
             c.source_contract(source, c.configured())
 
-    def test_stored_line_origin_five_compiled_sources_and_public_proof_are_mandatory(self):
+    def test_stored_line_origin_six_compiled_sources_and_public_proof_are_mandatory(self):
         source = self.source(); c = self.helper()
-        self.assertEqual(len(stored_lineseg_origin.SOURCE_FILES), 5)
+        self.assertEqual(len(stored_lineseg_origin.SOURCE_FILES), 6)
+        self.assertEqual(set(stored_lineseg_origin.SOURCE_FILES),set(stored_lineseg_origin.INPUT_SOURCE_SHA256))
+        self.assertEqual(set(stored_lineseg_origin.SOURCE_FILES),set(stored_lineseg_origin.OUTPUT_SOURCE_SHA256))
+        self.assertIn('third_party/rhwp/src/serializer/line_cache.rs',stored_lineseg_origin.SOURCE_FILES)
         self.assertTrue(set(stored_lineseg_origin.SOURCE_FILES) <= set(c.SOURCE_FILES))
         _, contract = c.source_contract(source, c.configured())
         for name in stored_lineseg_origin.SOURCE_FILES:

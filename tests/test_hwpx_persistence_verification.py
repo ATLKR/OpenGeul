@@ -267,8 +267,19 @@ fn paragraph(v:i32)->Paragraph{Paragraph{text:"owned".into(),line_segs:vec![row(
     let Control::Header(h)=&out.sections[0].paragraphs[1].controls[0]else{panic!()};assert_eq!(h.paragraphs[0].line_segs,vec![row(30)]);
     assert_eq!(out.sections[0].section_def.master_pages[0].paragraphs[0].line_segs,vec![row(40)]);assert_eq!(live.sections[0].paragraphs[1].line_segs,vec![row(2)]);
 }
-#[test] fn source_snapshot_matches_full_rows_before_runtime_suffix_is_removed(){
-    let mut p=paragraph(1);p.line_segs.extend([row(2),row(3)]);p.layout_only_fill_lines=1;p.source_line_seg_vertical_pos=Some(vec![10,20,30]);
+#[test] fn malformed_short_or_runtime_suffix_snapshot_is_not_stored_source(){
+    for positions in [vec![10],vec![10,20,30]] {
+        let mut p=paragraph(1);p.line_segs.extend([row(2),row(3)]);p.layout_only_fill_lines=1;p.source_line_seg_vertical_pos=Some(positions);
+        let before=p.line_segs.clone();
+        let live=Document{sections:vec![Section{paragraphs:vec![p],..Default::default()}],..Default::default()};
+        let out=hwpx_persistence_document(&live);
+        assert!(out.sections[0].paragraphs[0].line_segs.is_empty());
+        assert_eq!(live.sections[0].paragraphs[0].line_segs,before);
+        assert_eq!(live.sections[0].paragraphs[0].layout_only_fill_lines,1);
+    }
+}
+#[test] fn source_snapshot_matches_owned_prefix_before_runtime_suffix_is_removed(){
+    let mut p=paragraph(1);p.line_segs.extend([row(2),row(3)]);p.layout_only_fill_lines=1;p.source_line_seg_vertical_pos=Some(vec![10,20]);
     let live=Document{sections:vec![Section{paragraphs:vec![p],..Default::default()}],..Default::default()};let out=hwpx_persistence_document(&live);
     assert_eq!(out.sections[0].paragraphs[0].line_segs,vec![row(10),row(20)]);assert_eq!(live.sections[0].paragraphs[0].line_segs.len(),3);
 }
@@ -309,7 +320,14 @@ class GeneratedRustOracleTests(unittest.TestCase):
         core=RAW_SOURCE/'third_party/rhwp'
         walker=(core/'src/model/identity/walk.rs').read_text().split('#[derive(Clone, Copy)]')[0]
         tab=rust_function((core/'src/model/paragraph.rs').read_text(),'tab_ext_is_placeholder')
-        line=(core/'src/serializer/line_cache.rs').read_text()
+        # Use the reviewed raw object plus this exact owned-prefix patch, even
+        # while the parent is validating another prepared checkout generation.
+        name='third_party/rhwp/src/serializer/line_cache.rs';line=fixed_raw_sources()[name]
+        for before,after in stored_lineseg_origin.REPLACEMENTS[name]:
+            self.assertEqual(line.count(before.encode()),1)
+            line=line.replace(before.encode(),after.encode(),1)
+        self.assertEqual(hashlib.sha256(line).hexdigest(),stored_lineseg_origin.OUTPUT_SOURCE_SHA256[name])
+        line=line.decode()
         line='\n'.join(s for s in line.splitlines() if not s.startswith('//!'))
         models=RUST_MODELS.replace('__IDENTITY_WALK__',walker).replace('__TAB_PREDICATE__',tab).replace('__LINE_POLICY__',line)
         generated=policy.REPLACEMENTS['third_party/rhwp/src/serializer/hwpx/roundtrip.rs'][0][1]
@@ -323,6 +341,6 @@ class GeneratedRustOracleTests(unittest.TestCase):
             self.assertEqual(built.returncode,0,built.stderr)
             run=subprocess.run([str(binary),'--nocapture'],env=env,text=True,capture_output=True)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
-            self.assertIn('12 passed',run.stdout)
+            self.assertIn('13 passed',run.stdout)
 
 if __name__=='__main__':unittest.main()

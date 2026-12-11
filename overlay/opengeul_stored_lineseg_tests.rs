@@ -757,7 +757,14 @@ fn persistence_runtime_owner_policy_preserves_imported_rows_axes_and_suffix_boun
     use rhwp::serializer::hwpx::roundtrip::hwpx_persistence_document;
     let original=rhwp::parse_document(&persistence_owned_hwpx_input()).expect("owned stored positive source");
     for case in 0..7 {
-        let mut live=original.clone();let p=&mut live.sections[0].paragraphs[2];
+        let mut live=original.clone();
+        if [1,2].contains(&case) {
+            for p in &mut live.sections[0].paragraphs {
+                assert!(!p.rebuilt_source_line_frame,"the ordinary control must start from imported rather than rebuilt rows");
+                p.source_line_seg_vertical_pos=None;
+            }
+        }
+        let p=&mut live.sections[0].paragraphs[2];
         assert_eq!(p.line_segs.len(),1);let original_row=p.line_segs[0].clone();p.hwpx_axis_shift=16;
         match case {
             0=>{},
@@ -790,6 +797,10 @@ fn persistence_runtime_owner_policy_preserves_imported_rows_axes_and_suffix_boun
 #[test]
 fn persistence_none_ordinary_rows_keep_all_nine_fields() {
     let mut live=rhwp::parse_document(&persistence_owned_hwpx_input()).expect("owned ordinary stored HWPX");
+    for p in &mut live.sections[0].paragraphs {
+        assert!(!p.rebuilt_source_line_frame,"the ordinary control must start from imported rather than rebuilt rows");
+        p.source_line_seg_vertical_pos=None;
+    }
     let p=&mut live.sections[0].paragraphs[2];
     assert_eq!(p.line_segs.len(),1,"the ordinary None control uses one actual stored row");
     assert!(p.line_segs.iter().all(|row|row.tag&LineSeg::TAG_IMPLEMENTATION_PROPERTY==0),"the legacy control remains ordinary rather than runtime-tagged");
@@ -801,6 +812,44 @@ fn persistence_none_ordinary_rows_keep_all_nine_fields() {
     let reopened=rhwp::parse_document(&bytes).expect("ordinary None independent HWPX reopen");
     assert_eq!(tuples(&reopened.sections[0].paragraphs[2]),original,"ordinary None save/reopen preserves all nine stored fields");
     assert_eq!(tuples(&live.sections[0].paragraphs[2]),original,"the independent persistence expectation cannot mutate the live row");
+}
+
+#[test]
+fn persistence_body_source_frames_reject_unowned_ordinary_and_mixed_rows() {
+    for mixed in [false,true] {
+        let mut live=rhwp::parse_document(&persistence_owned_hwpx_input()).expect("owned source-frame HWPX");
+        assert!(live.sections[0].paragraphs.iter().enumerate().any(|(i,p)|i!=2 && p.source_line_seg_vertical_pos.is_some()));
+        let p=&mut live.sections[0].paragraphs[2];
+        p.source_line_seg_vertical_pos=None;
+        assert!(p.line_segs.iter().all(|row|row.tag&LineSeg::TAG_IMPLEMENTATION_PROPERTY==0));
+        if mixed {let mut runtime=p.line_segs[0].clone();runtime.tag|=LineSeg::TAG_IMPLEMENTATION_PROPERTY;p.line_segs.insert(0,runtime);}
+        let before=format!("{live:?}");
+        let expected=rhwp::serializer::hwpx::roundtrip::hwpx_persistence_document(&live);
+        assert!(expected.sections[0].paragraphs[2].line_segs.is_empty(),"a body with source frames cannot publish another paragraph's unowned coordinates");
+        let bytes=rhwp::serializer::serialize_hwpx(&live).expect("source-frame HWPX save");
+        let reopened=rhwp::parse_document(&bytes).expect("source-frame HWPX independent reopen");
+        assert!(reopened.sections[0].paragraphs[2].line_segs.is_empty(),"the actual writer must enforce the same body-frame boundary");
+        assert_eq!(format!("{live:?}"),before,"the export guard must not mutate live source rows");
+    }
+}
+
+#[test]
+fn persistence_renderer_suffix_rejects_incomplete_and_suffix_owned_snapshots() {
+    for snapshot_count in [0,2] {
+        let mut live=rhwp::parse_document(&persistence_owned_hwpx_input()).expect("owned suffix boundary HWPX");
+        let p=&mut live.sections[0].paragraphs[2];
+        let mut suffix=p.line_segs[0].clone();suffix.vertical_pos+=999;
+        p.line_segs.push(suffix);p.layout_only_fill_lines=1;
+        assert_eq!(p.serializable_line_segs().len(),1);
+        p.source_line_seg_vertical_pos=Some(vec![3200;snapshot_count]);
+        let before=format!("{live:?}");
+        let expected=rhwp::serializer::hwpx::roundtrip::hwpx_persistence_document(&live);
+        assert!(expected.sections[0].paragraphs[2].line_segs.is_empty(),"the source snapshot must cover exactly the persistent prefix");
+        let bytes=rhwp::serializer::serialize_hwpx(&live).expect("invalid suffix snapshot HWPX save");
+        let reopened=rhwp::parse_document(&bytes).expect("invalid suffix snapshot independent reopen");
+        assert!(reopened.sections[0].paragraphs[2].line_segs.is_empty(),"a renderer suffix cannot supply stored source ownership");
+        assert_eq!(format!("{live:?}"),before);
+    }
 }
 
 #[test]
