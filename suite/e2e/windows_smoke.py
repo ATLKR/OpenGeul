@@ -102,7 +102,13 @@ def activate_owned_suite(api, process, hwnd, record):
 def source_menu_launch_options(source_prepared, *, deadline):
     if source_prepared is None:return {}
     from native_menu_source_selection import source_menu_for_launch
-    return dict(source_menu=source_menu_for_launch(source_prepared,deadline=deadline))
+    selection=source_menu_for_launch(source_prepared,deadline=deadline)
+    # Every source-selected launch passes here before CreateProcess. Legacy
+    # launches do no SDK work. The original startup deadline is never extended.
+    from native_uia_sdk_preparation import acquire_backend
+    acquire_backend()
+    assert time.monotonic()<deadline, 'Host SDK preparation exhausted startup deadline'
+    return dict(source_menu=selection)
 
 
 def source_menu_action_options(process):

@@ -15,7 +15,40 @@ sys.path[:0]=[str(REPO/'suite/tests'),str(REPO/'suite/e2e'),str(REPO)]
 import test_owned_native_menu as original
 
 
+# Reverse exactly this reviewed SDK-call replacement before the original 14
+# guard hashes are checked. Extra queries, weaker type guards or another branch
+# cannot be normalized by this inverse. The original fixture remains immutable.
+_COMPILED_RUNTIME_DELTA = "if getattr(self, '_native_point_profile_version', 1) == 4:\n    from native_menu_msaa_hit import _iid\n    kind = type(element)\n    interface = getattr(kind, '__com_interface__', None)\n    assert observation['declaration']['verified'] is True and issubclass(kind, C.c_void_p) and isinstance(interface, type) and any((_iid(base, 'element') for base in interface.__mro__)) and bool(C.cast(element, C.c_void_p).value), 'Compiled runtime-ID borrowed interface differs'\n    backend = self._sdk_backend()\n    anchor = backend.snapshot()\n    prefix = {}\n    from native_uia_sdk import runtime_packet\n    observation['backendCode'] = 1\n    try:\n        raw = self._uia_call(3, backend.runtime_id, element, prefix)\n    finally:\n        observation['compiledRuntime'] = runtime_packet(prefix)\n    assert self._sdk_backend() is backend and backend.snapshot() == anchor, 'Compiled runtime-ID backend changed'\nelse:\n    raw = self._uia_call(3, element.GetRuntimeId)"
+
+
+def without_compiled_runtime(tree):
+    tree=copy.deepcopy(tree)
+    probe,=[node for node in tree.body if isinstance(node,ast.ClassDef)and node.name=='NativeMenuProbe']
+    runtime,=[node for node in probe.body if isinstance(node,ast.FunctionDef)and node.name=='_runtime']
+    candidates=[(index,node)for index,node in enumerate(runtime.body)if isinstance(node,ast.If)and any(isinstance(n,ast.Constant)and n.value=='_native_point_profile_version'for n in ast.walk(node.test))]
+    if len(candidates)!=1:raise ValueError('Unexpected compiled runtime branch count')
+    index,node=candidates[0]
+    expected=ast.parse(_COMPILED_RUNTIME_DELTA).body[0]
+    if ast.dump(node,include_attributes=False)!=ast.dump(expected,include_attributes=False):
+        raise ValueError('Unreviewed compiled runtime replacement')
+    runtime.body[index:index+1]=ast.parse('raw=self._uia_call(3,element.GetRuntimeId)').body
+    return tree
+
+
 class FocusedBoundaryTests(unittest.TestCase):
+    def test_compiled_runtime_inverse_rejects_missing_duplicate_or_changed_guards(self):
+        source=(BASE/'suite/e2e/owned_native_menu.py').read_text()
+        for damage in ('missing','duplicate','typeguard','extraquery'):
+            tree=ast.parse(source)
+            probe=next(n for n in tree.body if isinstance(n,ast.ClassDef)and n.name=='NativeMenuProbe')
+            runtime=next(n for n in probe.body if isinstance(n,ast.FunctionDef)and n.name=='_runtime')
+            index=next(i for i,n in enumerate(runtime.body)if isinstance(n,ast.If)and any(isinstance(v,ast.Constant)and v.value=='_native_point_profile_version'for v in ast.walk(n.test)))
+            if damage=='missing':runtime.body.pop(index)
+            elif damage=='duplicate':runtime.body.insert(index,copy.deepcopy(runtime.body[index]))
+            elif damage=='typeguard':runtime.body[index].body[3].test=ast.Constant(value=True)
+            else:runtime.body[index].body.append(ast.parse('self._uia_call(3,element.GetRuntimeId)').body[0])
+            with self.subTest(damage=damage),self.assertRaises(ValueError):without_compiled_runtime(tree)
+
     def setUp(self):
         path=BASE/'suite/e2e/owned_native_menu.py'
         self.assertTrue(path.is_file(),'Focused boundary candidate is missing')
@@ -227,7 +260,7 @@ class FocusedBoundaryTests(unittest.TestCase):
                     if isinstance(child,ast.FunctionDef) and child.name in names:
                         result['.'.join(path)]=hashlib.sha256(ast.dump(child,include_attributes=False).encode()).hexdigest()
                     visit(child,path)
-            tree=ast.parse(text)
+            tree=without_compiled_runtime(ast.parse(text))
             probe,=[node for node in tree.body if isinstance(node,ast.ClassDef) and node.name=='NativeMenuProbe']
             # Independently reviewed final Base source 441b2892. These are new
             # boundaries, not replacements for any of the immutable 14 hashes.

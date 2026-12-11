@@ -89,11 +89,25 @@ class SourceMenuNativeCliTests(unittest.TestCase):
         from test_native_menu_source_selection import SourceMenuSelectionTests
         fixture=SourceMenuSelectionTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
         prepared=fixture.prepared();deadline=time.monotonic()+30
-        first=smoke.source_menu_launch_options(prepared,deadline=deadline)['source_menu']
-        second=smoke.source_menu_launch_options(prepared,deadline=deadline)['source_menu']
+        with patch('native_uia_sdk_preparation.acquire_backend')as sdk:
+            first=smoke.source_menu_launch_options(prepared,deadline=deadline)['source_menu']
+            second=smoke.source_menu_launch_options(prepared,deadline=deadline)['source_menu']
+            self.assertEqual(sdk.call_count,2)
         self.assertIsNot(first,second);self.assertIs(first.prepared,prepared);self.assertIs(second.prepared,prepared)
         self.assertEqual((first.launch_deadline,second.launch_deadline),(deadline,deadline))
         self.assertEqual(smoke.source_menu_launch_options(None,deadline=-1),{})
+
+    def test_source_host_sdk_failure_stops_launch_without_legacy_or_deadline_fallback(self):
+        with patch('native_uia_sdk_preparation.acquire_backend')as sdk:
+            self.assertEqual(smoke.source_menu_launch_options(None,deadline=-1),{})
+            sdk.assert_not_called()
+        import time
+        from test_native_menu_source_selection import SourceMenuSelectionTests
+        fixture=SourceMenuSelectionTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
+        prepared=fixture.prepared();primary=AssertionError('Synthetic SDK preparation boundary')
+        with patch('native_uia_sdk_preparation.acquire_backend',side_effect=primary)as sdk:
+            with self.assertRaises(AssertionError)as caught:smoke.source_menu_launch_options(prepared,deadline=time.monotonic()+30)
+            self.assertIs(caught.exception,primary);sdk.assert_called_once_with()
 
     def test_source_context_is_explicit_at_each_windows_launch_leaf(self):
         import inspect

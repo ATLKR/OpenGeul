@@ -140,6 +140,15 @@ def collect(probe,left,right):
         sdk=SdkAbi(client_interface=library.IUIAutomation,element_interface=library.IUIAutomationElement,
             legacy_interface=legacy,accessible_interface=accessible,guid_type=GUID,hresult_type=HRESULT,
             variant_type=VARIANT,function_factory=factory)
+        compiled=getattr(probe,'_native_point_profile_version',1)==4
+        backend=probe._sdk_backend() if compiled else None
+        backend_anchor=backend.snapshot() if compiled else None
+        def compare_once(first,second,out):
+            if not compiled:return sdk.call('compare',client,first,second,out)
+            require(probe._sdk_backend() is backend and backend.snapshot()==backend_anchor)
+            result=backend.compare(client,first,second,out)
+            require(probe._sdk_backend() is backend and backend.snapshot()==backend_anchor)
+            return result
         for pointer,expected in ((client,'client'),(left,'element'),(right,'element')):
             kind=type(pointer);interface=getattr(kind,'__com_interface__',None)
             require(issubclass(kind,C.c_void_p) and isinstance(interface,type)
@@ -156,7 +165,7 @@ def collect(probe,left,right):
             value['observedMask']|=2;out=C.c_int32()
             value['phaseCode']=3;value['nativeAttempted']=1
             begin_call(0,now,timeout)
-            hr=sdk.call('compare',client,left,right,C.byref(out));calls[0]['completed']=1
+            hr=compare_once(left,right,C.byref(out));calls[0]['completed']=1
             require(type(hr) is int and -(1<<31)<=hr<1<<31)
             value.update(nativeReturned=1,hresultBits=hr&0xffffffff);value['observedMask']|=4
             calls[0].update(hresultObserved=1,hresultBits=hr&0xffffffff)
@@ -255,7 +264,7 @@ def collect(probe,left,right):
                         timeout_anchor=dict(timeout)
                         out=C.c_int32();matrix['pairAttemptMask']|=1<<index
                         begin_call(index+1,now,timeout)
-                        hr=sdk.call('compare',client,first_arg,second_arg,C.byref(out));calls[index+1]['completed']=1
+                        hr=compare_once(first_arg,second_arg,C.byref(out));calls[index+1]['completed']=1
                         require(type(hr)is int and -(1<<31)<=hr<1<<31)
                         matrix['pairHresultMask']|=1<<index;matrix['hresult'+str(index)]=hr&0xffffffff
                         calls[index+1].update(hresultObserved=1,hresultBits=hr&0xffffffff)

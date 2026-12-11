@@ -873,6 +873,11 @@ class NativeMenuSmokeTests(unittest.TestCase):
             self.assertEqual(report['expectedCaseCount'], 6)
             self.assertEqual(report['completedCaseCount'], 6)
             self.assertIn('save-as-cancel', report['externalAcceptanceGates'])
+            from native_uia_sdk_preparation import closed_cached_packet
+            self.assertEqual(report['hostSdkPreparation'],closed_cached_packet())
+            self.assertEqual(report['hostSdkPreparation']['authority'],0)
+            with (Path(folder)/'results.json').open()as stream:
+                self.assertEqual(json.load(stream)['hostSdkPreparation'],report['hostSdkPreparation'])
 
     def test_unconfirmed_cleanup_stops_cohort_before_another_engine_is_launched(self):
         calls = []

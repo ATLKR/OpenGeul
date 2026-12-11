@@ -1315,6 +1315,16 @@ class NativeMenuProbe(NativeControlProbe):
         assert type(raw) is bool or type(raw) is int and -(2**31)<=raw<2**31, 'Native UIA comparison returned an invalid BOOL'
         observation.update(areSameObserved=True,areSame=bool(raw))
         return bool(raw)
+    def _sdk_backend(self):
+        # Startup alone may prepare/load. A profile-4 provider call never
+        # compiles, reads files or falls back to the legacy marshalled path.
+        from native_uia_sdk_preparation import prepared_backend
+        backend=prepared_backend()
+        retained=getattr(self,'_compiled_sdk',None)
+        if retained is None:self._compiled_sdk=backend
+        else:assert retained is backend, 'Compiled native SDK backend changed'
+        backend.snapshot()
+        return backend
     def _declaration(self,element):
         result=dict(interfaceKnown=False,methodUnique=False,hresultDeclared=False,singleOutArgument=False,
             outFlag=False,retvalFlag=False,exactFlags=False,safeArrayInt32=False,verified=False,
@@ -1347,7 +1357,20 @@ class NativeMenuProbe(NativeControlProbe):
             versionObserved=interop.get('versionObserved') is True,declaration=self._declaration(element),
             callSucceeded=False,rawTypeCode=0,length=None,elementTypeCodes=[],empty=False,signed32Valid=False)
         interop['lastRuntimeObservation']=observation
-        raw=self._uia_call(3,element.GetRuntimeId);observation['callSucceeded']=True
+        if getattr(self,'_native_point_profile_version',1)==4:
+            from native_menu_msaa_hit import _iid
+            kind=type(element);interface=getattr(kind,'__com_interface__',None)
+            assert (observation['declaration']['verified'] is True and issubclass(kind,C.c_void_p)
+                and isinstance(interface,type) and any(_iid(base,'element')for base in interface.__mro__)
+                and bool(C.cast(element,C.c_void_p).value)), 'Compiled runtime-ID borrowed interface differs'
+            backend=self._sdk_backend();anchor=backend.snapshot();prefix={}
+            from native_uia_sdk import runtime_packet
+            observation['backendCode']=1
+            try:raw=self._uia_call(3,backend.runtime_id,element,prefix)
+            finally:observation['compiledRuntime']=runtime_packet(prefix)
+            assert self._sdk_backend() is backend and backend.snapshot()==anchor, 'Compiled runtime-ID backend changed'
+        else:raw=self._uia_call(3,element.GetRuntimeId)
+        observation['callSucceeded']=True
         observation['rawTypeCode']=1 if type(raw) is list else 2 if type(raw) is tuple else 3 if raw is None else 4
         if type(raw) in (list,tuple):
             observation.update(length=len(raw),empty=len(raw)==0,

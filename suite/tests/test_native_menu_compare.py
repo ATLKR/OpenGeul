@@ -32,6 +32,9 @@ class NativeMenuCompareTests(unittest.TestCase):
         def wrapper(a,b):state['wrapper']+=1;return bool(state['bits'])
         client.CompareElements=wrapper
         probe=object.__new__(probe_type);probe._uia=NS(iuia=client);probe.provider_client=client
+        from test_native_uia_sdk import borrowed_comparison_backend
+        backend=borrowed_comparison_backend(native)
+        probe._compiled_sdk=backend;probe._sdk_backend=lambda:backend
         probe._uia_library=NS(IUIAutomation=spec['client_interface'],IUIAutomationElement=spec['element_interface'],
             IUIAutomationLegacyIAccessiblePattern=spec['legacy_interface'])
         probe._native_point_profile=version!=1;probe._native_point_profile_version=version
@@ -205,6 +208,48 @@ class NativeMenuCompareTests(unittest.TestCase):
                 self.assertIs(probe._same(left,right),False)
                 self.assertEqual((state['calls'],state['wrapper']),(0,1))
                 self.assertNotIn('nativeComparison',probe.interop['lastComparison'])
+
+    def runtime_fixture(self,**changes):
+        _,probe,node,_,state,spec=self.fixture()
+        from test_native_uia_sdk import NativeSdkTests
+        class Array(C.Structure):pass
+        array=C.POINTER(Array);array._itemtype_=C.c_int
+        spec['element_interface']._methods_.append(NS(name='GetRuntimeId',restype=C.c_int32,
+            argtypes=(C.POINTER(array),),paramflags=((10,'runtimeId'),)))
+        probe._hresult_type=C.c_int32;probe.interop.update(versionObserved=True,versionTuple=[1,4,17])
+        owner=NativeSdkTests('runTest');module=owner.module()
+        library=owner.library(runtime=owner.runtime(**changes));backend=module.Backend(library,0x8664)
+        probe._compiled_sdk=backend;probe._sdk_backend=lambda:backend
+        node.GetRuntimeId=lambda:self.fail('Profile 4 must not read the marshalled ID')
+        return probe,node,library
+
+    def test_profile_four_runtime_uses_one_compiled_call_and_keeps_empty_unqualified(self):
+        probe,node,library=self.runtime_fixture()
+        value,observation=probe._runtime(node)
+        self.assertEqual(value,[])
+        self.assertEqual(library.OpenGeulUiSdkRuntime.calls,1)
+        self.assertEqual(library.OpenGeulUiSdkCompare.calls,0)
+        from native_uia_sdk import RuntimeWire
+        packet=observation['compiledRuntime']
+        self.assertEqual((observation['backendCode'],packet[1+RuntimeWire._names.index('arrayPresent')],
+            packet[1+RuntimeWire._names.index('dimensions')]),(1,1,1))
+        self.assertNotIn('identity',observation)
+        self.assertIs(observation['declaration']['hresultValueObserved'],False,
+            'Generated declaration metadata must not pretend to observe the compiled return')
+
+    def test_profile_four_null_or_failed_runtime_does_not_fall_back_or_gain_identity(self):
+        for change in ({'arrayPresent':0,'shapeAccepted':0},{'hresultBits':0x80131505,'shapeAccepted':0}):
+            with self.subTest(change=change):
+                probe,node,library=self.runtime_fixture(**change)
+                with self.assertRaises(AssertionError):probe._runtime(node)
+                self.assertEqual(library.OpenGeulUiSdkRuntime.calls,1)
+                self.assertIs(probe.interop['lastRuntimeObservation']['callSucceeded'],False)
+
+    def test_profile_four_unknown_runtime_declaration_never_enters_compiled_provider(self):
+        probe,node,library=self.runtime_fixture()
+        type(node).__com_interface__._methods_[-1].paramflags=((2,'runtimeId'),)
+        with self.assertRaises(AssertionError):probe._runtime(node)
+        self.assertEqual(library.OpenGeulUiSdkRuntime.calls,0)
 
 
 if __name__=='__main__':unittest.main()

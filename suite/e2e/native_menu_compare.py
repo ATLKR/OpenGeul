@@ -21,6 +21,7 @@ def compare(probe,left,right,observation):
     generation=probe._source_generation_binding;handles=probe._point_source
     selection=probe.source_selection;context=probe._menu_classification_context
     deadline=probe.deadline;call=probe._observed_call
+    backend=probe._sdk_backend();backend_anchor=backend.snapshot()
     scope_keys={'version','binding','shellPid','shellCreationTime','officeCreationTime','startedAt','deadline'}
     assert (probe._native_point_profile is True and type(probe._native_point_profile_version) is int
         and probe._native_point_profile_version==4 and type(probe._native_identity_diagnostic) is int
@@ -58,6 +59,7 @@ def compare(probe,left,right,observation):
             and probe.source_selection is selection and probe._source_bound_selection is selection
             and probe._menu_classification_context is context and context[0]==context_copy
             and probe._observed_call is call and type(call) is dict and call.get('apiCode')==5
+            and probe._sdk_backend() is backend and backend.snapshot()==backend_anchor
             and call.get('phaseCode')==2 and call.get('calleeEntered') is True
             and (timeout is None or call.get('providerBudget') is timeout
                 and timeout.keys()==timeout_copy.keys()
@@ -87,7 +89,9 @@ def compare(probe,left,right,observation):
         and 2*timeout['requestedMs']<(deadline-now)*1000 and probe.provider_timeout_verified is True), 'Native comparison timeout not verified'
     timeout_copy=dict(timeout)
     out=C.c_int32();value['actualCalls']=1
-    hr=sdk.call('compare',client,left,right,C.byref(out))
+    # SdkAbi above remains the generated declaration gate. Only the original
+    # provider invocation is replaced by the compiler's WinSDK typed call.
+    hr=backend.compare(client,left,right,C.byref(out))
     assert type(hr) is int and -(1<<31)<=hr<1<<31, 'Native comparison HRESULT invalid'
     value.update(callReturned=1,hresultObserved=1,hresult=hr)
     budget();value['sourceScopeUnchanged']=1

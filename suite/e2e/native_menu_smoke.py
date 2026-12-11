@@ -1420,6 +1420,8 @@ def run_modules(suite, fixtures, output, *, session_factory=WindowsSession, poin
     if identity_diagnostic:
         assert report['success'] is False and report['nativeMenuVerified'] is False and report['scenarioSuccess'] is False
         report.update(diagnosticProfile=3,diagnosticOnly=1,acceptanceEligible=0,scenarioCompleted=False)
+    from native_uia_sdk_preparation import closed_cached_packet
+    report['hostSdkPreparation']=closed_cached_packet()
     with (output / 'results.json').open('x', encoding='utf-8') as stream:
         json.dump(report, stream, ensure_ascii=False, allow_nan=False, indent=2)
     return report

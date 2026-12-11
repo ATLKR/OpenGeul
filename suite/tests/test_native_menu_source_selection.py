@@ -22,6 +22,10 @@ from suite.tests import test_native_menu_source_admission as fixtures
 
 class SourceMenuSelectionTests(unittest.TestCase):
     def setUp(self):
+        # This portable fixture supplies synthetic PE files, not a Windows
+        # compiler. Source selection remains real; only the new startup tool
+        # boundary is synthetic (covered separately by SDK preparation tests).
+        self.enterContext(patch('native_uia_sdk_preparation.acquire_backend',return_value=None))
         self.fixture = fixtures.SourceMenuAdmissionTests(
             methodName='test_admits_real_validators_and_freezes_closed_binary_summary')
         self.fixture.setUp()

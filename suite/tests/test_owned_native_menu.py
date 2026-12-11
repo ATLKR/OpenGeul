@@ -7,6 +7,8 @@ import sys
 import tempfile
 from types import SimpleNamespace as NS
 import unittest
+import uuid
+import weakref
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'e2e'))
@@ -79,20 +81,22 @@ class ChromeBoundary:
     """Fresh synthetic COM wrappers; production UIA discovery stays real."""
     def __init__(self,module,root,clock,mode=None):
         self.module,self.clock,self.mode=module,clock,mode
-        self.native=Probe(root,clock);self.compares=[];self.wrapper_count=0;self.focus_phase=False;self.submenu_open=False
+        self.native=Probe(root,clock);self.compares=[];self.wrapper_count=0;self.focus_phase=False;self.submenu_open=False;self.nodes=weakref.WeakValueDictionary()
         self.targets=('save','saveAs','open','close','new','new-hwp','home','exit','printPreview',
             'saveAll','saveCopy','new-writer','new-calc','new-impress','new-draw','new-math','new-base')
         class SafeArray(C.Structure):pass
         safe_pointer=C.POINTER(SafeArray);safe_pointer._itemtype_=C.c_int
         class Interface:pass
+        Interface._iid_=(C.c_ubyte*16).from_buffer_copy(uuid.UUID('d22108aa-8ac5-49a5-837b-37bbb3d7591e').bytes_le)
         Interface._methods_=[NS(name='GetRuntimeId',restype=C.c_int32,
             argtypes=(C.POINTER(safe_pointer),),paramflags=((10,'runtimeId'),),idlflags=(),doc=None)]
         self.interface=Interface
         boundary=self
-        class Node:
+        class Node(C.c_void_p):
             __com_interface__=Interface
             def __init__(self,key):
                 self.key=key;boundary.wrapper_count+=1;self.wrapper=boundary.wrapper_count
+                C.c_void_p.__init__(self,4096+16*self.wrapper);boundary.nodes[self.value]=self
             @property
             def CurrentControlType(self):return 50032 if self.key in ('peer','host') else 50010 if self.key=='bar' else 50011
             @property
@@ -124,6 +128,9 @@ class ChromeBoundary:
             CreatePropertyCondition=lambda key,value:(key,value),
             CreateAndCondition=lambda a,b:('and',a,b))
         probe=object.__new__(module.NativeMenuProbe)
+        from test_native_uia_sdk import borrowed_runtime_backend
+        backend=borrowed_runtime_backend(lambda pointer:boundary.nodes[pointer])
+        probe._compiled_sdk=backend;probe._sdk_backend=lambda:backend
         probe.clock=clock;probe.deadline=clock()+5;probe.provider_client=None
         probe._hresult_type=C.c_int32;probe.interop=dict(versionTuple=[1,4,17],versionObserved=True)
         probe._identity_scope=None;probe._identity_refs={}

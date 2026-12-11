@@ -37,7 +37,7 @@ class RetainedNativeCompareTests(unittest.TestCase):
         client=client_type(C.addressof(obj))
         for name,value in vars(b.probe.uia.iuia).items():setattr(client,name,value)
         original_node=b.Node
-        class Node(C.c_void_p,original_node):
+        class Node(original_node):
             __com_interface__=spec['element_interface']
             def __init__(self,key):
                 C.c_void_p.__init__(self,4096+16*(b.wrapper_count+1));original_node.__init__(self,key)
@@ -51,6 +51,9 @@ class RetainedNativeCompareTests(unittest.TestCase):
             return high(left,right)
         client.CompareElements=compare
         probe=b.probe;probe.uia.iuia=client;probe.provider_client=client
+        from test_native_uia_sdk import borrowed_comparison_backend
+        backend=borrowed_comparison_backend(native)
+        probe._compiled_sdk=backend;probe._sdk_backend=lambda:backend
         probe._uia_library=NS(IUIAutomation=spec['client_interface'],IUIAutomationElement=spec['element_interface'],
             IUIAutomationLegacyIAccessiblePattern=spec['legacy_interface'])
         class Function:
