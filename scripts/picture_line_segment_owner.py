@@ -6,8 +6,11 @@ import stat
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = 'scripts/picture_line_segment_owner.py'
 SOURCE_FILES = ('third_party/rhwp/src/document_core/commands/object_ops/picture.rs',)
-INPUT_SOURCE_SHA256 = {'third_party/rhwp/src/document_core/commands/object_ops/picture.rs': '7924191598d0fafb79c53543b5518864f20485565c6b3087c211c2bec632d6d2'}
-OUTPUT_SOURCE_SHA256 = {'third_party/rhwp/src/document_core/commands/object_ops/picture.rs': '8247ad3f73d90e153b8f4ec565f925791aefddb1fc2490f05c1ae4b78eea6534'}
+RHWP_091_INPUT_SOURCE_SHA256 = {'third_party/rhwp/src/document_core/commands/object_ops/picture.rs': '7924191598d0fafb79c53543b5518864f20485565c6b3087c211c2bec632d6d2'}
+RHWP_091_OUTPUT_SOURCE_SHA256 = {'third_party/rhwp/src/document_core/commands/object_ops/picture.rs': '8247ad3f73d90e153b8f4ec565f925791aefddb1fc2490f05c1ae4b78eea6534'}
+INPUT_SOURCE_SHA256 = {'third_party/rhwp/src/document_core/commands/object_ops/picture.rs': '0e7d6f057e39bf06d8ad98ebb104ecd26f23a8805d821c54090bcc19c2576821'}
+OUTPUT_SOURCE_SHA256 = {'third_party/rhwp/src/document_core/commands/object_ops/picture.rs': '21309d0696e660d3def5e0cb49473c805d119aa43660db7eb125756cf24c543f'}
+
 REPLACEMENTS = (('            let stored_end = crate::renderer::composer::paragraph_flow_end(para);\n            let has_text = !para.text.is_empty();\n            if should_migrate_to_inline {', '            let stored_end = crate::renderer::composer::paragraph_flow_end(para);\n            let has_text = !para.text.is_empty();\n            Self::invalidate_picture_line_origin(para);\n            if should_migrate_to_inline {'), ('            if !was_tac && now_tac {\n                Self::migrate_picture_floating_to_inline(', '            if was_tac != now_tac {\n                Self::invalidate_picture_line_origin(inner_para);\n            }\n            if !was_tac && now_tac {\n                Self::migrate_picture_floating_to_inline('), ('    /// TAC 그림을 자리차지 개체로 되돌릴 때, 텍스트 없는 그림 전용 문단의\n', "    // Geometry-only TAC migration cannot retain the replaced row owner's vpos.\n    // Keep the unchanged source text axis and dirty state, and exclude any\n    // renderer-appended suffix before publishing the row vector.\n    fn invalidate_picture_line_origin(para: &mut crate::model::paragraph::Paragraph) {\n        let source_axis = para.hwpx_axis_shift;\n        let was_dirty = para.stored_text_partition_is_dirty();\n        let rows = para.serializable_line_segs().to_vec();\n        para.replace_line_segs(rows);\n        para.hwpx_axis_shift = source_axis;\n        if was_dirty {\n            para.invalidate_layout_inputs();\n        }\n    }\n\n    /// TAC 그림을 자리차지 개체로 되돌릴 때, 텍스트 없는 그림 전용 문단의\n"))
 
 def sha(path):

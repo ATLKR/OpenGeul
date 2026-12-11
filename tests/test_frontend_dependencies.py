@@ -17,23 +17,24 @@ import prepare_upstream
 import collect_notices
 
 OLD_SHA='ed88ee7fcf037e64667c18fe2421f9010c543b066cdd423c47ad20235426cba2'
-NEW_SHA='b3d461da3ad8f7c9667f3cc9c1bb3a3cfb0be056b473bdd9690e029aaf44e3e0'
+NEW_SHA='37fab512746b6fb5ef6aa3344b0f996d6ba16085cba78f84e53776b8bc693ce1'
+CURRENT_SOURCE_SHA='df28fa58df174f89b75386edb588617548af3bcb5ddb190948e7a598ab514fd5'
 
 
 class FrontendDependencyTests(unittest.TestCase):
     def setUp(self):
         temporary=tempfile.TemporaryDirectory();self.addCleanup(temporary.cleanup)
         self.source=Path(temporary.name)/'hop';self.source.mkdir()
-        self.original_lock=(ROOT/'tests/fixtures/tauri-npm/pnpm-lock.original.yaml').read_bytes()
-        self.assertEqual(hashlib.sha256(self.original_lock).hexdigest(),OLD_SHA)
+        self.original_lock=(ROOT/'tests/fixtures/tauri-npm/pnpm-lock.hop-0.5.6.original.yaml').read_bytes()
+        self.assertEqual(hashlib.sha256(self.original_lock).hexdigest(),CURRENT_SOURCE_SHA)
         self.populate(self.source)
 
     def populate(self,source):
         for path,value in {
-            'package.json':{'name':'hop','version':'0.5.3','packageManager':'pnpm@10.34.9','dependencies':{'@noble/hashes':'^2.4.0'}},
-            'apps/desktop/package.json':{'name':'hop-desktop','version':'0.5.3','devDependencies':{'@tauri-apps/cli':'^2.0.0','synthetic-unrelated':'1.0.0'}},
-            'apps/studio-host/package.json':{'name':'@golbin/hop-studio-host','dependencies':{'@tauri-apps/api':'^2.10.1','synthetic-unrelated':'1.0.0'},'devDependencies':{'canvaskit-wasm':'^0.42.0','typescript':'^7.0.2','vite':'^8.3.5'}},
-            'third_party/rhwp/rhwp-studio/package.json':{'name':'rhwp-studio','version':'0.9.1','dependencies':{'@noble/hashes':'^2.4.0','canvaskit-wasm':'^0.42.0'},'devDependencies':{'typescript':'^7.0.2','vite':'^8.3.8'}},
+            'package.json':{'name':'hop','version':'0.5.6','packageManager':'pnpm@10.34.9','dependencies':{'@noble/hashes':'^2.4.0'}},
+            'apps/desktop/package.json':{'name':'hop-desktop','version':'0.5.6','devDependencies':{'@tauri-apps/cli':'^2.0.0','synthetic-unrelated':'1.0.0'}},
+            'apps/studio-host/package.json':{'name':'@golbin/hop-studio-host','dependencies':{'@tauri-apps/api':'^2.10.1','synthetic-unrelated':'1.0.0'},'devDependencies':{'canvaskit-wasm':'^0.42.0','typescript':'^7.0.2','vite':'^8.3.8'}},
+            'third_party/rhwp/rhwp-studio/package.json':{'name':'rhwp-studio','version':'0.9.2','dependencies':{'@noble/hashes':'^2.4.0','canvaskit-wasm':'^0.42.0'},'devDependencies':{'typescript':'^7.0.2','vite':'^8.4.0'}},
         }.items():
             target=source/path;target.parent.mkdir(parents=True,exist_ok=True)
             target.write_text(json.dumps(value)+'\n')
@@ -53,7 +54,7 @@ class FrontendDependencyTests(unittest.TestCase):
         for path,field,package in [('apps/desktop/package.json','devDependencies','@tauri-apps/cli'),
                                    ('apps/studio-host/package.json','dependencies','@tauri-apps/api')]:
             expected=json.loads(before[path]);expected[field][package]='2.12.4'
-            if path=='apps/studio-host/package.json':expected['devDependencies']['vite']='^8.3.8'
+            if path=='apps/studio-host/package.json':expected['devDependencies']['vite']='^8.4.0'
             self.assertEqual(json.loads(after[path]),expected)
         self.assertEqual(after['package.json'],before['package.json'])
         self.assertEqual(hashlib.sha256(after['pnpm-lock.yaml']).hexdigest(),NEW_SHA)
@@ -85,6 +86,10 @@ class FrontendDependencyTests(unittest.TestCase):
         upstream=self.source/'third_party/rhwp/rhwp-studio/package.json'
         value=json.loads(upstream.read_bytes());value['version']='0.9.0';value['devDependencies']['vite']='^8.3.5'
         upstream.write_text(json.dumps(value))
+        (self.source/'pnpm-lock.yaml').write_bytes((ROOT/'tests/fixtures/tauri-npm/pnpm-lock.original.yaml').read_bytes())
+        host_path=self.source/'apps/studio-host/package.json'
+        host=json.loads(host_path.read_bytes());host['devDependencies']['vite']='^8.3.5'
+        host_path.write_text(json.dumps(host))
         module.pin_frontend_dependencies(self.source,baseline=True)
         self.assertEqual((self.source/'pnpm-lock.yaml').read_bytes(),(ROOT/'overlay/baseline-pnpm-lock.txt').read_bytes())
         host=json.loads((self.source/'apps/studio-host/package.json').read_bytes())

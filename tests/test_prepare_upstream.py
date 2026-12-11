@@ -87,10 +87,10 @@ class PrepareNativeManifestTests(unittest.TestCase):
         files = {
             'apps/studio-host/src/main.ts': '// manifest-only source fixture\n',
             'apps/studio-host/src/core/tauri-bridge.test.ts': "expected - HOP'\n" * 5,
-            'apps/studio-host/src/core/tauri-bridge.ts': "`${this.dirty ? '• ' : ''}${this.fileName || '문서'} - HOP`\n: 'HOP';\n",
+            'apps/studio-host/src/core/tauri-bridge.ts': "`${this.dirty ? '• ' : ''}${this.fileName || t('hop.window.untitled')} - HOP`\n: 'HOP';\n",
             'apps/desktop/src-tauri/build.rs': 'fn main() {\n    tauri_build::build();\n}\n',
-            'apps/desktop/src-tauri/Cargo.toml': '[package]\nname = "hop-desktop"\nversion = "0.5.3"\n[dependencies]\ntauri = { version = "2", features = [] }\n',
-            'apps/desktop/src-tauri/Cargo.lock': 'version = 4\n[[package]]\nname = "hop-desktop"\nversion = "0.5.3"\n[[package]]\nname = "tauri"\nversion = "2.10.3"\n',
+            'apps/desktop/src-tauri/Cargo.toml': '[package]\nname = "hop-desktop"\nversion = "0.5.6"\n[dependencies]\ntauri = { version = "2", features = [] }\n',
+            'apps/desktop/src-tauri/Cargo.lock': 'version = 4\n[[package]]\nname = "hop-desktop"\nversion = "0.5.6"\n[[package]]\nname = "tauri"\nversion = "2.10.3"\n',
             'apps/desktop/src-tauri/tauri.conf.json': '{}',
             'apps/desktop/src-tauri/tauri.windows.conf.json': '{}',
             'package.json': '{}', 'apps/desktop/package.json': '{}',
@@ -152,6 +152,8 @@ pub fn layer_trees_to_pdf_with_annotations(
 ''',
             'apps/desktop/rhwp-adapter/src/lib.rs': '"Noto Sans KR".to_string()\n' * 3,
         }
+        files['third_party/rhwp/src/renderer/pdf.rs'] = (ROOT/'tests/fixtures/rhwp-0.9.2-pdf.rs').read_text()
+        files['apps/desktop/src-tauri/src/web_links.rs'] = (ROOT/'tests/fixtures/hop-0.5.6-web-links.rs').read_text()
         for name in ('commands.rs', 'state.rs', 'pdf_export.rs', 'pending_open.rs', 'app_quit.rs', 'recent_documents.rs', 'windows.rs'):
             files['apps/desktop/src-tauri/src/' + name] = '// preserved native source\n'
         files['apps/studio-host/hop-overrides.ts'] = '// preserved overrides\n'
@@ -211,7 +213,7 @@ pub fn layer_trees_to_pdf_with_annotations(
     def test_native_window_title_keeps_the_product_identity(self):
         prepare_upstream.patch(self.source, '1.1.5')
         bridge = (self.source/'apps/studio-host/src/core/tauri-bridge.ts').read_text()
-        self.assertIn("`${this.dirty ? '• ' : ''}${this.fileName || '문서'} - OpenGeul`", bridge)
+        self.assertIn("`${this.dirty ? '• ' : ''}${this.fileName || t('hop.window.untitled')} - OpenGeul`", bridge)
         self.assertIn(": 'OpenGeul';", bridge)
 
     def test_generated_root_pins_the_reviewed_package_manager(self):
@@ -435,7 +437,7 @@ pub fn layer_trees_to_pdf_with_annotations(
 
     def test_windows_preparation_matches_editor_manifest_line_endings(self):
         manifest = self.native / 'Cargo.toml'
-        manifest.write_bytes(b'[package]\r\nname = "hop-desktop"\r\nversion = "0.5.3"\r\n[dependencies]\r\ntauri = { version = "2", features = [] }\r\n')
+        manifest.write_bytes(b'[package]\r\nname = "hop-desktop"\r\nversion = "0.5.6"\r\n[dependencies]\r\ntauri = { version = "2", features = [] }\r\n')
         path_open = Path.open
 
         def windows_open(path, mode='r', buffering=-1, encoding=None, errors=None, newline=None):

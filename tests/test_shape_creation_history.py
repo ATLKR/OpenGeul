@@ -23,10 +23,10 @@ class ShapeCreationProofTests(unittest.TestCase):
         shape.validate_contract(self.proof,self.files,self.helpers)
 
     def test_reviewed_input_output_pins_are_distinct_and_fixed(self):
-        self.assertEqual(shape.INPUT_SHA256,'d72b4d188e55049df4deeee32853a3dacf991b40f90f9dd9e8c8166a21ff260a')
-        self.assertEqual(shape.OUTPUT_SHA256,'6bfa1e62d98a4e5caf536b3a53392fe079d6f72295195b7c49aec75b5ca4b685')
-        self.assertEqual(shape.CONNECTOR_INPUT_SHA256,'ec265208f6fa7bd4bb82368c8a611c4915a0be89d9acb99108fad911f12a4dec')
-        self.assertEqual(shape.CONNECTOR_OUTPUT_SHA256,'61bdad87ff678d8279ec8103aa54a2c6aa7d238006bff7e30a92bef5f101e2e0')
+        self.assertEqual(shape.RHWP_091_INPUT_SHA256,'d72b4d188e55049df4deeee32853a3dacf991b40f90f9dd9e8c8166a21ff260a')
+        self.assertEqual(shape.RHWP_091_OUTPUT_SHA256,'6bfa1e62d98a4e5caf536b3a53392fe079d6f72295195b7c49aec75b5ca4b685')
+        self.assertEqual(shape.RHWP_091_CONNECTOR_INPUT_SHA256,'ec265208f6fa7bd4bb82368c8a611c4915a0be89d9acb99108fad911f12a4dec')
+        self.assertEqual(shape.RHWP_091_CONNECTOR_OUTPUT_SHA256,'61bdad87ff678d8279ec8103aa54a2c6aa7d238006bff7e30a92bef5f101e2e0')
         self.assertEqual(set(shape.SOURCE_FILES),{shape.HANDLER,shape.CONNECTOR})
         self.assertNotEqual(shape.INPUT_SHA256,shape.OUTPUT_SHA256)
 

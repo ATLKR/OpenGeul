@@ -44,7 +44,7 @@ class PasswordFixtureSourceTests(unittest.TestCase):
         for name in FILES:
             (self.vendor / name).write_bytes(b'owned synthetic artifact')
         (self.vendor / 'rhwp_bg.wasm').write_bytes(b'\0asm\1\0\0\0')
-        self.package_version('0.9.1')
+        self.package_version('0.9.2')
 
     def package_version(self, version):
         (self.vendor / 'package.json').write_text(json.dumps({'version': version}))
@@ -73,7 +73,7 @@ class PasswordFixtureSourceTests(unittest.TestCase):
 
     def run_boundary(self):
         env = {'PATH': str(Path(self.node).parent) + os.pathsep + os.defpath,
-               'LANG': 'C.UTF-8', 'HOME': str(self.root),
+               'LANG': 'C.UTF-8',
                'XDG_CACHE_HOME': str(self.root / 'cache')}
         if os.name == 'nt':
             env['SystemRoot'] = os.environ.get('SystemRoot', r'C:\Windows')
@@ -90,6 +90,7 @@ class PasswordFixtureSourceTests(unittest.TestCase):
         self.assertFalse((self.root / 'output').exists())
 
     def test_current_pinned_vendor_remains_preliminary(self):
+        self.package_version('0.9.1')
         self.proof(False)
         code, output = self.run_boundary()
         self.assertEqual(code, 0, 'Current pinned vendor must reach the independent document boundary')
@@ -101,14 +102,19 @@ class PasswordFixtureSourceTests(unittest.TestCase):
         self.assertEqual(code, 0, 'Current exact rebuild must reach the independent document boundary')
         self.assertEqual(json.loads(output), {'qualification': 'final-source-bound'})
 
+    def test_current_package_cannot_reuse_the_original_preliminary_vendor_proof(self):
+        self.proof(False)
+        self.require_rejected()
+
     def test_other_package_versions_cannot_reuse_a_valid_source_proof(self):
-        for version in ('0.8.7', '0.9.0', '1.0.0'):
+        for version in ('0.8.7', '0.9.0', '0.9.1', '1.0.0'):
             with self.subTest(version=version):
                 self.package_version(version)
                 self.proof(True)
                 self.require_rejected()
 
     def test_vendor_version_and_commit_are_both_exact(self):
+        self.package_version('0.9.1')
         path, value = self.proof(False)
         for key, wrong in (('version', '0.8.7'), ('commit', '1a76570e833917d15817415a53c09ad61ab3203f')):
             with self.subTest(field=key):
@@ -131,6 +137,7 @@ class PasswordFixtureSourceTests(unittest.TestCase):
 
     def test_each_artifact_hash_remains_mandatory_for_both_profiles(self):
         for rebuilt in (False, True):
+            self.package_version('0.9.2' if rebuilt else '0.9.1')
             for name in FILES:
                 with self.subTest(rebuilt=rebuilt, artifact=name):
                     for marker in ('OPEN_GEUL_WASM.json', 'PROVENANCE.json'):

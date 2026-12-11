@@ -2186,7 +2186,7 @@ dependencies = [
 
 [[package]]
 name = "hop-desktop"
-version = "0.5.3"
+version = "0.5.6"
 dependencies = [
  "hop-rhwp-adapter",
  "objc2-app-kit",
@@ -4440,7 +4440,7 @@ dependencies = [
 
 [[package]]
 name = "rhwp"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "aes",
  "argon2",
@@ -4525,14 +4525,14 @@ version = "0.7.1-rhwp.1"
 
 [[package]]
 name = "rhwp-ooxml-chart"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "quick-xml 0.42.0",
 ]
 
 [[package]]
 name = "rhwp-password-crypto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes",
  "base64 0.23.1",

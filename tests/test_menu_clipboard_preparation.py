@@ -29,10 +29,12 @@ CONFIG = 'apps/desktop/src-tauri/tauri.windows.conf.json'
 HELPER = ENGINE+'opengeul-menu-clipboard.ts'
 SOURCE_KEYS = {HANDLER, KEYBOARD, LIB, WINDOWS, CONFIG}
 HWPX_SUFFIX = '\n// miniature reviewed HWPX handler registrations\n'
-REVIEWED_PINS = {
+RHWP_091_REVIEWED_PINS = {
     HANDLER: 'f029addbc657044203ab266ef8c525f9097dde0a4259cf9cfad69bb975dc97eb',
     KEYBOARD: '8a9987386c68fe97c9203cdeb66035792375cc803f6cf33dc91ecf7bff5ecc11',
 }
+REVIEWED_PINS = {'third_party/rhwp/rhwp-studio/src/engine/input-handler.ts': '47597dc94a3db6322b5df5a479e9666fc4d43a0f7ec970af071e553964000c18',
+ 'third_party/rhwp/rhwp-studio/src/engine/input-handler-keyboard.ts': 'eedaea6c927b4412ed8166c83e1ea1a8c6f5abce11715ec6f78a642e9a6bf136'}
 
 HANDLER_SOURCE = """import { isBodyControl } from './picture-hit-policy';
 import * as _keyboard from './input-handler-keyboard';
@@ -56,6 +58,7 @@ function pastePlainText(this: any, text: string, hasSelection: boolean): void {
   if (!text) return;
 
   const lines = text.split(/\r?\n/);
+  if (!hasSelection && lines.length > 1 && this.tryPasteBodyParagraphs(lines)) return;
   for (let i = 0; i < lines.length; i++) {
     if (lines[i]) {
       this.executeOperation({ kind: 'command', command: new InsertTextCommand(this.cursor.getPosition(), lines[i]) });
@@ -206,6 +209,7 @@ class MenuClipboardPreparationTests(unittest.TestCase):
         self.assertEqual(proofs, original_proofs)
 
     def test_exported_input_pins_are_the_reviewed_final_engine_sources(self):
+        self.assertEqual(m.RHWP_091_INPUT_SOURCE_SHA256, RHWP_091_REVIEWED_PINS)
         self.assertEqual(m.INPUT_SOURCE_SHA256, REVIEWED_PINS)
 
     def test_unreviewed_engine_bytes_are_rejected_before_native_or_helper_writes(self):

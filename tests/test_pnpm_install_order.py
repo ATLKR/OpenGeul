@@ -25,12 +25,12 @@ class PnpmInstallOrderTests(unittest.TestCase):
                     (source / 'package.json').write_text(json.dumps(original))
                     for name, value in {
                         'apps/desktop/package.json': {'name':'hop-desktop','devDependencies':{'@tauri-apps/cli':'^2.0.0'}},
-                        'apps/studio-host/package.json': {'name':'@golbin/hop-studio-host','dependencies':{'@tauri-apps/api':'^2.10.1'},'devDependencies':{'canvaskit-wasm':'^0.42.0','typescript':'^7.0.2','vite':'^8.3.5'}},
-                        'third_party/rhwp/rhwp-studio/package.json':{'name':'rhwp-studio','version':'0.9.1','dependencies':{'@noble/hashes':'^2.4.0','canvaskit-wasm':'^0.42.0'},'devDependencies':{'typescript':'^7.0.2','vite':'^8.3.8'}},
+                        'apps/studio-host/package.json': {'name':'@golbin/hop-studio-host','dependencies':{'@tauri-apps/api':'^2.10.1'},'devDependencies':{'canvaskit-wasm':'^0.42.0','typescript':'^7.0.2','vite':'^8.3.8'}},
+                        'third_party/rhwp/rhwp-studio/package.json':{'name':'rhwp-studio','version':'0.9.2','dependencies':{'@noble/hashes':'^2.4.0','canvaskit-wasm':'^0.42.0'},'devDependencies':{'typescript':'^7.0.2','vite':'^8.4.0'}},
                     }.items():
                         path=source/name;path.parent.mkdir(parents=True,exist_ok=True)
                         path.write_text(json.dumps(value))
-                    (source/'pnpm-lock.yaml').write_bytes((ROOT/'tests/fixtures/tauri-npm/pnpm-lock.original.yaml').read_bytes())
+                    (source/'pnpm-lock.yaml').write_bytes((ROOT/'tests/fixtures/tauri-npm/pnpm-lock.hop-0.5.6.original.yaml').read_bytes())
                 if args[:3] == ('git', 'rev-parse', 'HEAD'):
                     return lock['rhwp' if cwd == source / 'third_party/rhwp' else 'hop']['commit']
                 return ''

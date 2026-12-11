@@ -13,11 +13,11 @@ from frontend_dependencies import PREPARED_LOCK_SHA256 as REVIEWED_NPM_LOCK_SHA2
 
 ROOT = Path(__file__).resolve().parents[1]
 RUST_SKIA_NAMES = {'skia-safe', 'skia-bindings'}
-RUST_SKIA_VERSION = '0.157.0'
-RUST_SKIA_COMMIT = '30669978c3f39a73e8a7ac74eead8d414eb1891d'
+RUST_SKIA_VERSION = '0.158.0'
+RUST_SKIA_COMMIT = '92f4495fa0fd94959e3b466b8147fc887e2dbe90'
 RUST_SKIA_SHA256 = '4b33ed5b329a3a79eb1243fd91373c68b0ae0b9df7503bfc50d0c5253adf1b9a'
-RUST_SKIA_NOTICE = ROOT / 'notices/rust-skia-0.157.0-LICENSE.txt'
-RHWP_SOURCE_COMMIT = '981ce66b4183b13c1a3b5907e04a8969c8c42034'
+RUST_SKIA_NOTICE = ROOT / 'notices/rust-skia-0.158.0-LICENSE.txt'
+RHWP_SOURCE_COMMIT = 'c5208776a4d6c53eb228ad240a5253f79934eb19'
 # These source-package notices are not all at Cargo's package root. Keep their
 # exact origins in the review inventory without claiming that every asset ships.
 SUPPLEMENTAL_NOTICES = {
@@ -93,6 +93,18 @@ REVIEWED_SOURCE_NOTICES = {
         'packageProvenance':{
             'archiveUrl':'https://registry.npmjs.org/rolldown/-/rolldown-1.2.19.tgz',
             'archiveIntegrity':'sha512-QIiV1J9d0pzN4jeeTH4sjPy0AZ6cAy2cG0ExeoE1+U8Rvj+hR3gYkokx0YbeUNGlZqiQJJ2utcETe0oKXwzsuA==',
+            'archiveMember':'package/THIRD-PARTY-LICENSE'}},
+        '1.4.0': {
+        'license':'MIT',
+        'manifestSha256':'9a578d0e0fab84767c99073b998e1e81b58f877b90d7c0a01db97048fa58c9d7',
+        'sourcePath':'THIRD-PARTY-LICENSE',
+        'sourceSha256':'06ca95d152cebd84d9b67ca6db331a35918fc6a4958f7fb4c6f235a86f74f8e0',
+        'noticeSha256':'06ca95d152cebd84d9b67ca6db331a35918fc6a4958f7fb4c6f235a86f74f8e0',
+        'packageLicenseText':False,
+        'sourceUrl':'https://registry.npmjs.org/rolldown/-/rolldown-1.4.0.tgz',
+        'packageProvenance':{
+            'archiveUrl':'https://registry.npmjs.org/rolldown/-/rolldown-1.4.0.tgz',
+            'archiveIntegrity':'sha512-Ta8smLdthVphb6Zmlyv4YisqDiIYDEbBq1YredOKKeZ2BiA20iQNdXH2Ox6k8y0g+sqH3JOu46rvnaU2MmO8nQ==',
             'archiveMember':'package/THIRD-PARTY-LICENSE'}}},
     ('npm', 'stackback'): {'0.0.2': {
         'license':'MIT',
@@ -109,10 +121,14 @@ REVIEWED_SOURCE_NOTICES = {
             'archiveMember':'package/formatstack.js'}}},
 }
 
-# pnpm's isolated graph from HOP c2981601 plus the reviewed Tauri/rhwp frontend overlay. These two
+# pnpm's isolated graphs from the reviewed HOP/Tauri/rhwp source pins. These
 # source packages have no peer suffix. This adapter selects additional notices
 # only; it does not change the over-inclusive dependency inventory below.
 REVIEWED_NPM_ROOTS = {
+    ('rolldown', '1.4.0'): {
+        'slot': 'rolldown@1.4.0', 'callerSlot': 'vite@8.4.2',
+        'callerName': 'vite', 'callerVersion': '8.4.2',
+        'callerManifestSha256': '6fa81f035bc0c7101452a12535539f7c1d1cfadeb45d4c8f0ad3e17eccc4b274'},
     ('rolldown', '1.2.19'): {
         'slot': 'rolldown@1.2.19', 'callerSlot': 'vite@8.3.8',
         'callerName': 'vite', 'callerVersion': '8.3.8',

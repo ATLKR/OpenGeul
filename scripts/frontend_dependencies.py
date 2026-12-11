@@ -7,9 +7,10 @@ import stat
 
 ROOT=Path(__file__).resolve().parents[1]
 PRISTINE_LOCK_SHA256='ed88ee7fcf037e64667c18fe2421f9010c543b066cdd423c47ad20235426cba2'
+CURRENT_PRISTINE_LOCK_SHA256='df28fa58df174f89b75386edb588617548af3bcb5ddb190948e7a598ab514fd5'
 BASELINE_LOCK_SHA256='9625a90ccd967d8ad49716b8ed00b8fb61b5c78bd8bb81c1d9d02220bf4fcd14'
 BASELINE_LOCK=ROOT/'overlay/baseline-pnpm-lock.txt'
-PREPARED_LOCK_SHA256='b3d461da3ad8f7c9667f3cc9c1bb3a3cfb0be056b473bdd9690e029aaf44e3e0'
+PREPARED_LOCK_SHA256='37fab512746b6fb5ef6aa3344b0f996d6ba16085cba78f84e53776b8bc693ce1'
 PREPARED_LOCK=ROOT/'overlay/frontend-pnpm-lock.txt'
 NPM_TAURI_VERSION='2.12.4'
 MAX_INPUT=128*1024
@@ -57,18 +58,19 @@ def pin_frontend_dependencies(source,*,baseline=False):
     source=Path(source)
     selected_lock=BASELINE_LOCK if baseline else PREPARED_LOCK
     selected_digest=BASELINE_LOCK_SHA256 if baseline else PREPARED_LOCK_SHA256
+    pristine_digest=PRISTINE_LOCK_SHA256 if baseline else CURRENT_PRISTINE_LOCK_SHA256
     replacement=_read(selected_lock)
     if hashlib.sha256(replacement).hexdigest()!=selected_digest:
         raise ValueError('Reviewed npm overlay bytes differ')
     original=_read(source/'pnpm-lock.yaml')
     digest=hashlib.sha256(original).hexdigest()
-    if digest not in (PRISTINE_LOCK_SHA256,selected_digest):
+    if digest not in (pristine_digest,selected_digest):
         raise ValueError('Unreviewed upstream npm graph')
     manager=json.loads(_read(source/'package.json'),object_pairs_hook=_pairs)
     if type(manager) is not dict or manager.get('packageManager')!='pnpm@10.34.9':
         raise ValueError('Reviewed npm graph requires its pinned installer')
     upstream=json.loads(_read(source/'third_party/rhwp/rhwp-studio/package.json'),object_pairs_hook=_pairs)
-    version,vite=('0.9.0','^8.3.5') if baseline else ('0.9.1','^8.3.8')
+    version,vite=('0.9.0','^8.3.5') if baseline else ('0.9.2','^8.4.0')
     if (type(upstream) is not dict or upstream.get('name')!='rhwp-studio' or upstream.get('version')!=version
             or type(upstream.get('dependencies')) is not dict or type(upstream.get('devDependencies')) is not dict
             or upstream['dependencies'].get('@noble/hashes')!='^2.4.0'
@@ -82,14 +84,14 @@ def pin_frontend_dependencies(source,*,baseline=False):
     for relative,name,field,package,prior in MANIFESTS:
         path=source/relative
         value=json.loads(_read(path),object_pairs_hook=_pairs)
-        expected=prior if digest==PRISTINE_LOCK_SHA256 else NPM_TAURI_VERSION
+        expected=prior if digest==pristine_digest else NPM_TAURI_VERSION
         if (type(value) is not dict or value.get('name')!=name or type(value.get(field)) is not dict
                 or value[field].get(package)!=expected):
             raise ValueError('Reviewed npm manifest role or dependency differs')
         value[field][package]=NPM_TAURI_VERSION
         if name=='@golbin/hop-studio-host':
             dependencies=value.get('devDependencies')
-            prior_vite='^8.3.5' if digest==PRISTINE_LOCK_SHA256 else vite
+            prior_vite=('^8.3.5' if baseline else '^8.3.8') if digest==pristine_digest else vite
             if (type(dependencies) is not dict or dependencies.get('vite')!=prior_vite
                     or dependencies.get('typescript')!=upstream['devDependencies']['typescript']
                     or dependencies.get('canvaskit-wasm')!=upstream['dependencies']['canvaskit-wasm']):

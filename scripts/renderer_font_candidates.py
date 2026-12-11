@@ -1,4 +1,4 @@
-"""Exact HOP 0.5.3 adapter compatibility for rhwp 0.9.1 renderer candidates."""
+"""Exact HOP 0.5.6 adapter compatibility for rhwp 0.9.2 renderer candidates."""
 from pathlib import Path
 import hashlib
 import stat
@@ -9,16 +9,27 @@ SOURCE_FILES = ('apps/studio-host/src/core/local-fonts.ts',
  'third_party/rhwp/rhwp-studio/src/core/local-fonts.ts',
  'apps/studio-host/src/upstream/local-fonts.ts',
  'apps/studio-host/tsconfig.json')
-INPUT_SOURCE_SHA256 = {'apps/studio-host/src/core/local-fonts.ts': '3b91132a53e1e5fa5c22a45d6a68ca515d3b5a1bd97457caed32421ec3efda0b',
+RHWP_091_INPUT_SOURCE_SHA256 = {'apps/studio-host/src/core/local-fonts.ts': '3b91132a53e1e5fa5c22a45d6a68ca515d3b5a1bd97457caed32421ec3efda0b',
  'apps/studio-host/src/core/desktop-local-fonts.ts': 'c944a85a21e91d17bb8df9cdc3d4e4b9a3740ae2948969808044b890c87088be',
  'third_party/rhwp/rhwp-studio/src/core/local-fonts.ts': '31afb48f00f66dc76ebea9b2e089489da572e65a73be3e5cbe786f16debff8cd',
  'apps/studio-host/src/upstream/local-fonts.ts': 'bb4d41f130d11c7e16004c2d8d5c1f7fa9da784a9f7343037d51723e78a1235c',
  'apps/studio-host/tsconfig.json': '23846e3a3bd66787e1852700ff3711977c411ad07c602dfa4ff77b9145157a97'}
-OUTPUT_SOURCE_SHA256 = {'apps/studio-host/src/core/local-fonts.ts': '57a81b782ec5fc68fe89cf336d1b82b240654efec695d7bbf6012deaad3b460c',
+RHWP_091_OUTPUT_SOURCE_SHA256 = {'apps/studio-host/src/core/local-fonts.ts': '57a81b782ec5fc68fe89cf336d1b82b240654efec695d7bbf6012deaad3b460c',
  'apps/studio-host/src/core/desktop-local-fonts.ts': '62d0ee7b9d94a69e18009a236a0d782456c46d5d82ccb6b746d2ebf7d9b777a4',
  'third_party/rhwp/rhwp-studio/src/core/local-fonts.ts': '31afb48f00f66dc76ebea9b2e089489da572e65a73be3e5cbe786f16debff8cd',
  'apps/studio-host/src/upstream/local-fonts.ts': 'bb4d41f130d11c7e16004c2d8d5c1f7fa9da784a9f7343037d51723e78a1235c',
  'apps/studio-host/tsconfig.json': '23846e3a3bd66787e1852700ff3711977c411ad07c602dfa4ff77b9145157a97'}
+INPUT_SOURCE_SHA256 = {'apps/studio-host/src/core/local-fonts.ts': 'f2a5beb5903c9f0f9af7bb991a7c3ea4ab0fef3fb1307ed698ccb61d1f4192df',
+ 'apps/studio-host/src/core/desktop-local-fonts.ts': 'c944a85a21e91d17bb8df9cdc3d4e4b9a3740ae2948969808044b890c87088be',
+ 'third_party/rhwp/rhwp-studio/src/core/local-fonts.ts': 'b48ae4538bd075d0bc57236d58ccb9920a37f94785fa49ebf5ef6626ed936cf5',
+ 'apps/studio-host/src/upstream/local-fonts.ts': 'bb4d41f130d11c7e16004c2d8d5c1f7fa9da784a9f7343037d51723e78a1235c',
+ 'apps/studio-host/tsconfig.json': '23846e3a3bd66787e1852700ff3711977c411ad07c602dfa4ff77b9145157a97'}
+OUTPUT_SOURCE_SHA256 = {'apps/studio-host/src/core/local-fonts.ts': '57a81b782ec5fc68fe89cf336d1b82b240654efec695d7bbf6012deaad3b460c',
+ 'apps/studio-host/src/core/desktop-local-fonts.ts': '62d0ee7b9d94a69e18009a236a0d782456c46d5d82ccb6b746d2ebf7d9b777a4',
+ 'third_party/rhwp/rhwp-studio/src/core/local-fonts.ts': 'b48ae4538bd075d0bc57236d58ccb9920a37f94785fa49ebf5ef6626ed936cf5',
+ 'apps/studio-host/src/upstream/local-fonts.ts': 'bb4d41f130d11c7e16004c2d8d5c1f7fa9da784a9f7343037d51723e78a1235c',
+ 'apps/studio-host/tsconfig.json': '23846e3a3bd66787e1852700ff3711977c411ad07c602dfa4ff77b9145157a97'}
+
 REPLACEMENTS = {'apps/studio-host/src/core/local-fonts.ts': (('  resolveDesktopFont,\n',
                                                '  resolveDesktopFont,\n'
                                                '  resolveDesktopFontCandidates,\n'),
@@ -142,6 +153,9 @@ REPLACEMENTS = {'apps/studio-host/src/core/local-fonts.ts': (('  resolveDesktopF
                                                        '\n'
                                                        'export async function '
                                                        'loadDesktopFontBytesFor(\n'))}
+
+RHWP_091_REPLACEMENTS = REPLACEMENTS
+REPLACEMENTS = {**REPLACEMENTS, SOURCE_FILES[0]: (REPLACEMENTS[SOURCE_FILES[0]][0], ('export function resolveRendererLocalFontCandidates(name: string, style: LocalFontStyleRequest): LocalFontRecord[] {\n  if (isDesktopTauriRuntime() && !hasHostFontProvider()) {\n    const record = resolveDesktopFont(name);\n    return record ? [record] : [];\n  }\n  return upstreamLocalFonts.resolveRendererLocalFontCandidates(name, style);\n}\n\n', '/** Preserve upstream split-program selection and the existing desktop read boundary. */\nexport function resolveRendererLocalFontCandidates(name: string, style: LocalFontStyleRequest): LocalFontRecord[] {\n  return isDesktopTauriRuntime() && !hasHostFontProvider()\n    ? resolveDesktopFontCandidates(name, style)\n    : upstreamLocalFonts.resolveRendererLocalFontCandidates(name, style);\n}\n\n'))}
 
 def sha(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 def regular(path):

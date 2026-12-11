@@ -250,7 +250,7 @@ class McpWorkerTests(unittest.TestCase):
                     text='\n'.join(json.dumps(row) for row in value) if isinstance(value,list) else json.dumps(value)
                     return {'id':7,'result':{'isError':error,'content':[{'type':'text','text':text}]}}
                 def request(method,params=None):
-                    if method=='initialize':return {'result':{'protocolVersion':'2025-06-18','serverInfo':{'name':'rhwp','version':'0.9.1'}}}
+                    if method=='initialize':return {'result':{'protocolVersion':'2025-06-18','serverInfo':{'name':'rhwp','version':'0.9.2'}}}
                     if method=='ping':return {'result':{}}
                     if method=='tools/list':return {'result':{'tools':[{'name':name} for name in ('hwp_info','hwp_export_text','hwp_replace_text','hwp_batch','hwp_ir_diff',
                         'hwp_open','hwp_doc_text','hwp_doc_replace_text','hwp_doc_save','hwp_close','hwp_ws_list','hwp_ws_open','hwp_ws_journal')]}}
@@ -323,7 +323,7 @@ class McpWorkerTests(unittest.TestCase):
                 def response(value,error=False):
                     raw='\n'.join(json.dumps(row) for row in value) if isinstance(value,list) else json.dumps(value)
                     return {'jsonrpc':'2.0','id':request_id,'result':{'isError':error,'content':[{'type':'text','text':raw}]}}
-                if method=='initialize':return {'jsonrpc':'2.0','id':request_id,'result':{'protocolVersion':'2025-06-18','serverInfo':{'name':'rhwp','version':'0.9.1'}}}
+                if method=='initialize':return {'jsonrpc':'2.0','id':request_id,'result':{'protocolVersion':'2025-06-18','serverInfo':{'name':'rhwp','version':'0.9.2'}}}
                 if method=='ping':return {'jsonrpc':'2.0','id':request_id,'result':{}}
                 if method=='tools/list':return {'jsonrpc':'2.0','id':request_id,'result':{'tools':[{'name':name} for name in (
                     'hwp_info','hwp_export_text','hwp_replace_text','hwp_batch','hwp_ir_diff','hwp_open','hwp_doc_text',

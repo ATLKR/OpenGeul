@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 root="$PWD"
 export RUSTUP_TOOLCHAIN=1.93.1
 export CARGO_TARGET_DIR="$root/.work/target-wasm"
+export WASM_PACK_CACHE="$root/.work/tooling/wasm-pack-cache"
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
 cargo test --manifest-path overlay/namespace-tests/Cargo.toml
@@ -15,7 +16,10 @@ python e2e/check_namespaces.py .work/hop .work/hop/apps/studio-host/vendor/rhwp-
 node e2e/table_height.mjs generate .work/hop/apps/studio-host/vendor/rhwp-core .work/table-fixtures
 python e2e/table_height_fixtures.py .work/table-fixtures
 node e2e/table_height.mjs verify .work/hop/apps/studio-host/vendor/rhwp-core .work/table-fixtures
-corepack enable
+export COREPACK_HOME="$root/.work/tooling/corepack"
+mkdir -p "$root/.work/tooling/bin"
+corepack enable --install-directory "$root/.work/tooling/bin"
+export PATH="$root/.work/tooling/bin:$PATH"
 (cd .work/hop && pnpm install --frozen-lockfile)
 python scripts/font_test_contract.py .work/hop
 python scripts/prepare_upstream.py --patch-only

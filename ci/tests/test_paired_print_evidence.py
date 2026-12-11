@@ -44,7 +44,7 @@ class PairedPrintEvidenceTests(unittest.TestCase):
         wasm = self.value['sourceParity']['wasmRebuild']
         for name in api.WASM_FILES:
             data = b'\0asm\1\0\0\0' if name == 'rhwp_bg.wasm' else b'SYNTHETIC-' + name.encode('ascii')
-            if name == 'package.json': data = json.dumps({'version': '0.9.1'}).encode()
+            if name == 'package.json': data = json.dumps({'version': '0.9.2'}).encode()
             (self.workspace / 'wasm-input' / name).write_bytes(data)
             wasm['artifacts'][name] = hashlib.sha256(data).hexdigest()
         (self.workspace / 'wasm-input/OPEN_GEUL_WASM.json').write_text(json.dumps(wasm))
@@ -116,11 +116,11 @@ class PairedPrintEvidenceTests(unittest.TestCase):
         self.assertFalse(result['qualification'])
         self.assertFalse(result['acceptanceEligible'])
 
-    def test_independent_current_payload_and_exported_version_are_both091(self):
+    def test_independent_current_payload_and_exported_version_are_both092(self):
         metadata=json.loads((self.output/'comparison.numeric.json').read_bytes())
-        self.assertEqual(self.value['upstream']['rhwp']['version'],'0.9.1')
-        self.assertEqual(json.loads((self.workspace/'wasm-input/package.json').read_bytes())['version'],'0.9.1')
-        self.assertEqual(metadata['comparison']['renderers'][1]['rhwpVersion'],'0.9.1')
+        self.assertEqual(self.value['upstream']['rhwp']['version'],'0.9.2')
+        self.assertEqual(json.loads((self.workspace/'wasm-input/package.json').read_bytes())['version'],'0.9.2')
+        self.assertEqual(metadata['comparison']['renderers'][1]['rhwpVersion'],'0.9.2')
         self.assertEqual(metadata['comparison']['renderers'][0]['rhwpVersion'],'0.8.7')
         self.assertTrue(self.verify()['admitted'])
 

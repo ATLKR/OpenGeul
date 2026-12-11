@@ -41,7 +41,7 @@ const subscriptions=h=>[...h.eventBus.handlers.values()].reduce((count,entries)=
 
 function element() {
   const listeners=new Map();
-  return {value:'',style:{},children:[],classList:{toggle:noop},
+  return {value:'',style:{},dataset:{},children:[],classList:{toggle:noop},
     appendChild(child){this.children.push(child);},insertBefore(child){this.children.unshift(child);},
     replaceChildren(){this.children=[];},querySelector:()=>null,querySelectorAll:()=>[],
     addEventListener(type,fn){listeners.set(type,fn);},removeEventListener:noop,remove:noop,

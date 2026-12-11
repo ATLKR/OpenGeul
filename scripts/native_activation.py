@@ -102,7 +102,14 @@ def provision_vendor(content: bytes, specification: dict, destination: Path) -> 
 
 
 def desktop_manifest(value: str) -> str:
-    value = replace_once(value, 'open = "5"\n', '')
+    # HOP 0.5.6 explicitly selects the registry opener's Windows shell path.
+    # Windows still uses the reviewed WinRT shim; non-Windows keeps open 5.
+    declarations = ('open = "5"\n',
+                    'open = { version = "5", features = ["shellexecute-on-windows"] }\n')
+    selected = [entry for entry in declarations if value.count(entry) == 1]
+    if len(selected) != 1:
+        raise ValueError('Native activation open dependency changed')
+    value = replace_once(value, selected[0], '')
     value = replace_once(value, 'tauri = { version = "=2.12.5", features = [] }',
                          'tauri = { version = "=2.12.5", features = ["' + FEATURE + '"] }')
     if 'patch' not in tomllib.loads(value):

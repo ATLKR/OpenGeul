@@ -9,14 +9,19 @@ HELPER = 'scripts/desktop_print_profile.py'
 DIALOG = 'apps/studio-host/src/ui/print-dialog.ts'
 HOST_TEST = 'apps/studio-host/src/ui/print-dialog.test.ts'
 SOURCE_FILES = (DIALOG, HOST_TEST)
-INPUT_SOURCE_SHA256 = {
+HOP_053_INPUT_SOURCE_SHA256 = {
     DIALOG: 'c4647c50c70ed2e483dfff9d055fcb099ed5a2732580bec9c0cfa76ada0ba35b',
     HOST_TEST: 'd8e0f06e1e6765689eab870dd4dc2675adabda79b2155d02c5749c6ac270a890',
 }
-OUTPUT_SOURCE_SHA256 = {
+HOP_053_OUTPUT_SOURCE_SHA256 = {
     DIALOG: 'df92b8e6d3e218a93d0ebb63787cb85e10a35b64d7ceb0fb98d2cde91e192d7d',
     HOST_TEST: 'd7ee563279fd9e98cdcd3fb6c3e558ae69a97f7cb1fb330d3ef7239cee18d456',
 }
+INPUT_SOURCE_SHA256 = {'apps/studio-host/src/ui/print-dialog.ts': '80868c3721d43ed84912c36abbb81183c5e653ddda53d889c37c79907cd4ea2c',
+ 'apps/studio-host/src/ui/print-dialog.test.ts': 'e23d09a367842ef64c6f8fe28f6ff874ef787734065690dfc9d4207db11af5f1'}
+OUTPUT_SOURCE_SHA256 = {'apps/studio-host/src/ui/print-dialog.ts': '4e50ad3506ada375d622e7b2cd4e1904e2299a1d9ff6f866885186deae19f971',
+ 'apps/studio-host/src/ui/print-dialog.test.ts': '14423ccee9baafb0dacda20c917f031221a3becfe32c2fcb0fc132ae9d7c0cb8'}
+
 REPLACEMENTS = {
     DIALOG: (
         ('  renderPageSvg(pageNum: number): string;',
@@ -25,7 +30,7 @@ REPLACEMENTS = {
          "    appendPrintPage(root, document.renderPageSvgWithProfile(i, 'print'));", 1),
     ),
     HOST_TEST: (
-        ('renderPageSvg', 'renderPageSvgWithProfile', 12),
+        ('renderPageSvg', 'renderPageSvgWithProfile', 15),
         ('toHaveBeenCalledWith(0);', "toHaveBeenCalledWith(0, 'print');", 1),
         ('toHaveBeenCalledWith(1);', "toHaveBeenCalledWith(1, 'print');", 1),
         ('toHaveBeenCalledWith(2);', "toHaveBeenCalledWith(2, 'print');", 1),

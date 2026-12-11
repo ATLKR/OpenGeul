@@ -20,9 +20,11 @@ class DesktopPrintProfileTests(unittest.TestCase):
 
     def test_exact_host_inputs_and_distinct_outputs_are_pinned(self):
         self.assertEqual(printing.SOURCE_FILES, (printing.DIALOG, printing.HOST_TEST))
-        self.assertEqual(printing.INPUT_SOURCE_SHA256, {
+        self.assertEqual(printing.HOP_053_INPUT_SOURCE_SHA256, {
             printing.DIALOG: 'c4647c50c70ed2e483dfff9d055fcb099ed5a2732580bec9c0cfa76ada0ba35b',
             printing.HOST_TEST: 'd8e0f06e1e6765689eab870dd4dc2675adabda79b2155d02c5749c6ac270a890'})
+        self.assertEqual(printing.INPUT_SOURCE_SHA256, {'apps/studio-host/src/ui/print-dialog.ts': '80868c3721d43ed84912c36abbb81183c5e653ddda53d889c37c79907cd4ea2c',
+ 'apps/studio-host/src/ui/print-dialog.test.ts': 'e23d09a367842ef64c6f8fe28f6ff874ef787734065690dfc9d4207db11af5f1'})
         self.assertTrue(all(printing.INPUT_SOURCE_SHA256[name] != printing.OUTPUT_SOURCE_SHA256[name]
                             for name in printing.SOURCE_FILES))
         printing.validate_contract(self.proof, printing.OUTPUT_SOURCE_SHA256, self.helpers)

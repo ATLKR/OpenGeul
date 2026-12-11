@@ -34,35 +34,44 @@ tokio = { version = "=1.54.1", features = ["time", "sync"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 '''
 ASYNC_CLIPBOARD_SOURCE_SHA256 = {
-    'input-handler-keyboard.ts': '40e871f95d00415c289a1730c86222660ad32027229813531d6c1f2ae90beb87',
-    'input-handler.ts': '224be1c8a887ae3d054b5bbf7530d930ec78298424bef732904b5d49a668aef2',
+    'input-handler-keyboard.ts': '07e71a3394e4193b15eedbf34b0f93155461f409d1f9edf5224e58b5764d540d',
+    'input-handler.ts': '01721b5a7744c0383fa4faca5f839df836585c0d2f3de2c7bd33568f85a666ed',
 }
 IMAGE_INSERTION_SOURCE_SHA256 = {
-    'command/commands/insert.ts': '0b1a9719438faa78a20958aef48809ee965f6d7d10ba784221a29601f86614be',
+    'command/commands/insert.ts': 'a44bb75fcff0c17dd73db66b56c59bd4ec3525cb30efed332bb0674550ce9497',
     'engine/input-handler.ts': ASYNC_CLIPBOARD_SOURCE_SHA256['input-handler.ts'],
 }
 # This second transformation must start with the reviewed Task 1 lifecycle bytes.
-IMAGE_INSERTION_CLIPBOARD_HANDLER_SHA256 = '58437fabe0348c23a8e85f5c34b6944a522f4fae8b57f064c41380b33a8b6975'
+IMAGE_INSERTION_CLIPBOARD_HANDLER_SHA256 = 'a744100dcb91dd0c1d0cb8742b30b08dfe089becbc3069100079f2b9436ab727'
 ASYNC_FONT_SOURCE_SHA256 = {
-    'apps/studio-host/src/main.ts': '2c5c4ffc4e42ad6234e798cf8a95a877c61b41a4c771e54713d34ea65d263208',
-    'apps/studio-host/src/ui/toolbar.ts': '8fc3134d76935de08acd987335d5ef879d5e40558e8f55a3e861fefcb753559c',
+    'apps/studio-host/src/main.ts': '6f5cc142debf3714ae8e50339711240efb460b04fff223c46cbd22c93872f8c4',
+    'apps/studio-host/src/ui/toolbar.ts': 'c5e17e20f61afe066954cc429d6866037b8c95a417acbd1974860ac6db91e28f',
     **{'third_party/rhwp/rhwp-studio/src/engine/'+name: digest
        for name, digest in ASYNC_CLIPBOARD_SOURCE_SHA256.items()},
 }
 ASYNC_FONT_INPUT_SHA256 = {
     **ASYNC_FONT_SOURCE_SHA256,
-    'third_party/rhwp/rhwp-studio/src/engine/input-handler-keyboard.ts': '883f5fa430389980a947ef934efcc9e1bd057c806a195a055e1ae4d468e90879',
-    'third_party/rhwp/rhwp-studio/src/engine/input-handler.ts': '13892dc7588d9d049a65ce7be391056a3bfc15e572ae901734f7ae65150e6407',
+    'third_party/rhwp/rhwp-studio/src/engine/input-handler-keyboard.ts': '0130ced6609c51bd3fb972a3b6ad90316ec499213a705cfa8b5a252c03720524',
+    'third_party/rhwp/rhwp-studio/src/engine/input-handler.ts': '61d13f1e8257952922aefaac55d9fd79b607a1d26ab5774a4fc8c4a8f7b22a89',
 }
 FONT_TOOLBAR_TEST_SHA256 = 'e48357f3a39095b06800aa8b75fb9727a3367015f2857243ea6de0b57c2e5f5c'
 FONT_MAIN = 'apps/studio-host/src/main.ts'
-# rhwp 0.9.1 excludes this vendored crate from the workspace and never enables
+# rhwp 0.9.1 and 0.9.2 exclude this vendored crate from the workspace and never enable
 # its signatures feature, even through the root's --all-features graph. Its
 # standalone dependency unit tests refer to a certificate not shipped in Git.
 # This exact reviewed source/manifest pair is not a product or workspace test
 # target. Never fabricate the certificate or exempt another missing include.
 NON_TARGET_VENDOR_TEST_INPUTS = ({
     'manifestSha256': 'b00948c9aa1b8801d8731908d2c80a4e9174ddb9e292729dd0e5cca2166db81e',
+    'source': 'vendor/rhwp-pdf-import-backend/src/signatures/pades/ess.rs',
+    'sourceSha256': 'f53c1a9c85ea4f8d215ac4df293c97b9bd71f1305c6f66148de66443046dff4d',
+    'input': 'vendor/rhwp-pdf-import-backend/tests/fixtures/test_signing_cert.pem',
+    'reason': 'Excluded dependency cfg(test) module behind an unselected signatures feature; not a workspace test target.',
+}, {
+    # c5208776 keeps the same cfg(test) source; only the reviewed root manifest
+    # changed. Its excluded dependency still has default-features=false and no
+    # root feature selects pdf_oxide/signatures, including --all-features.
+    'manifestSha256': 'ef0d64a8e32e2eac4a74902ae0226f5bfb5ae482a6a69956f2c8a5c2f09df1f7',
     'source': 'vendor/rhwp-pdf-import-backend/src/signatures/pades/ess.rs',
     'sourceSha256': 'f53c1a9c85ea4f8d215ac4df293c97b9bd71f1305c6f66148de66443046dff4d',
     'input': 'vendor/rhwp-pdf-import-backend/tests/fixtures/test_signing_cert.pem',
@@ -651,6 +660,87 @@ def validate_async_font_selection_proof(source: Path, proof: dict) -> None:
         raise ValueError('Async font selection prepared source hash mismatch')
 
 
+NATIVE_WEB_LINKS_SOURCE_SHA256 = 'ae5370eeaae6bafda077cad6fbde3213a04af63a4fe1e77725e913285adf71b5'
+NATIVE_WEB_LINKS_OUTPUT_SHA256 = 'b56b407e316a0c87f10d62b356ffda274a735b4e1305865b79621fc32e31c97f'
+
+
+def install_native_web_links(source: Path) -> None:
+    path = source/'apps/desktop/src-tauri/src/web_links.rs'
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('Pinned native web links source required')
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != NATIVE_WEB_LINKS_SOURCE_SHA256:
+        raise ValueError('Pinned native web links source changed')
+    before = '    open::that_detached(url.as_str())\n        .map_err(|_| crate::ui_text::text("link.openFailed").to_string())'
+    after = '''    // The Windows shim completes only OS activation acceptance, never the
+    // external application's lifetime. Preserve the existing error result.
+    #[cfg(windows)]
+    let result = open::that(url.as_str());
+    #[cfg(not(windows))]
+    let result = open::that_detached(url.as_str());
+    result.map_err(|_| crate::ui_text::text("link.openFailed").to_string())'''
+    value = replace_once(raw.decode('utf-8'), before, after).encode('utf-8')
+    if hashlib.sha256(value).hexdigest() != NATIVE_WEB_LINKS_OUTPUT_SHA256:
+        raise ValueError('Pinned native web links output changed')
+    path.write_bytes(value)
+
+
+NATIVE_PDF_POLICY_SOURCE_SHA256 = 'cc76381700b24dd58fe194bb97c03605ce01a283d8210e819d4469f49c93ee72'
+NATIVE_PDF_POLICY_OUTPUT_SHA256 = 'bc8e266c69c775b6031d2a3db17cfe19fee6c4b9ca449418b38b801d094fd25b'
+
+
+def install_pdf_policy(source: Path) -> None:
+    pdf=source/'third_party/rhwp/src/renderer/pdf.rs'
+    if pdf.is_symlink() or not pdf.is_file():
+        raise ValueError('Pinned native PDF source required')
+    if hashlib.sha256(pdf.read_bytes()).hexdigest() != NATIVE_PDF_POLICY_SOURCE_SHA256:
+        raise ValueError('Pinned native PDF source changed')
+    value=pdf.read_text(encoding='utf-8')
+    anchor='/// Native PDF implementation selected by callers such as `export-pdf`.'
+    value=replace_once(value,anchor,'#[cfg(not(target_arch = "wasm32"))]\nmod opengeul_pdf_guard;\n\n'+anchor)
+    value=replace_once(value,'    let fontdb = create_fontdb(export_options);','    let mut fontdb = create_fontdb(export_options);\n    opengeul_pdf_guard::enforce(&mut fontdb, svg_pages)?;')
+    incomplete='''        let Some(ConvertedSvgPage {
+            chunk,
+            svg_ref,
+            status,
+        }) = convert_page_chunk(&tree, export_options.embed_text, page_index, &mut to_chunk)?
+        else {
+            page_reports.push(SvgPdfPageReport {
+                request_index: page_index,
+                output_index: None,
+                status: SvgPdfPageStatus::SkippedSubsetError,
+            });
+            continue;
+        };'''
+    value=replace_once(value,incomplete,incomplete.replace('            continue;',
+        '            return Err(opengeul_pdf_guard::incomplete_page_error(page_index));'))
+    value=replace_once(value,' — 이 페이지만 건너뛰고 PDF 를 계속합니다.',
+        ' — PDF 내보내기를 중단합니다.',expected=2)
+    value=replace_once(value,'    crate::renderer::font_paths::load_into_fontdb(&mut fontdb, &options.font_paths);','    for dir in &options.font_paths { fontdb.load_fonts_dir(dir); }')
+    direct='''pub fn layer_trees_to_pdf_with_annotations(
+    layer_trees: &[crate::paint::PageLayerTree],
+    links: &[Vec<super::hyperlinks::PdfLink>],
+    destinations: &[Vec<super::hyperlinks::PdfNamedDestination>],
+    options: &DirectPdfExportOptions,
+) -> Result<Vec<u8>, String> {'''
+    value=replace_once(value,direct,direct+'\n    opengeul_pdf_guard::reject_direct_export()?;')
+    sink='''pub(crate) fn write_layer_trees_pdf_with_annotations(
+    layer_trees: &[impl std::borrow::Borrow<crate::paint::PageLayerTree>],
+    links: &[Vec<super::hyperlinks::PdfLink>],
+    navigation: DirectPdfNavigation<'_>,
+    options: &DirectPdfExportOptions,
+    output: &mut impl std::io::Write,
+    create_renderer: impl FnOnce() -> crate::renderer::skia::SkiaLayerRenderer,
+) -> Result<(), DirectPdfFailure> {'''
+    value=replace_once(value,sink,sink+'''
+    opengeul_pdf_guard::reject_direct_export()
+        .map_err(|error| DirectPdfFailure::new(DirectPdfFailureStage::Preflight, error))?;''')
+    # The subsequent byte-pinned root geometry patch consumes identical input on Windows.
+    if hashlib.sha256(value.encode('utf-8')).hexdigest() != NATIVE_PDF_POLICY_OUTPUT_SHA256:
+        raise ValueError('Pinned native PDF policy output changed')
+    pdf.write_text(value,encoding='utf-8',newline='\n')
+
+
 def patch(source: Path, version: str) -> None:
     package_version(version)
     protected = ['apps/desktop/src-tauri/src/' + x for x in ('commands.rs','state.rs','pdf_export.rs','pending_open.rs','app_quit.rs','recent_documents.rs')]
@@ -700,6 +790,7 @@ def patch(source: Path, version: str) -> None:
     com_proof = apply_com_worker(source)
     shutil.copy2(ROOT/'overlay/cli-cargo.lock.toml', upstream/'Cargo.lock')
     activation_proof = apply_native_activation(source)
+    install_native_web_links(source)
     for component in ('Preview','Thumbnail'):
         path=source/f'apps/desktop/quicklook/Resources/{component}/Info.plist'
         if path.is_file():
@@ -739,11 +830,11 @@ def patch(source: Path, version: str) -> None:
     replace_file(ui/'about-dialog.ts', 'version.textContent = `Version ${__APP_VERSION__}`;',
         'version.textContent = `버전 ${__APP_VERSION__}`;')
     install_product_information(source)
-    # HOP 0.5.3 mirrors document.title into the actual native window title.
+    # HOP 0.5.6 mirrors document.title into the actual native window title.
     # Preserve dirty/document state while presenting the distribution identity.
     replace_file(host/'src/core/tauri-bridge.ts',
-                 "`${this.dirty ? '• ' : ''}${this.fileName || '문서'} - HOP`",
-                 "`${this.dirty ? '• ' : ''}${this.fileName || '문서'} - OpenGeul`")
+                 "`${this.dirty ? '• ' : ''}${this.fileName || t('hop.window.untitled')} - HOP`",
+                 "`${this.dirty ? '• ' : ''}${this.fileName || t('hop.window.untitled')} - OpenGeul`")
     replace_file(host/'src/core/tauri-bridge.ts', ": 'HOP';", ": 'OpenGeul';")
     replace_file(host/'src/core/tauri-bridge.test.ts', " - HOP'", " - OpenGeul'", expected=5)
     async_clipboard_proof = install_async_clipboard_guard(source)
@@ -792,29 +883,7 @@ def patch(source: Path, version: str) -> None:
     (host/'src/opengeul-font-resources.ts').write_text('export default '+json.dumps(resources,ensure_ascii=False)+' as const;\n',encoding='utf-8')
     # Do not silently allow the upstream PDF backend to embed every installed font.
     pdf=upstream/'src/renderer/pdf.rs'
-    value=pdf.read_text(encoding='utf-8')
-    anchor='/// Native PDF implementation selected by callers such as `export-pdf`.'
-    value=replace_once(value,anchor,'#[cfg(not(target_arch = "wasm32"))]\nmod opengeul_pdf_guard;\n\n'+anchor)
-    value=replace_once(value,'    let fontdb = create_fontdb(export_options);','    let mut fontdb = create_fontdb(export_options);\n    opengeul_pdf_guard::enforce(&mut fontdb, svg_pages)?;')
-    incomplete='''        let Some((chunk, svg_ref)) =
-            convert_page_chunk(&tree, export_options.embed_text, page_index, &mut to_chunk)?
-        else {
-            continue;
-        };'''
-    value=replace_once(value,incomplete,incomplete.replace('            continue;',
-        '            return Err(opengeul_pdf_guard::incomplete_page_error(page_index));'))
-    value=replace_once(value,' — 이 페이지만 건너뛰고 PDF 를 계속합니다.',
-        ' — PDF 내보내기를 중단합니다.',expected=2)
-    value=replace_once(value,'    crate::renderer::font_paths::load_into_fontdb(&mut fontdb, &options.font_paths);','    for dir in &options.font_paths { fontdb.load_fonts_dir(dir); }')
-    direct='''pub fn layer_trees_to_pdf_with_annotations(
-    layer_trees: &[crate::paint::PageLayerTree],
-    links: &[Vec<super::hyperlinks::PdfLink>],
-    destinations: &[Vec<super::hyperlinks::PdfNamedDestination>],
-    options: &DirectPdfExportOptions,
-) -> Result<Vec<u8>, String> {'''
-    value=replace_once(value,direct,direct+'\n    opengeul_pdf_guard::reject_direct_export()?;')
-    # The subsequent byte-pinned root geometry patch consumes identical input on Windows.
-    pdf.write_text(value,encoding='utf-8',newline='\n')
+    install_pdf_policy(source)
     module_dir=upstream/'src/renderer/pdf'; module_dir.mkdir(exist_ok=True)
     shutil.copy2(ROOT/'overlay/opengeul_pdf_guard.rs',module_dir/'opengeul_pdf_guard.rs')
     shutil.copy2(ROOT/'overlay/font_policy.rs',module_dir/'opengeul_font_policy.rs')
@@ -845,6 +914,21 @@ def port_windows_contract_test(dest: Path) -> None:
 
 
 BASELINE_HOP_COMMIT='c298160120c9ffbfca7e72f13dc2e7060ddff7fe'
+
+
+def original_baseline_lock(current: dict) -> dict:
+    """Keep the historical HOP oracle independent of the current release input."""
+    if (current['hop']['repository'] != 'https://github.com/golbin/hop.git'
+            or current['rhwp']['repository'] != 'https://github.com/edwardkim/rhwp.git'
+            or (current['hop']['version'], current['hop']['commit']) not in (
+                ('0.5.3', BASELINE_HOP_COMMIT),
+                ('0.5.6', '17dcacfae0a01e5b8ce16b035c2fa9cbc4971d89'))):
+        raise ValueError('Unreviewed current input for the historical HOP baseline')
+    selected = dict(current)
+    selected['hop'] = dict(current['hop'], version='0.5.3', commit=BASELINE_HOP_COMMIT)
+    return selected
+
+
 BASELINE_SOURCE_SHA256={
     'config/rhwp-upstream.json':'e749f290a9cea63182ddcc0bee9731039a2cdd9a75ed9010103c30eafccf78a8',
     'tests/rhwp-baseline.test.mjs':'d55c4ddc456f87748ccf20f0dd646c57d4b921f4d1f76c74d960cd98148aae79',
@@ -971,6 +1055,7 @@ def main() -> None:
     if args.baseline_only and dest==(ROOT/'.work/hop').resolve():
         raise ValueError('Original baseline requires a separate source directory')
     lock=json.loads((ROOT/'config/upstream.lock.json').read_text(encoding='utf-8'))
+    if args.baseline_only:lock=original_baseline_lock(lock)
     version=json.loads((ROOT/'config/product.json').read_text(encoding='utf-8'))['version']
     if not args.patch_only:
         if dest.exists() and any(dest.iterdir()):raise ValueError(f'Refusing to reset nonempty work directory: {dest}')

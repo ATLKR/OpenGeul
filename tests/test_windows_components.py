@@ -43,10 +43,10 @@ FOCUS_SOURCES = (
 )
 
 FONT_SOURCE_PINS = {
-    'apps/studio-host/src/main.ts': '2c5c4ffc4e42ad6234e798cf8a95a877c61b41a4c771e54713d34ea65d263208',
-    'apps/studio-host/src/ui/toolbar.ts': '8fc3134d76935de08acd987335d5ef879d5e40558e8f55a3e861fefcb753559c',
-    'third_party/rhwp/rhwp-studio/src/engine/input-handler-keyboard.ts': '40e871f95d00415c289a1730c86222660ad32027229813531d6c1f2ae90beb87',
-    'third_party/rhwp/rhwp-studio/src/engine/input-handler.ts': '224be1c8a887ae3d054b5bbf7530d930ec78298424bef732904b5d49a668aef2',
+    'apps/studio-host/src/main.ts': '6f5cc142debf3714ae8e50339711240efb460b04fff223c46cbd22c93872f8c4',
+    'apps/studio-host/src/ui/toolbar.ts': 'c5e17e20f61afe066954cc429d6866037b8c95a417acbd1974860ac6db91e28f',
+    'third_party/rhwp/rhwp-studio/src/engine/input-handler-keyboard.ts': '07e71a3394e4193b15eedbf34b0f93155461f409d1f9edf5224e58b5764d540d',
+    'third_party/rhwp/rhwp-studio/src/engine/input-handler.ts': '01721b5a7744c0383fa4faca5f839df836585c0d2f3de2c7bd33568f85a666ed',
 }
 
 HELPER = ROOT/'scripts/windows_components.py'
@@ -413,7 +413,6 @@ class WindowsComponentsTests(unittest.TestCase):
             'third_party/rhwp/src/serializer/hwpx_lineage_lines.rs',
             'third_party/rhwp/src/serializer/cfb_writer.rs',
             'third_party/rhwp/src/model/document.rs',
-            'third_party/rhwp/src/document_core/mod.rs',
             'third_party/rhwp/src/model/bin_data.rs',
             'third_party/rhwp/src/parser/hwpx/mod.rs',
             'third_party/rhwp/src/serializer/hwpx/context.rs',
@@ -1272,7 +1271,7 @@ class WindowsComponentsTests(unittest.TestCase):
         for folder, name in ((source, 'hop'), (core, 'rhwp')):
             subprocess.run(['git', 'init', '-q', str(folder)], check=True)
             (folder/'.git/HEAD').write_text(lock[name]['commit']+'\n')
-        original = '[package]\nname = "rhwp"\nversion = "0.9.1"\nautotests = false\n'
+        original = '[package]\nname = "rhwp"\nversion = "0.9.2"\nautotests = false\n'
         (core/'Cargo.toml').write_text(original, encoding='utf-8')
         for upstream, local in c.COPIED_OVERLAYS.items():
             if upstream.startswith('third_party/rhwp/src/opengeul_com_worker/'):continue
@@ -1295,7 +1294,7 @@ class WindowsComponentsTests(unittest.TestCase):
         for name in wasm_artifacts.FILES:
             (vendor/name).write_bytes(b'synthetic owned WASM fixture')
         (vendor/'rhwp_bg.wasm').write_bytes(b'\0asm\1\0\0\0')
-        (vendor/'package.json').write_text('{"version":"0.9.1"}')
+        (vendor/'package.json').write_text('{"version":"0.9.2"}')
         wasm_artifacts.capture(vendor)
         wasm = json.loads((vendor/'OPEN_GEUL_WASM.json').read_text())
         write_json(vendor/'PROVENANCE.json', {'originalUpstream': {}, 'opengeulRebuild': wasm})
@@ -1456,15 +1455,15 @@ class WindowsComponentsTests(unittest.TestCase):
                   'rendererFontCandidates': renderer_proof,
                   'asyncClipboardGuard': {
                       'beforeSha256': {
-                          'input-handler-keyboard.ts': '40e871f95d00415c289a1730c86222660ad32027229813531d6c1f2ae90beb87',
-                          'input-handler.ts': '224be1c8a887ae3d054b5bbf7530d930ec78298424bef732904b5d49a668aef2',
+                          'input-handler-keyboard.ts': '07e71a3394e4193b15eedbf34b0f93155461f409d1f9edf5224e58b5764d540d',
+                          'input-handler.ts': '01721b5a7744c0383fa4faca5f839df836585c0d2f3de2c7bd33568f85a666ed',
                       },
                       'afterSha256': {name: digest(engine/name) for name in clipboard_files},
                   },
                   'imageInsertionGuard': {
                       'beforeSha256': {
-                          'command/commands/insert.ts': '0b1a9719438faa78a20958aef48809ee965f6d7d10ba784221a29601f86614be',
-                          'engine/input-handler.ts': '224be1c8a887ae3d054b5bbf7530d930ec78298424bef732904b5d49a668aef2',
+                          'command/commands/insert.ts': 'a44bb75fcff0c17dd73db66b56c59bd4ec3525cb30efed332bb0674550ce9497',
+                          'engine/input-handler.ts': '01721b5a7744c0383fa4faca5f839df836585c0d2f3de2c7bd33568f85a666ed',
                       },
                       'afterSha256': {'command/commands/insert.ts': digest(insert),
                                       'engine/input-handler.ts': digest(engine/'input-handler.ts')},

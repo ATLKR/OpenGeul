@@ -102,7 +102,7 @@ describe('OpenGeul 제품 정보', () => {
     expect(body.querySelector('.about-product-name')?.textContent).toBe('OpenGeul');
     expect(body.querySelector('.about-hop-version')?.textContent).toBe('OpenGeul 버전 1.1.3');
     expect(body.querySelector('.about-version')?.textContent).toBe('rhwp 버전 0.8.7');
-    expect(body.textContent).toContain('기반 HOP 버전 0.5.3');
+    expect(body.textContent).toContain('기반 HOP 버전 0.5.6');
   });
 
   it('shows selectable contact details without requiring an email client or launching anything', () => {

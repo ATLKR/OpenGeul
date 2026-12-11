@@ -28,18 +28,19 @@ for (const name of artifactNames) {
   const info = lstatSync(join(wasmDir, name));
   assert(info.isFile() && !info.isSymbolicLink(), `regular artifact required: ${name}`);
 }
-assert.equal(JSON.parse(read('package.json').toString('utf8')).version, '0.9.1', 'package version');
+const packageVersion = JSON.parse(read('package.json').toString('utf8')).version;
 
 // Final qualification requires the source-bound rebuild manifest and matching
 // bytes. A pristine upstream artifact can never silently acquire that label.
 let provenance = null;
 if (existsSync(join(wasmDir, 'OPEN_GEUL_WASM.json'))) {
+  assert.equal(packageVersion, '0.9.2', 'source-bound package version');
   provenance = JSON.parse(read('OPEN_GEUL_WASM.json').toString('utf8'));
   const lock = JSON.parse(readFileSync(resolve('config/upstream.lock.json'), 'utf8'));
-  assert.equal(lock.hop?.version, '0.5.3');
-  assert.equal(lock.hop?.commit, 'c298160120c9ffbfca7e72f13dc2e7060ddff7fe');
-  assert.equal(lock.rhwp?.version, '0.9.1');
-  assert.equal(lock.rhwp?.commit, '981ce66b4183b13c1a3b5907e04a8969c8c42034');
+  assert.equal(lock.hop?.version, '0.5.6');
+  assert.equal(lock.hop?.commit, '17dcacfae0a01e5b8ce16b035c2fa9cbc4971d89');
+  assert.equal(lock.rhwp?.version, '0.9.2');
+  assert.equal(lock.rhwp?.commit, 'c5208776a4d6c53eb228ad240a5253f79934eb19');
   assert.deepEqual(provenance.upstream, lock, 'source-bound checkout upstream lock');
   assert.equal(provenance.namespaceHelper,
     sha256(readFileSync(resolve('overlay/hwpx_namespaces.rs'))), 'source-bound namespace helper');
@@ -54,6 +55,9 @@ if (existsSync(join(wasmDir, 'OPEN_GEUL_WASM.json'))) {
 }
 const qualification = provenance ? 'final-source-bound' : 'preliminary-pinned-vendor';
 if (!provenance) {
+  // HOP 0.5.6's original bundled vendor remains a separate preliminary input.
+  // It cannot qualify the source-bound 0.9.2 rebuild above.
+  assert.equal(packageVersion, '0.9.1', 'preliminary vendor package version');
   assert(existsSync(join(wasmDir, 'PROVENANCE.json')), 'verified engine provenance required');
   const upstream = JSON.parse(read('PROVENANCE.json').toString('utf8'));
   assert.equal(upstream.version, '0.9.1');

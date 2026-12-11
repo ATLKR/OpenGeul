@@ -33,6 +33,61 @@ WINDOWS_AST_SHA256 = '1693476af14552b0c86437546e8525840c44963b34c72c0566b324d1e0
 
 
 
+
+# Exact 0.9.2 source delta is undone before the unchanged historical inverses.
+DEPENDENCY_092_SOURCES = {'paired_print_contract.py': {'beforeSha256': 'b6901098c2a5085a9f50044f5d6e70d935065141f3169f56ec86f3ba6b8c9e7d',
+                              'afterSha256': '06daaf320f5f31dd03d7a760979b96c8f5121933141bda294a3a4a613287ff99',
+                              'beforeAst': '717f015e50eed929b04cd1d34088d77ff8c9f1202b616407c69b556e2df62493',
+                              'afterAst': 'b86da3dcc07e7d9925f811ab394b76f74f4489fdc294a5b66a67de41b6c0c2f4',
+                              'deltas': [(b"'appSourceCommit': harness_sourc"
+                                          b"e, 'rhwpVersion': '0.9.1'",
+                                          b"'appSourceCommit': harness_sourc"
+                                          b"e, 'rhwpVersion': '0.9.2'")]},
+ 'paired_print_diagnostic.py': {'beforeSha256': 'ab3e151b0d9aefea7d6561ad3cd6e2efe60d6a0c77e9593e330e933d14b177b3',
+                                'afterSha256': '7259fe98d2062947f23528e63d30da13ae60ca527f5ce193eb36249887b69210',
+                                'beforeAst': '125cfd5211aec65b7e8c02b38a69b74e69caebffd7cdb15c4a754890a74ff27e',
+                                'afterAst': '160dba692897049cb3441bb23666d5b7c88f925acc2b1b1898a0e57860770b29',
+                                'deltas': [(b"expected_upstream.get('rhwp', {}"
+                                            b").get('version') == '0.9.1'",
+                                            b"expected_upstream.get('rhwp', {}"
+                                            b").get('version') == '0.9.2'"),
+                                           (b"expected_upstream.get('rhwp', {}"
+                                            b").get('commit') == '981ce66b4183"
+                                            b"b13c1a3b5907e04a8969c8c42034'",
+                                            b"expected_upstream.get('rhwp', {}"
+                                            b").get('commit') == 'c5208776a4d6"
+                                            b"c53eb228ad240a5253f79934eb19'")]}}
+
+
+def without_dependency_092_bytes(name, raw):
+    specification=DEPENDENCY_092_SOURCES.get(name)
+    if specification is None:return raw
+    if (type(raw)is not bytes or not 0<len(raw)<=1024*1024
+            or hashlib.sha256(raw).hexdigest()!=specification['afterSha256']):
+        raise ValueError('Unreviewed dependency source postimage')
+    restored=raw
+    for before,after in specification['deltas']:
+        if restored.count(after)!=1:raise ValueError('Dependency source delta differs')
+        restored=restored.replace(after,before,1)
+    if hashlib.sha256(restored).hexdigest()!=specification['beforeSha256']:
+        raise ValueError('Dependency source preimage differs')
+    return restored
+
+
+def without_dependency_092_ast(tree):
+    specification=DEPENDENCY_092_SOURCES['paired_print_diagnostic.py']
+    if _ast_sha(tree)!=specification['afterAst']:raise ValueError('Unreviewed dependency source AST')
+    restored=copy.deepcopy(tree)
+    for before,after in specification['deltas']:
+        expected=ast.parse(after.decode()).body[0].value
+        matches=[node for node in ast.walk(restored) if ast.dump(node)==ast.dump(expected)]
+        if len(matches)!=1:raise ValueError('Dependency admission AST delta differs')
+        prior=ast.parse(before.decode()).body[0].value
+        matches[0].comparators=copy.deepcopy(prior.comparators)
+    if _ast_sha(restored)!=specification['beforeAst']:raise ValueError('Dependency admission AST preimage differs')
+    return restored
+
+
 # One reviewed renderer-version correction; retain the original entire contract.
 CURRENT_VERSION_POSTIMAGE_SHA256 = 'b6901098c2a5085a9f50044f5d6e70d935065141f3169f56ec86f3ba6b8c9e7d'
 CURRENT_VERSION_PREIMAGE = b"""            {**shared, 'roleCode': 2, 'label': 'current',
@@ -68,7 +123,7 @@ def _ast_sha(tree):return hashlib.sha256(ast.dump(tree,include_attributes=False)
 
 def without_reviewed_wasm_pdf_search_pin(tree):
     """Undo only the reviewed fourth proof pin for the historical AST guard."""
-    tree=copy.deepcopy(tree)
+    tree=without_dependency_092_ast(tree)
     expected=ast.parse("shape(expected_wasm_source, ('upstream', 'namespaceHelper', 'namespacePatcher', 'pdfSearchTextPatcher'))").body[0].value
     matches=[node for node in ast.walk(tree) if ast.dump(node)==ast.dump(expected)]
     if len(matches)!=1:raise ValueError('Reviewed four-pin WASM proof differs')
@@ -133,9 +188,41 @@ else:
     return tree
 
 
+class Dependency092InverseTests(unittest.TestCase):
+    def test_exact_new_source_delta_restores_the_previous_whole_sources(self):
+        for name in ('paired_print_contract.py','paired_print_diagnostic.py'):
+            raw=(ROOT/name).read_bytes()
+            restored=without_dependency_092_bytes(name,raw)
+            self.assertNotEqual(raw,restored)
+            self.assertEqual(hashlib.sha256(restored).hexdigest(),DEPENDENCY_092_SOURCES[name]['beforeSha256'])
+
+    def test_missing_duplicate_extra_and_rehashed_drift_are_not_reviewed(self):
+        for name,specification in DEPENDENCY_092_SOURCES.items():
+            raw=(ROOT/name).read_bytes();before,after=specification['deltas'][0]
+            for changed in (raw.replace(after,b'',1),raw.replace(after,after*2,1),raw+b'\n',raw.replace(b'0.8.7',b'0.9.1',1)):
+                if changed==raw:continue
+                with self.subTest(name=name),self.assertRaises(ValueError):without_dependency_092_bytes(name,changed)
+                changed_spec={**specification,'afterSha256':hashlib.sha256(changed).hexdigest()}
+                with mock.patch.dict(DEPENDENCY_092_SOURCES,{name:changed_spec}),self.assertRaises(ValueError):
+                    without_dependency_092_bytes(name,changed)
+
+    def test_ast_delta_is_exact_and_cannot_change_original_oracle_guards(self):
+        tree=ast.parse((ROOT/'paired_print_diagnostic.py').read_bytes());before=ast.dump(tree)
+        restored=without_dependency_092_ast(tree)
+        self.assertEqual(_ast_sha(restored),DEPENDENCY_092_SOURCES['paired_print_diagnostic.py']['beforeAst'])
+        self.assertEqual(ast.dump(tree),before)
+        changed=copy.deepcopy(tree)
+        constant=next(n for n in ast.walk(changed) if isinstance(n,ast.Constant) and n.value=='ATLKR/OpenGeul')
+        constant.value='foreign'
+        with self.assertRaises(ValueError):without_dependency_092_ast(changed)
+        specification={**DEPENDENCY_092_SOURCES['paired_print_diagnostic.py'],'afterAst':_ast_sha(changed)}
+        with mock.patch.dict(DEPENDENCY_092_SOURCES,{'paired_print_diagnostic.py':specification}),self.assertRaises(ValueError):
+            without_dependency_092_ast(changed)
+
+
 class CurrentRendererVersionInverseTests(unittest.TestCase):
     def test_current_version_inverse_preserves_exact_original_contract_hash(self):
-        raw=(ROOT/'paired_print_contract.py').read_text(encoding='utf-8').encode()
+        raw=without_dependency_092_bytes('paired_print_contract.py',(ROOT/'paired_print_contract.py').read_text(encoding='utf-8').encode())
         restored=without_reviewed_current_version('paired_print_contract.py',raw)
         self.assertEqual(hashlib.sha256(restored).hexdigest(),PROTECTED_LOGICAL_SHA256['paired_print_contract.py'])
         self.assertEqual(raw.count(CURRENT_VERSION_POSTIMAGE),1)
@@ -144,7 +231,7 @@ class CurrentRendererVersionInverseTests(unittest.TestCase):
                          'c454a42d0eaad72da51783301f429cfbc1089618ca189de65f910a118345439b')
 
     def test_current_version_inverse_rejects_missing_duplicate_legacy_or_guard_drift(self):
-        raw=(ROOT/'paired_print_contract.py').read_text(encoding='utf-8').encode()
+        raw=without_dependency_092_bytes('paired_print_contract.py',(ROOT/'paired_print_contract.py').read_text(encoding='utf-8').encode())
         changes=[raw.replace(CURRENT_VERSION_POSTIMAGE,b'',1),
                  raw.replace(CURRENT_VERSION_POSTIMAGE,CURRENT_VERSION_POSTIMAGE*2,1),
                  raw.replace(b"'rhwpVersion': '0.8.7'",b"'rhwpVersion': '0.9.1'",1),
@@ -455,7 +542,8 @@ class ActualAttemptProgressTests(unittest.TestCase):
     def test_owned_guard_class_and_original_print_files_are_unchanged(self):
         for name, expected in PROTECTED_LOGICAL_SHA256.items():
             raw = (ROOT / name).read_text(encoding='utf-8').encode()
-            actual = hashlib.sha256(without_reviewed_current_version(name,raw)).hexdigest()
+            previous = without_dependency_092_bytes(name,raw)
+            actual = hashlib.sha256(without_reviewed_current_version(name,previous)).hexdigest()
             self.assertEqual(actual, expected)
         lease = next(x for x in without_live_diagnostic(ast.parse((ROOT / 'paired_print_diagnostic.py').read_bytes())).body
                      if isinstance(x, ast.ClassDef) and x.name == 'RetainedLease')

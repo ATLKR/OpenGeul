@@ -19,7 +19,7 @@ PATCHES = CORE + 'vendor/svg2pdf/RHWP_PATCHES.md'
 SVG = CORE + 'src/renderer/svg.rs'
 TEXT = CORE + 'vendor/svg2pdf/src/render/text.rs'
 # PDF is pinned after the existing OpenGeul embedding/completeness guards.
-SOURCE_SHA256 = {
+RHWP_091_SOURCE_SHA256 = {
     LIB: '520999ca4b7de311bdbcf814f6c545310f76856589645aa2c4c981d9972cca86',
     RENDER: 'ed70f3b6e6f8203d974bb92b3a4512145c26368f3a808ea6436ccbaf4cfd5f0e',
     PDF: 'd62a292ad80f18514e9174e8b824d1ea6770abd513a03f0567172affe19f2377',
@@ -34,7 +34,7 @@ PRESERVED_SHA256 = {
     CORE + 'tests/fixtures/fonts/RHWPExactKerningSmoke.LICENSE.md': 'd9f8802d5d5e5bb802041be5bbde1317ee38301c06b2fc9cc37d199eb53f9d64',
 }
 # Explicit reviewed output bytes, including the existing font-policy guards.
-PATCHED_SHA256 = {
+RHWP_091_PATCHED_SHA256 = {
     LIB: '8ed60d863787acd6a5f9fe060b17bcb31d17213aef2ec3de5f1d56bb7bdc2eec',
     RENDER: '9a6584c062b7986937e054c061bb74488a4b8cfd8be7e8d44fdc786ce8be94de',
     PDF: 'f977238341423c0e2d754ee461eba006f40672d1979298d5747d8f685867db39',
@@ -42,8 +42,22 @@ PATCHED_SHA256 = {
     SVG: 'af11b804b9cc8fb82fd25ef06a0c8b52aeba52369f1066fb48c7642ab905508a',
     TEXT: '975437bc272d678997591d39741764080875c9560aad40949ea167f7b9e6b7bf',
 }
+SOURCE_SHA256 = {'third_party/rhwp/vendor/svg2pdf/src/lib.rs': '520999ca4b7de311bdbcf814f6c545310f76856589645aa2c4c981d9972cca86',
+ 'third_party/rhwp/vendor/svg2pdf/src/render/mod.rs': 'ed70f3b6e6f8203d974bb92b3a4512145c26368f3a808ea6436ccbaf4cfd5f0e',
+ 'third_party/rhwp/src/renderer/pdf.rs': 'bc8e266c69c775b6031d2a3db17cfe19fee6c4b9ca449418b38b801d094fd25b',
+ 'third_party/rhwp/vendor/svg2pdf/RHWP_PATCHES.md': 'dbb13ee392a0ec79275ebaea056019931ee0222f400f99e8202128a2b1e60acc',
+ 'third_party/rhwp/src/renderer/svg.rs': 'f79dafc8a74810b444ba53f3673c6a6a5e08be04fa03dedc83f0de4533d4c0c3',
+ 'third_party/rhwp/vendor/svg2pdf/src/render/text.rs': '2a9dcf21e803d327d0ff771a1597b4892e952a54b78aa8f894ab8f263a947d94'}
+PATCHED_SHA256 = {'third_party/rhwp/vendor/svg2pdf/src/lib.rs': '8ed60d863787acd6a5f9fe060b17bcb31d17213aef2ec3de5f1d56bb7bdc2eec',
+ 'third_party/rhwp/vendor/svg2pdf/src/render/mod.rs': '9a6584c062b7986937e054c061bb74488a4b8cfd8be7e8d44fdc786ce8be94de',
+ 'third_party/rhwp/src/renderer/pdf.rs': 'eb9c3312d82e67958647a12a896b3253fb31a5b8efb6a404d5c2f8db8e9a6c2c',
+ 'third_party/rhwp/vendor/svg2pdf/RHWP_PATCHES.md': '4a9765c5a806dd3e6e5e573266d7bf4bf4cc703c7072fc1071fcb3cd21b783ef',
+ 'third_party/rhwp/src/renderer/svg.rs': '2e48761f283cbbc16ee0cef8c04a154c07cf58fb90979870dd4ab4751830951a',
+ 'third_party/rhwp/vendor/svg2pdf/src/render/text.rs': '975437bc272d678997591d39741764080875c9560aad40949ea167f7b9e6b7bf'}
+
 SOURCE_FILES = tuple((*SOURCE_SHA256, *PRESERVED_SHA256))
-SVG_STROKE_INPUT_SHA256 = '58ac3a5483934f957bc1a49add82f7015da02ca6ebc2c8865608032ec7cdec3a'
+RHWP_091_SVG_STROKE_INPUT_SHA256 = '58ac3a5483934f957bc1a49add82f7015da02ca6ebc2c8865608032ec7cdec3a'
+SVG_STROKE_INPUT_SHA256 = 'c087714201f24381884984d1cb332228d98f754fd905168a19fb9620ff89fe02'
 
 SVG_CRISP_STROKE_HINT = r'''        if self.axis_stroke_hint_allowed
             && !style.preserve_fractional_position

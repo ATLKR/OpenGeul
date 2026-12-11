@@ -22,7 +22,8 @@ class OriginalUpstreamBaselineTests(unittest.TestCase):
     def setUp(self):
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
         self.source=Path(temp.name)/'original';self.source.mkdir()
-        self.lock=json.loads((ROOT/'config/upstream.lock.json').read_bytes())
+        self.current_lock=json.loads((ROOT/'config/upstream.lock.json').read_bytes())
+        self.lock=prepare.original_baseline_lock(self.current_lock)
         self.raw={
             'config/rhwp-upstream.json':(ROOT/'tests/fixtures/upstream-baseline/rhwp-upstream.original.json').read_bytes(),
             'tests/rhwp-baseline.test.mjs':b'// synthetic unchanged baseline test\n',
@@ -38,6 +39,18 @@ class OriginalUpstreamBaselineTests(unittest.TestCase):
         function=getattr(prepare,'original_baseline_rhwp',None)
         self.assertTrue(callable(function))
         return function(self.source,self.lock)
+
+    def test_current_release_does_not_retarget_the_historical_hop_oracle(self):
+        before=json.dumps(self.current_lock,sort_keys=True)
+        self.assertEqual(self.current_lock['hop']['commit'],'17dcacfae0a01e5b8ce16b035c2fa9cbc4971d89')
+        self.assertEqual(self.lock['hop']['commit'],HOP)
+        self.assertEqual(self.lock['hop']['version'],'0.5.3')
+        self.assertEqual(self.lock['rhwp'],self.current_lock['rhwp'])
+        self.assertEqual(json.dumps(self.current_lock,sort_keys=True),before)
+        for field,value in (('repository','https://github.com/foreign/hop.git'),
+                            ('version','0.5.7'),('commit','0'*40)):
+            changed=json.loads(before);changed['hop'][field]=value
+            with self.subTest(field=field),self.assertRaises(ValueError):prepare.original_baseline_lock(changed)
 
     def test_baseline_uses_original_commit_while_current_lock_stays_new(self):
         before=dict(self.raw)

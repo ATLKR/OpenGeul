@@ -23,7 +23,7 @@ SOURCE_FILES = ('third_party/rhwp/src/cli/commands/edit/runtime.rs',
  'third_party/rhwp/src/parser/hwpx/mod.rs',
  'third_party/rhwp/src/serializer/hwpx/context.rs',
  'third_party/rhwp/src/parser/hwpx/content.rs')
-INPUT_SOURCE_SHA256 = {'third_party/rhwp/src/cli/commands/edit/runtime.rs': 'ae6d2cb181e719e548cfbe61da0393ccb837e3749b2422d68267d438db6a295c',
+HISTORICAL_INPUT_SOURCE_SHA256 = {'third_party/rhwp/src/cli/commands/edit/runtime.rs': 'ae6d2cb181e719e548cfbe61da0393ccb837e3749b2422d68267d438db6a295c',
  'third_party/rhwp/src/serializer/hwpx/roundtrip.rs': '07e95e9255946772e0142f411f7195321a0dd210d670d5538024560e424936b3',
  'third_party/rhwp/src/serializer/hwpx/section.rs': '2e83bfe3d7d3c95b81a1f12c4c64202292e00f583762cbdbf4d654eb8fbd2562',
  'third_party/rhwp/src/model/identity/walk.rs': '6381910852edfcdeed8916a8b8f8998d6a06d3568a5f420e3f5cf834dbe87d08',
@@ -41,7 +41,7 @@ INPUT_SOURCE_SHA256 = {'third_party/rhwp/src/cli/commands/edit/runtime.rs': 'ae6
  'third_party/rhwp/src/parser/hwpx/mod.rs': '3c96f124b409aeb52fb132e9cbcf55a57c6743d11616c1d6f9808d1dab9f4331',
  'third_party/rhwp/src/serializer/hwpx/context.rs': '7b1f6d7270ba1e9da55ebbc71e83be4b0582cb021db077d9e5f1bf171eafde0e',
  'third_party/rhwp/src/parser/hwpx/content.rs': '709195d0a244a498fe2830e79bbaeb6cb139af77e37e731514ea647199be3827'}
-OUTPUT_SOURCE_SHA256 = {'third_party/rhwp/src/cli/commands/edit/runtime.rs': '654b582680a323f8472515be4f45f54677b8952802914fa4e9f5bc7ce16c43c5',
+HISTORICAL_OUTPUT_SOURCE_SHA256 = {'third_party/rhwp/src/cli/commands/edit/runtime.rs': '654b582680a323f8472515be4f45f54677b8952802914fa4e9f5bc7ce16c43c5',
  'third_party/rhwp/src/serializer/hwpx/roundtrip.rs': '65eb5e7b96c92a23b6d1b1929ec81ee8db033ae0caf0bfdf54f96a8152381be0',
  'third_party/rhwp/src/serializer/hwpx/section.rs': '2e83bfe3d7d3c95b81a1f12c4c64202292e00f583762cbdbf4d654eb8fbd2562',
  'third_party/rhwp/src/model/identity/walk.rs': '6381910852edfcdeed8916a8b8f8998d6a06d3568a5f420e3f5cf834dbe87d08',
@@ -59,8 +59,110 @@ OUTPUT_SOURCE_SHA256 = {'third_party/rhwp/src/cli/commands/edit/runtime.rs': '65
  'third_party/rhwp/src/parser/hwpx/mod.rs': '3c96f124b409aeb52fb132e9cbcf55a57c6743d11616c1d6f9808d1dab9f4331',
  'third_party/rhwp/src/serializer/hwpx/context.rs': '7b1f6d7270ba1e9da55ebbc71e83be4b0582cb021db077d9e5f1bf171eafde0e',
  'third_party/rhwp/src/parser/hwpx/content.rs': '3930d8d2c861a72c05b0196a73d8fb331cfb2781bebb28f109e115f16c25341d'}
+INPUT_SOURCE_SHA256 = {'third_party/rhwp/src/cli/commands/edit/runtime.rs': 'ae6d2cb181e719e548cfbe61da0393ccb837e3749b2422d68267d438db6a295c',
+ 'third_party/rhwp/src/serializer/hwpx/roundtrip.rs': '962ccc921c30bb3f36c9015d63a16ab44d5d3078b7ba11ce4ee8a3d240beedaa',
+ 'third_party/rhwp/src/serializer/hwpx/section.rs': '361f58fdb930f072c731c4a746f56a2674f67087915459ce0d46f10d21400655',
+ 'third_party/rhwp/src/model/identity/walk.rs': '6381910852edfcdeed8916a8b8f8998d6a06d3568a5f420e3f5cf834dbe87d08',
+ 'third_party/rhwp/src/model/identity.rs': 'f9791f7dcce9f81e2fc260a0519971bd45838b8b9fb5453eba9682cf6d52efd9',
+ 'third_party/rhwp/src/serializer/hwpx/field.rs': 'eba22b7936e3e36ef30ee5aafe57ab320e6f1a86dcd37bcdf5476616c593b505',
+ 'third_party/rhwp/src/serializer/line_cache.rs': 'c086890c5dd602226c883454e80a82d47de157ce7bd1c4b29d48d6e24668ea52',
+ 'third_party/rhwp/src/document_core/commands/object_ops/picture_inline_migration.rs': '8da5248dc46339f9c00f292b38e265ea038707436edd76ff253b71943d47032e',
+ 'third_party/rhwp/src/serializer/hwpx/roundtrip/export_cache.rs': '4e44962d791b4df7e44241f30a7dc86ba3b401e2c96215f25ab647855eaaf9e7',
+ 'third_party/rhwp/src/serializer/hwpx_lineage_lines.rs': 'af249806432969f5665c017b7001363fb096bab326721c7c24c43d8ef5749797',
+ 'third_party/rhwp/src/serializer/cfb_writer.rs': '27e93e5157ee3f2780804fbac6d50126c60d49660485e8865ec1b08c874d8e01',
+ 'third_party/rhwp/src/model/document.rs': 'f788f60bd309928551e8af87b226cda4bb810e9c12b9d557dac25cd4f775ddd0',
+ 'third_party/rhwp/src/document_core/mod.rs': 'b0faf215a8dac5cdb098c2465f4e89e2af5a003f940cce94af37cce2ff42b2d0',
+ 'third_party/rhwp/src/model/bin_data.rs': '99aef08afec81544fe4bdca85bab6375af1b6190df74bbcb22fba05c506854b2',
+ 'third_party/rhwp/src/document_core/commands/bin_data_prune.rs': 'c06f483b03601599f115312507ab48508467108c903301e077578a2ee2e86835',
+ 'third_party/rhwp/src/parser/hwpx/mod.rs': '66e2f7c6ffe8c2c1b720ecefe646830e9873af2d78cf2128bf58c600c27600bb',
+ 'third_party/rhwp/src/serializer/hwpx/context.rs': '73706779d12d2e76112f508a9b6406136564af8dad696c619559e52800409d40',
+ 'third_party/rhwp/src/parser/hwpx/content.rs': '7083aecfd13d667c36bfc34ab1bdd7034a8ee1114e56b7ced91a49244d35f423'}
+OUTPUT_SOURCE_SHA256 = {'third_party/rhwp/src/cli/commands/edit/runtime.rs': '654b582680a323f8472515be4f45f54677b8952802914fa4e9f5bc7ce16c43c5',
+ 'third_party/rhwp/src/serializer/hwpx/roundtrip.rs': '0e15433c57343acf5269dca71ac09e6da6e7eb1ade82576fd5c12df989f4e6c3',
+ 'third_party/rhwp/src/serializer/hwpx/section.rs': '361f58fdb930f072c731c4a746f56a2674f67087915459ce0d46f10d21400655',
+ 'third_party/rhwp/src/model/identity/walk.rs': '6381910852edfcdeed8916a8b8f8998d6a06d3568a5f420e3f5cf834dbe87d08',
+ 'third_party/rhwp/src/model/identity.rs': 'f9791f7dcce9f81e2fc260a0519971bd45838b8b9fb5453eba9682cf6d52efd9',
+ 'third_party/rhwp/src/serializer/hwpx/field.rs': 'bef1e3781454b1ae3ff24fe45f74163d24e2eb52c3f6e6791588ed23e0e8559e',
+ 'third_party/rhwp/src/serializer/line_cache.rs': 'c086890c5dd602226c883454e80a82d47de157ce7bd1c4b29d48d6e24668ea52',
+ 'third_party/rhwp/src/document_core/commands/object_ops/picture_inline_migration.rs': '8da5248dc46339f9c00f292b38e265ea038707436edd76ff253b71943d47032e',
+ 'third_party/rhwp/src/serializer/hwpx/roundtrip/export_cache.rs': '4e44962d791b4df7e44241f30a7dc86ba3b401e2c96215f25ab647855eaaf9e7',
+ 'third_party/rhwp/src/serializer/hwpx_lineage_lines.rs': 'af249806432969f5665c017b7001363fb096bab326721c7c24c43d8ef5749797',
+ 'third_party/rhwp/src/serializer/cfb_writer.rs': '27e93e5157ee3f2780804fbac6d50126c60d49660485e8865ec1b08c874d8e01',
+ 'third_party/rhwp/src/model/document.rs': 'f788f60bd309928551e8af87b226cda4bb810e9c12b9d557dac25cd4f775ddd0',
+ 'third_party/rhwp/src/document_core/mod.rs': 'c59132f9ecc787ed80011be15ef87ee27860c71b84e0989676ac08b5dbad735a',
+ 'third_party/rhwp/src/model/bin_data.rs': '99aef08afec81544fe4bdca85bab6375af1b6190df74bbcb22fba05c506854b2',
+ 'third_party/rhwp/src/document_core/commands/bin_data_prune.rs': '3d1a3293b5764ec872793c693dd8dc14b251b52fae83fd981a742e48e4801399',
+ 'third_party/rhwp/src/parser/hwpx/mod.rs': '66e2f7c6ffe8c2c1b720ecefe646830e9873af2d78cf2128bf58c600c27600bb',
+ 'third_party/rhwp/src/serializer/hwpx/context.rs': '73706779d12d2e76112f508a9b6406136564af8dad696c619559e52800409d40',
+ 'third_party/rhwp/src/parser/hwpx/content.rs': '319b033f2e0806227129eb0dc4cfd7797efaacc8163c57a38ed477e8e2a8d676'}
+
+LINE_CACHE_PROJECTION = r'''/// Independent stored-model expectation for HWPX edit-save verification.
+/// No export, serialized output or exporter projection chooses this expectation.
+/// Only the clone's proven non-persistent cache partitions may change.
+pub fn hwpx_persistence_document(live: &Document) -> Document {
+    use crate::model::identity::walk::{walk, Node};
+    use crate::model::paragraph::{tab_ext_is_placeholder, LineSeg, Paragraph};
+
+    fn project(para: &mut Paragraph, body_uses_source_frames: bool) {
+        let serializable = para.serializable_line_segs();
+        // Snapshot ownership covers the original full row vector, before a
+        // runtime-only fill suffix is removed from the persistent partition.
+        let source_vpos = para.source_line_seg_vertical_pos.as_deref()
+            .filter(|positions| positions.len() == para.line_segs.len());
+        let imported_stored_origin = source_vpos.is_some() && serializable.iter().all(|row|
+            row.tag & LineSeg::TAG_EMPTY_SEGMENT == 0 && row.line_height > 0 && row.text_height > 0);
+        let unresolved_tab = !para.layout_space_metrics.is_empty()
+            && para.text.chars().filter(|&ch| ch == '\t').enumerate().any(|(index, _)|
+                para.tab_extended.get(index).is_none_or(tab_ext_is_placeholder));
+        let can_persist = !para.stored_text_partition_is_dirty() && !unresolved_tab
+            && !para.rebased_single_table_row()
+            && (!body_uses_source_frames || source_vpos.is_some())
+            && (para.source_line_seg_vertical_pos.is_none() || imported_stored_origin);
+        let all_synthetic = !imported_stored_origin && !serializable.is_empty() && serializable.iter()
+            .all(|row| row.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0);
+        let mut stored = if can_persist && !all_synthetic {
+            serializable.to_vec()
+        } else {
+            Vec::new()
+        };
+        if let Some(positions) = source_vpos {
+            for (row, original) in stored.iter_mut().zip(positions) { row.vertical_pos = *original; }
+        }
+        // Text, controls, axes, dirty state and source ownership stay exact.
+        para.line_segs = stored;
+        para.layout_only_fill_lines = 0;
+    }
+
+    fn paragraphs(paras: &mut [Paragraph], body_uses_source_frames: bool) {
+        // The independent identity walk visits the root Paragraphs node first.
+        // Source-frame restrictions apply only to that immediate body slice;
+        // cells, notes, captions, fields and master pages have sublist scope.
+        let mut first_slice = true;
+        walk(paras, |node| {
+            if let Node::Paragraphs(rows) = node {
+                let is_root = std::mem::replace(&mut first_slice, false);
+                for para in rows.iter_mut() { project(para, is_root && body_uses_source_frames); }
+            }
+            Ok(())
+        }).expect("the paragraph projection callback is infallible");
+    }
+
+    let mut expected = live.clone();
+    for section in &mut expected.sections {
+        let body_uses_source_frames = section.paragraphs.iter().any(|para|
+            para.source_line_seg_vertical_pos.is_some() || para.rebuilt_source_line_frame);
+        paragraphs(&mut section.paragraphs, body_uses_source_frames);
+        for master in &mut section.section_def.master_pages { paragraphs(&mut master.paragraphs, false); }
+    }
+    expected
+}
+
+'''
+
 RESOURCE_EXPECTATION_API = r'''mod opengeul_resource_expectation {
     use std::collections::{BTreeMap, BTreeSet};
+    use crate::document_core::BinDataRetentionKey;
+    use crate::document_core::BinDataRetentionKey::{ExternalLink, Storage};
     use crate::model::bin_data::{BinDataBytes, BinDataContent, BinDataType, MAX_BIN_DATA_BYTES};
     use crate::model::control::Control;
     use crate::model::document::Document;
@@ -76,13 +178,15 @@ RESOURCE_EXPECTATION_API = r'''mod opengeul_resource_expectation {
 
     // Storage identifiers never become positional references. The original
     // orphan snapshot and embedded-font owners protect their original bytes.
-    fn plan(ids: &[u16], refs: &[u16], original: &BTreeSet<u16>, fonts: &BTreeSet<u16>) -> Option<Plan> {
+    fn plan(ids: &[u16], refs: &[u16], original: &BTreeSet<BinDataRetentionKey>, fonts: &BTreeSet<u16>) -> Option<Plan> {
         if ids.len() > u16::MAX as usize { return None; }
         let mut storage = BTreeMap::new();
         for (index, &id) in ids.iter().enumerate() {
             if id != 0 && storage.insert(id, index).is_some() { return None; }
         }
-        let mut kept: Vec<bool> = ids.iter().map(|id| original.contains(id) || fonts.contains(id)).collect();
+        let mut kept: Vec<bool> = ids.iter().enumerate().map(|(index, id)|
+            original.contains(&Storage(*id)) || original.contains(&ExternalLink(index)) || fonts.contains(id)
+        ).collect();
         for &id in refs {
             if id == 0 { continue; }
             let slot = usize::from(id) - 1;
@@ -165,10 +269,28 @@ RESOURCE_EXPECTATION_API = r'''mod opengeul_resource_expectation {
         bindings
     }
 
-    // HWPX serialization resolves the source DocInfo record namespace first;
-    // a sparse storage identifier is only the direct-lookup fallback.
+    // External links own a position even when HWP3 gives their record a nonzero
+    // storage ID. Two empty slots never become the same Storage(0) resource.
+    fn source_link_slot(document: &Document, index: usize) -> bool {
+        let Some(content) = document.bin_data_content.get(index) else { return false; };
+        content.id == 0 && content.extension.is_empty()
+            && matches!(&content.data, BinDataBytes::Loaded(bytes) if bytes.is_empty())
+            && document.doc_info.bin_data_list.get(index).is_some_and(|entry| entry.data_type == BinDataType::Link)
+    }
+
+    // Loaded DocInfo records retain their namespace. New pictures after the
+    // parser's separate Chart parts instead name a content position (#9896).
+    // Derive that exception directly from source ownership, never export state.
     fn source_storage(document: &Document, id: u16) -> Option<u16> {
         if id == 0 { return Some(0); }
+        let index = usize::from(id) - 1;
+        let first_chart = document.bin_data_content.iter()
+            .position(|content| content.extension == "ooxml_chart" && content.id > 60000);
+        if first_chart.is_some_and(|first| index >= first) {
+            if let Some(content) = document.bin_data_content.get(index) {
+                if content.id != 0 && content.extension != "ooxml_chart" { return Some(content.id); }
+            }
+        }
         if let Some(entry) = document.doc_info.bin_data_list.get(usize::from(id) - 1) {
             if entry.storage_id != 0 { return Some(entry.storage_id); }
             // An explicit invalid descriptor cannot borrow another owner's bytes.
@@ -177,20 +299,19 @@ RESOURCE_EXPECTATION_API = r'''mod opengeul_resource_expectation {
         document.bin_data_content.iter().find(|content| content.id == id).map(|content| content.id)
     }
 
-    fn source_key(document: &Document, id: u16) -> Option<u32> {
-        if id == 0 { return Some(0); }
-        if let Some(entry) = document.doc_info.bin_data_list.get(usize::from(id) - 1) {
-            if entry.storage_id != 0 { return Some(u32::from(entry.storage_id)); }
-            if matches!(&entry.data_type, BinDataType::Link) { return Some(65536 + u32::from(id)); }
-            return None;
-        }
-        source_storage(document, id).map(u32::from)
+    fn source_key(document: &Document, id: u16) -> Option<BinDataRetentionKey> {
+        if id == 0 { return Some(Storage(0)); }
+        let index = usize::from(id) - 1;
+        if source_link_slot(document, index) { return Some(ExternalLink(index)); }
+        source_storage(document, id).map(Storage)
     }
 
     // Re-imported HWPX has its own namespace: manifest entries sorted by
     // source storage ID become 1-based IDs. Derive this solely from source
     // ownership; do not read the exporter context or normalize actual output.
-    fn canonical_manifest(document: &mut Document) -> Option<()> {
+    fn canonical_manifest(document: &mut Document,
+        source_keys: &BTreeMap<u16, BinDataRetentionKey>,
+        record_positions: &BTreeMap<BinDataRetentionKey, u16>) -> Option<()> {
         // HWP5 Link records have no storage ID. The persisted HWPX namespace
         // gives each remaining zero-Link record a distinct ID after ordinary
         // manifest resources, in source record order; URI bytes remain exact.
@@ -221,12 +342,23 @@ RESOURCE_EXPECTATION_API = r'''mod opengeul_resource_expectation {
             if chart_ids.contains(&rank) { return None; }
             ranks.insert(id, rank);
         }
-        let mut raw = Vec::new();
-        slots(document, &mut |_, id| { raw.push(*id); Some(()) }, &mut |_, _| Some(()))?;
-        let mut sources = BTreeMap::new();
-        for id in raw { sources.insert(id, source_storage(document, id)?); }
+        // Retain the original reference domain until its final manifest rank.
+        // A compacted DocInfo number can also name a source content position
+        // after Chart parts; decoding that intermediate number aliases owners.
+        let mut final_refs = BTreeMap::new();
+        for (&raw, key) in source_keys {
+            if raw == 0 { continue; }
+            let storage = match key {
+                Storage(id) => *id,
+                ExternalLink(_) => {
+                    let position = usize::from(record_positions.get(key)?.checked_sub(1)?);
+                    document.doc_info.bin_data_list.get(position)?.storage_id
+                },
+            };
+            final_refs.insert(raw, *ranks.get(&storage)?);
+        }
         slots(document, &mut |_, id| {
-            if *id != 0 { *id = *ranks.get(sources.get(id)?)?; }
+            if *id != 0 { *id = *final_refs.get(id)?; }
             Some(())
         }, &mut |_, _| Some(()))?;
         for font in document.doc_info.font_faces.iter_mut().flatten() {
@@ -258,12 +390,20 @@ RESOURCE_EXPECTATION_API = r'''mod opengeul_resource_expectation {
 
     pub(super) fn expected(core: &crate::DocumentCore) -> Option<Document> {
         let mut document = super::hwpx_persistence_document(core.document());
+        let link_slots: BTreeSet<usize> = (0..document.bin_data_content.len())
+            .filter(|&index| source_link_slot(&document, index)).collect();
         let ids: Vec<u16> = document.bin_data_content.iter().map(|content| content.id).collect();
         let mut fonts: BTreeSet<u16> = font_bindings(&document).into_iter().map(|(_, id)| id).filter(|id| *id != 0).collect();
         // OOXML Chart parts are outside content.hpf's BinData manifest. They
         // have independent ownership and this BinData prune grants no deletion.
         fonts.extend(document.bin_data_content.iter().filter(|c| c.extension == "ooxml_chart").map(|c| c.id));
         if document.bin_data_content.iter().any(|content| content.id == 0 && !empty(content)) { return None; }
+        if document.bin_data_content.iter().enumerate().any(|(index, content)| content.id == 0 && !link_slots.contains(&index)) { return None; }
+        if core.loaded_unreferenced_bin_data.iter().any(|key| match key {
+            Storage(0) => true,
+            ExternalLink(index) => !link_slots.contains(index),
+            Storage(_) => false,
+        }) { return None; }
         let mut raw_refs = Vec::new();
         let mut has_opaque_owner = false;
         slots(&mut document, &mut |_, id| { raw_refs.push(*id); Some(()) }, &mut |_, chart| { if chart.is_none() { has_opaque_owner = true; } Some(()) })?;
@@ -272,42 +412,37 @@ RESOURCE_EXPECTATION_API = r'''mod opengeul_resource_expectation {
         for raw in raw_refs {
             let key = source_key(&document, raw)?;
             sources.insert(raw, key);
-            let position = if key == 0 { None }
-                else if key <= u32::from(u16::MAX) { document.bin_data_content.iter().position(|content| u32::from(content.id) == key) }
-                else {
-                    let index = usize::from(raw) - 1;
-                    document.bin_data_content.get(index).filter(|content| content.id == 0 && content.extension.is_empty() && matches!(&content.data, BinDataBytes::Loaded(bytes) if bytes.is_empty())).map(|_| index)
-                };
+            let position = match key {
+                Storage(0) => None,
+                Storage(id) => document.bin_data_content.iter().position(|content| content.id == id),
+                ExternalLink(index) => Some(index),
+            };
             refs.push(position.map(|index| u16::try_from(index + 1)).transpose().ok()?.unwrap_or(0));
         }
         // An opaque non-positional OLE owner never grants deletion permission.
         if has_opaque_owner { fonts.extend(ids.iter().copied()); }
-        let original: BTreeSet<u16> = core.loaded_unreferenced_bin_data.iter().copied().collect();
+        let original: BTreeSet<BinDataRetentionKey> = core.loaded_unreferenced_bin_data.iter().copied().collect();
         let plan = plan(&ids, &refs, &original, &fonts)?;
-        let dropped: BTreeSet<u16> = ids.iter().zip(&plan.kept).filter_map(|(&id, keep)| (!keep).then_some(id)).collect();
+        let dropped: BTreeSet<u16> = ids.iter().zip(&plan.kept).filter_map(|(&id, keep)| (!keep && id != 0).then_some(id)).collect();
         let mut index = 0;
         document.bin_data_content.retain(|_| { let keep = plan.kept[index]; index += 1; keep });
         let retained: BTreeSet<u16> = document.bin_data_content.iter().map(|content| content.id).collect();
         let mut record_positions = BTreeMap::new();
         let mut records = Vec::new();
         for (index, entry) in std::mem::take(&mut document.doc_info.bin_data_list).into_iter().enumerate() {
-            if !dropped.contains(&entry.storage_id) || retained.contains(&entry.storage_id) {
-                let key = if entry.storage_id != 0 { u32::from(entry.storage_id) }
-                    else if matches!(&entry.data_type, BinDataType::Link) { 65536 + u32::try_from(index + 1).ok()? }
+            let keep = if link_slots.contains(&index) { plan.kept[index] }
+                else { !dropped.contains(&entry.storage_id) || retained.contains(&entry.storage_id) };
+            if keep {
+                let key = if link_slots.contains(&index) { ExternalLink(index) }
+                    else if entry.storage_id != 0 { Storage(entry.storage_id) }
+                    else if matches!(&entry.data_type, BinDataType::Link) { ExternalLink(index) }
                     else { return None; };
                 record_positions.insert(key, u16::try_from(records.len() + 1).ok()?);
                 records.push(entry);
             }
         }
         document.doc_info.bin_data_list = records;
-        slots(&mut document, &mut |_, id| {
-            if *id != 0 {
-                let key = sources.get(id)?;
-                *id = if let Some(position) = record_positions.get(key) { *position } else { u16::try_from(*key).ok()? };
-            }
-            Some(())
-        }, &mut |_, _| Some(()))?;
-        canonical_manifest(&mut document)?;
+        canonical_manifest(&mut document, &sources, &record_positions)?;
         Some(document)
     }
 
@@ -390,7 +525,7 @@ pub fn hwpx_persistence_resources_match(expected: &Document, actual: &Document) 
 '''
 
 REPLACEMENTS = {'third_party/rhwp/src/serializer/hwpx/roundtrip.rs': (('/// IR diff 결과 — 발견된 차이 목록을 보관.\n',
-                                                        ('/// Independent stored-model expectation for HWPX edit-save verification.\n/// This never reads the serialized output or changes the open live document.\n/// Only cache partitions that the existing writer proves non-persistent are\n/// removed. Context-dependent slot/axis transformations remain fail-closed in\n/// the original comparator; this is not a general serialization projection.\npub fn hwpx_persistence_document(live: &Document) -> Document {\n    use crate::model::identity::walk::{walk, Node};\n    use crate::model::paragraph::{LineSeg, Paragraph};\n\n    fn project(para: &mut Paragraph) {\n        let serializable_line_segs = para.serializable_line_segs();\n        // The exact owner predicate is copied mechanically from the pinned\n        // HWPX writer. Here the entire serializable partition must be derived;\n        // mixed/context-dependent axis subsets stay in the strict comparison.\n        let axis_line_segs = serializable_line_segs;\n        let imported_stored_origin = para\n            .source_line_seg_vertical_pos\n            .as_ref()\n            .is_some_and(|v| v.len() == serializable_line_segs.len())\n            && serializable_line_segs.iter().all(|s| {\n                s.tag & LineSeg::TAG_EMPTY_SEGMENT == 0\n                    && s.line_height > 0\n                    && s.text_height > 0\n            });\n        let all_synthetic = !imported_stored_origin\n            && !axis_line_segs.is_empty()\n            && axis_line_segs\n                .iter()\n                .all(|s| s.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0);\n        let mut stored = if !crate::serializer::line_cache::can_serialize_hwpx_line_partition(para) || all_synthetic\n            || (para.source_line_seg_vertical_pos.is_some() && !imported_stored_origin) {\n            Vec::new()\n        } else {\n            serializable_line_segs.to_vec()\n        };\n        if let Some(source_vpos) = para.source_line_seg_vertical_pos.as_deref()\n            .filter(|v| v.len() == serializable_line_segs.len())\n        {\n            for (row, original) in stored.iter_mut().zip(source_vpos) {\n                row.vertical_pos = *original;\n            }\n        }\n        // Change only the clone\'s cache partition; retain axes, dirty state,\n        // source ownership, text, formatting, controls and all live history.\n        para.line_segs = stored;\n        para.layout_only_fill_lines = 0;\n    }\n    fn paragraphs(paras: &mut [Paragraph]) {\n        walk(paras, |node| {\n            if let Node::Paragraph(para) = node { project(para); }\n            Ok(())\n        }).expect("the paragraph projection callback is infallible");\n    }\n    let mut expected = live.clone();\n    for section in &mut expected.sections {\n        paragraphs(&mut section.paragraphs);\n        for master in &mut section.section_def.master_pages {\n            paragraphs(&mut master.paragraphs);\n        }\n    }\n    expected\n}\n\n' + RESOURCE_EXPECTATION_API + '\n/// IR diff 결과 — 발견된 차이 목록을 보관.\n')),
+                                                        LINE_CACHE_PROJECTION + RESOURCE_EXPECTATION_API + '\n/// IR diff 결과 — 발견된 차이 목록을 보관.\n'),
                                                        ('            (Control::Endnote(na), '
                                                         'Control::Endnote(nb)) => {\n'
                                                         '                for (k, (qa, qb)) in '
@@ -635,113 +770,27 @@ REPLACEMENTS = {'third_party/rhwp/src/serializer/hwpx/roundtrip.rs': (('/// IR d
   '                            && media_type != "application/xml";\n'
   '                        if !id.is_empty() && (!href.is_empty() || declared_empty_link) {'))}
 # Separate exporter backport; the independent oracle above uses identity walk.
-REPLACEMENTS['third_party/rhwp/src/document_core/commands/bin_data_prune.rs'] = (('    fn visit_shape(shape: &mut ShapeObject, f: &mut dyn FnMut(&mut u16)) {\n',
-  '    // Chart placeholders name Chart/*.xml; their fallback is a distinct OLE.\n'
-  '    fn visit_ole(ole: &mut crate::model::shape::OleShape, f: &mut dyn FnMut(&mut u16)) {\n'
-  '        visit_drawing(&mut ole.drawing, f);\n'
-  '        if let Some(caption) = ole.caption.as_mut() {\n'
-  '            visit_paragraphs(&mut caption.paragraphs, f);\n'
-  '        }\n'
+REPLACEMENTS['third_party/rhwp/src/document_core/commands/bin_data_prune.rs'] = (('        if let Ok(mut id) = u16::try_from(ole.bin_data_id) {\n'
+  '            f(&mut id);\n'
+  '            ole.bin_data_id = u32::from(id);\n'
+  '        }\n',
   '        if ole.chart_id_ref.is_none() {\n'
   '            if let Ok(mut id) = u16::try_from(ole.bin_data_id) {\n'
   '                f(&mut id);\n'
   '                ole.bin_data_id = u32::from(id);\n'
   '            }\n'
-  '        }\n'
-  '        if let Some(fallback) = ole.chart_switch_fallback.as_mut() {\n'
-  '            visit_ole(fallback, f);\n'
-  '        }\n'
-  '    }\n'
-  '\n'
-  '    fn visit_shape(shape: &mut ShapeObject, f: &mut dyn FnMut(&mut u16)) {\n'),
- ('            ShapeObject::Ole(ole) => {\n'
-  '                visit_drawing(&mut ole.drawing, f);\n'
-  '                if let Some(caption) = ole.caption.as_mut() {\n'
-  '                    visit_paragraphs(&mut caption.paragraphs, f);\n'
-  '                }\n'
-  '                // OLE 의 참조는 `u32` 다. `u16` 범위 밖이면 순번 의미가 아니므로\n'
-  '                // 손대지 않는다 — 모으는 쪽도 같은 조건으로 건너뛴다.\n'
-  '                if let Ok(mut id) = u16::try_from(ole.bin_data_id) {\n'
-  '                    f(&mut id);\n'
-  '                    ole.bin_data_id = u32::from(id);\n'
-  '                }\n'
-  '            }\n',
-  '            ShapeObject::Ole(ole) => visit_ole(ole, f),\n'),
- ('    for section in &mut doc.sections {\n'
-  '        visit_paragraphs(&mut section.paragraphs, f);\n'
-  '    }\n',
-  '    for section in &mut doc.sections {\n'
-  '        visit_paragraphs(&mut section.paragraphs, f);\n'
-  '        for master in &mut section.section_def.master_pages {\n'
-  '            visit_paragraphs(&mut master.paragraphs, f);\n'
-  '        }\n'
-  '    }\n'),
- ('    kept_storage.extend(keep_storage);\n',
-  '    kept_storage.extend(keep_storage);\n'
-  '    // Chart/*.xml is a separate package role, not a BinData manifest resource.\n'
+  '        }\n'),
+ ('    let kept_storage: BTreeSet<u16> = doc\n', '    let mut kept_storage: BTreeSet<u16> = doc\n'),
+ ('        .collect();\n    if !kept_storage.is_empty() || !keep_loaded.is_empty() {',
+  '        .collect();\n'
+  '    // Chart package parts have independent ownership; this BinData prune grants no deletion.\n'
   '    kept_storage.extend(doc.bin_data_content.iter().filter(|content| content.extension == '
-  '"ooxml_chart").map(|content| content.id));\n'),
- ('    visit_bin_data_refs(doc, &mut |id| {\n'
-  '        if *id > 0 && (*id as usize) <= before {\n'
-  '            referenced.insert(*id as usize - 1);\n'
-  '        }\n'
-  '    });',
-  '    let mut raw_refs = Vec::new();\n'
-  '    visit_bin_data_refs(doc, &mut |id| raw_refs.push(*id));\n'
-  '    for id in raw_refs {\n'
-  '        if id == 0 { continue; }\n'
-  '        if let Some(record) = doc.doc_info.bin_data_list.get(usize::from(id) - 1) {\n'
-  '            if record.storage_id == 0 && record.data_type == '
-  'crate::model::bin_data::BinDataType::Link {\n'
-  '                if let Some(content) = doc.bin_data_content.get(usize::from(id) - 1) {\n'
-  '                    if crate::model::bin_data::is_hwp5_link_slot(content, Some(record)) { '
-  'referenced.insert(usize::from(id) - 1); }\n'
-  '                }\n'
-  '                continue;\n'
-  '            }\n'
-  '        }\n'
-  '        let storage = match doc.doc_info.bin_data_list.get(usize::from(id) - 1) {\n'
-  '            Some(record) if record.storage_id != 0 => record.storage_id,\n'
-  '            // Ambiguous explicit metadata grants no deletion permission. Keep\n'
-  '            // the clone unchanged; the independent source gate rejects it.\n'
-  '            Some(_) => { referenced.extend(0..before); continue; },\n'
-  '            None => id,\n'
-  '        };\n'
-  '        if let Some(index) = doc.bin_data_content.iter().position(|content| content.id == '
-  'storage) {\n'
-  '            referenced.insert(index);\n'
-  '        }\n'
-  '    }'),
- ('    visit_bin_data_refs(doc, &mut |id| {\n'
-  '        if *id == 0 || (*id as usize) > before {\n'
-  '            return;\n'
-  '        }\n'
-  '        if let Some(next) = new_index[*id as usize - 1] {\n'
-  '            *id = (next + 1) as u16;\n'
-  '        }\n'
-  '    });',
-  '    let retained_storage: BTreeSet<u16> = '
-  'doc.bin_data_content.iter().enumerate().filter(|(index, _)| '
-  'new_index[*index].is_some()).map(|(_, content)| content.id).collect();\n'
-  '    let dropped_before_remap: BTreeSet<u16> = '
-  'doc.bin_data_content.iter().enumerate().filter(|(index, _)| '
-  'new_index[*index].is_none()).map(|(_, content)| content.id).collect();\n'
-  '    let mut next_record = 0u16;\n'
-  '    let mut record_positions = std::collections::BTreeMap::new();\n'
-  '    for (index, entry) in doc.doc_info.bin_data_list.iter().enumerate() {\n'
-  '        if !dropped_before_remap.contains(&entry.storage_id) || '
-  'retained_storage.contains(&entry.storage_id) {\n'
-  '            next_record += 1;\n'
-  '            if entry.storage_id != 0 || entry.data_type == '
-  'crate::model::bin_data::BinDataType::Link { record_positions.insert((index + 1) as u16, '
-  'next_record); }\n'
-  '        }\n'
-  '    }\n'
-  '    visit_bin_data_refs(doc, &mut |id| {\n'
-  '        if let Some(next) = record_positions.get(id) { *id = *next; }\n'
-  '    });'))
+  '"ooxml_chart").map(|content| content.id));\n'
+  '    if !kept_storage.is_empty() || !keep_loaded.is_empty() {'))
+REPLACEMENTS['third_party/rhwp/src/document_core/mod.rs'] = (('mod commands;\n', 'mod commands;\npub(crate) use commands::bin_data_prune::BinDataRetentionKey;\n'),)
 
-OWNER_POLICY = '        let imported_stored_origin = para\n            .source_line_seg_vertical_pos\n            .as_ref()\n            .is_some_and(|v| v.len() == serializable_line_segs.len())\n            && serializable_line_segs.iter().all(|s| {\n                s.tag & LineSeg::TAG_EMPTY_SEGMENT == 0\n                    && s.line_height > 0\n                    && s.text_height > 0\n            });\n        let all_synthetic = !imported_stored_origin\n            && line_segs_are_all_synthetic(axis_line_segs);\n'
+HISTORICAL_OWNER_POLICY = '        let imported_stored_origin = para\n            .source_line_seg_vertical_pos\n            .as_ref()\n            .is_some_and(|v| v.len() == serializable_line_segs.len())\n            && serializable_line_segs.iter().all(|s| {\n                s.tag & LineSeg::TAG_EMPTY_SEGMENT == 0\n                    && s.line_height > 0\n                    && s.text_height > 0\n            });\n        let all_synthetic = !imported_stored_origin\n            && line_segs_are_all_synthetic(axis_line_segs);\n'
+OWNER_POLICY = '        let imported_stored_origin = para\n            .source_line_seg_vertical_pos\n            .as_ref()\n            .is_some_and(|v| v.len() == para.line_segs.len())\n            && serializable_line_segs.iter().all(|s| {\n                s.tag & LineSeg::TAG_EMPTY_SEGMENT == 0\n                    && s.line_height > 0\n                    && s.text_height > 0\n            });\n        let all_synthetic = !imported_stored_origin\n            && line_segs_are_all_synthetic(axis_line_segs);\n'
 
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()

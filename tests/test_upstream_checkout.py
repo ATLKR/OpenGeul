@@ -77,6 +77,18 @@ class SparseCheckoutTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare_upstream.checkout_rhwp(Path(self.tmp.name) / 'broken', str(self.repository), commit)
 
+    def test_vendor_exception_remains_two_exact_reviewed_release_manifest_pairs(self):
+        entries = prepare_upstream.NON_TARGET_VENDOR_TEST_INPUTS
+        self.assertEqual(len(entries), 2)
+        self.assertEqual({entry['manifestSha256'] for entry in entries}, {
+            'b00948c9aa1b8801d8731908d2c80a4e9174ddb9e292729dd0e5cca2166db81e',
+            'ef0d64a8e32e2eac4a74902ae0226f5bfb5ae482a6a69956f2c8a5c2f09df1f7',
+        })
+        for entry in entries:
+            self.assertEqual(entry['source'], 'vendor/rhwp-pdf-import-backend/src/signatures/pades/ess.rs')
+            self.assertEqual(entry['sourceSha256'], 'f53c1a9c85ea4f8d215ac4df293c97b9bd71f1305c6f66148de66443046dff4d')
+            self.assertEqual(entry['input'], 'vendor/rhwp-pdf-import-backend/tests/fixtures/test_signing_cert.pem')
+
     def test_reviewed_non_target_vendor_test_input_is_recorded_without_fabricating_fixture(self):
         manifest = self.repository/'Cargo.toml'
         original_manifest = manifest.read_bytes()
@@ -100,11 +112,13 @@ class SparseCheckoutTests(unittest.TestCase):
         self.assertFalse((self.repository/'vendor/tests/cert.pem').exists())
         receipt = json.loads((self.repository/'.opengeul-compile-inputs.json').read_text())
         self.assertEqual(receipt['nonTargetVendorTestInputs'], [reviewed])
-        for changed in ('source', 'manifest'):
+        for changed in ('source', 'manifest', 'signatures'):
             with self.subTest(changed=changed):
                 target = rust if changed == 'source' else manifest
                 before = target.read_bytes()
-                target.write_bytes(before + b'\n')
+                suffix = (b'\n[features]\nselected-signatures = ["pdf_oxide/signatures"]\n'
+                          if changed == 'signatures' else b'\n')
+                target.write_bytes(before + suffix)
                 with patch.object(prepare_upstream, 'NON_TARGET_VENDOR_TEST_INPUTS', (reviewed,)):
                     with self.assertRaisesRegex(ValueError, 'Missing tracked Rust include input'):
                         prepare_upstream.restore_compile_inputs(self.repository)

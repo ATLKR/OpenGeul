@@ -174,7 +174,7 @@ def patch_close_session_acceptance(host: Path, native: Path) -> None:
     replace(native/'commands.rs', """pub fn destroy_current_window(window: WebviewWindow) -> Result<(), String> {
     window
         .destroy()
-        .map_err(|e| format!("창을 닫을 수 없습니다: {}", e))
+        .map_err(|e| crate::ui_text::text_with("window.closeFailed", &[&e]))
 }""", """pub fn destroy_current_window(
     window: WebviewWindow,
     doc_id: Option<String>,
@@ -185,10 +185,10 @@ def patch_close_session_acceptance(host: Path, native: Path) -> None:
     let mut sessions = state
         .sessions
         .lock()
-        .map_err(|_| "문서 세션 잠금 실패".to_string())?;
+        .map_err(|_| crate::ui_text::text("session.lockFailed").to_string())?;
     window
         .destroy()
-        .map_err(|e| format!("창을 닫을 수 없습니다: {}", e))?;
+        .map_err(|e| crate::ui_text::text_with("window.closeFailed", &[&e]))?;
     // JavaScript may never resume after accepted destruction. Keep failed
     // closes intact; an already-absent session needs no further cleanup.
     if let Some(doc_id) = doc_id {
@@ -243,10 +243,16 @@ def patch(source: Path) -> None:
         '#[path = "opengeul_hwpx_state.rs"]\nmod opengeul_hwpx;\n\nuse crate::pending_open::PendingOpenPaths;')
     replace(native/'state.rs', '        let bytes = std::fs::read(&staged_path).map_err(|e| {',
         '        opengeul_hwpx::validate_staging_path(&staged_path, &target_path)?;\n        let bytes = std::fs::read(&staged_path).map_err(|e| {')
-    replace(native/'state.rs', '''        let core =
-            editable_core_from_bytes(&bytes, "저장 바이트 검증 실패", "저장 문서 변환 실패")?;
-        session.finish_hwp_save''', '''        let core =
-            editable_core_from_bytes(&bytes, "저장 바이트 검증 실패", "저장 문서 변환 실패")?;
+    replace(native/'state.rs', '''        let core = editable_core_from_bytes(
+            &bytes,
+            crate::ui_text::text("save.verifyFailed"),
+            crate::ui_text::text("save.convertFailed"),
+        )?;
+        session.finish_hwp_save''', '''        let core = editable_core_from_bytes(
+            &bytes,
+            crate::ui_text::text("save.verifyFailed"),
+            crate::ui_text::text("save.convertFailed"),
+        )?;
         #[cfg(test)]
         opengeul_hwpx::run_hwp_save_parse_hook();
         if !allow_external_overwrite {
@@ -282,27 +288,27 @@ def patch(source: Path) -> None:
     replace(document_open, '    if (password === null) return null;\n    try {',
         '    if (password === null) return null;\n    beforeReplace();\n    try {')
     replace(bridge, """    if (this.sourceFormat === 'hwpx') {
-      throw new Error('HWPX 원본 저장은 아직 안전하게 지원하지 않습니다. 다른 이름으로 저장에서 HWP 파일로 저장하세요.');
+      throw new Error(t('hop.save.hwpxInPlace'));
     }
     return this.saveHwpThroughStaging(docId, null);""", """    const target = resolveSavePath(this.sourcePath, this.sourceFormat);
     if (target.format !== this.sourceFormat) return this.saveDocumentAs();
     return this.saveHwpThroughStaging(docId, null, target.format);""")
-    replace(bridge, """    const targetPath = await this.selectSavePath(this.suggestedHwpName(), 'HWP 문서', ['hwp']);
+    replace(bridge, """    const targetPath = await this.selectSavePath(this.suggestedHwpName(), t('hop.save.filterHwp'), ['hwp']);
     if (!targetPath) return null;""", """    const { save } = await import('@tauri-apps/plugin-dialog');
     const formats: DocumentFormat[] = this.sourceFormat === 'hwpx' ? ['hwpx', 'hwp'] : ['hwp', 'hwpx'];
     const targetPath = await save({
       defaultPath: this.suggestedHwpName().replace(/\\.hwp$/i, `.${this.sourceFormat}`),
-      filters: formats.map((format) => ({ name: `${format.toUpperCase()} 문서`, extensions: [format] })),
+      filters: formats.map((format) => ({
+        name: t('hop.save.filterHwp').replace(/\\bHWP\\b/g, format.toUpperCase()), extensions: [format],
+      })),
     });
     if (!targetPath) return null;
     const target = resolveSavePath(targetPath, this.sourceFormat);""")
     # Keep upstream's cleartext consent and private operation methods inside its lock.
     replace(bridge, "return this.saveHwpThroughStaging(docId, this.withExtension(targetPath, 'hwp'));",
         "return this.saveHwpThroughStaging(docId, target.path, target.format);")
-    replace(bridge, "저장한 HWP 파일에는 암호가 적용되지 않습니다. 암호 없이 저장하시겠습니까?",
-        "저장한 ${target.format.toUpperCase()} 파일에는 암호가 적용되지 않습니다. 암호 없이 저장하시겠습니까?")
-    replace(bridge, "message('저장한 ${target.format.toUpperCase()} 파일에는 암호가 적용되지 않습니다. 암호 없이 저장하시겠습니까?',",
-        "message(`저장한 ${target.format.toUpperCase()} 파일에는 암호가 적용되지 않습니다. 암호 없이 저장하시겠습니까?`,")
+    replace(bridge, "t('hop.save.withoutPasswordPrompt')",
+        "t('hop.save.withoutPasswordPrompt').replace(/\\bHWP\\b/g, target.format.toUpperCase())")
     replace(bridge, '    if (!this.docId || this.dirty) return;', '    if (!this.docId) return;\n    this.editGeneration += 1;\n    if (this.dirty) return;')
     start = bridge.read_text(encoding='utf-8')
     old = start[start.index('  private async saveHwpThroughStaging('):start.index('  private async confirmExternalOverwriteIfNeeded(')]
@@ -364,14 +370,14 @@ def patch(source: Path) -> None:
             f"    documentState.markDirty(typeof reason === 'string' ? reason : '{reason}');\n    (wasm as DirtyAwareBridge).markDocumentDirty?.();")
     replace(host/'src/main.ts', """eventBus.on('desktop-document-saved', () => {
   documentState.markClean('save');
-  sbMessage().textContent = '저장 완료';
+  sbMessage().textContent = t('hop.status.saved');
 });""", """eventBus.on('desktop-document-saved', (payload) => {
   const stillDirty = Boolean((payload as { dirty?: boolean } | null)?.dirty);
   if (!stillDirty) documentState.markClean('save');
-  sbMessage().textContent = stillDirty ? '이전 변경 저장 완료 — 추가 변경 미저장' : '저장 완료';
+  sbMessage().textContent = stillDirty ? '이전 변경 저장 완료 — 추가 변경 미저장' : t('hop.status.saved');
 });""")
-    replace(host/'src/command/commands/file.ts', "emitStatus(services, '저장 완료');",
-        "emitStatus(services, result.dirty ? '이전 변경 저장 완료 — 추가 변경 미저장' : '저장 완료');", count=2)
+    replace(host/'src/command/commands/file.ts', "emitStatus(services, t('hop.status.saved'));",
+        "emitStatus(services, result.dirty ? '이전 변경 저장 완료 — 추가 변경 미저장' : t('hop.status.saved'));", count=2)
     patch_document_cancellation(host)
     patch_clipboard_document_guard(host)
     test = core/'tauri-bridge.test.ts'

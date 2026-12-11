@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 from pathlib import PureWindowsPath
 import sys
@@ -14,6 +15,43 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import collect_notices as notices
+
+
+class CurrentFrontendNoticePinsTests(unittest.TestCase):
+    def setUp(self):
+        temporary=tempfile.TemporaryDirectory();self.addCleanup(temporary.cleanup)
+        self.source=Path(temporary.name)/'source';store=self.source/'node_modules/.pnpm'
+        self.canonical=store/'rolldown@1.4.0/node_modules/rolldown'
+        self.canonical.mkdir(parents=True)
+        fixture=Path(__file__).resolve().parent/'fixtures/tauri-npm/rolldown-1.4.0'
+        for name in ('package.json','THIRD-PARTY-LICENSE'):shutil.copyfile(fixture/name,self.canonical/name)
+        self.host=store/'vite@8.4.2/node_modules/vite';self.host.mkdir(parents=True)
+        shutil.copyfile(fixture/'vite-package.json',self.host/'package.json')
+        self.alias=self.host.parent/'rolldown'
+        self.alias.symlink_to('../../rolldown@1.4.0/node_modules/rolldown',target_is_directory=True)
+        self.item={'name':'rolldown','version':'1.4.0','license':'MIT'}
+        (self.source/'package.json').write_text(json.dumps({'packageManager':'pnpm@10.34.9'}))
+        lock=Path(__file__).resolve().parents[1]/'overlay/frontend-pnpm-lock.txt'
+        for target in (self.source/'pnpm-lock.yaml',store/'lock.yaml'):shutil.copyfile(lock,target)
+        (self.source/'node_modules/.modules.yaml').write_text(json.dumps({
+            'packageManager':'pnpm@10.34.9','layoutVersion':5,'nodeLinker':'isolated',
+            'virtualStoreDir':str(store) if os.name=='nt' else '.pnpm'}))
+
+    def test_actual_new_package_and_vite_manifests_select_the_reviewed_regular_notice(self):
+        selected=notices.reviewed_npm_notice_location(self.source,self.alias/'package.json',self.item)
+        self.assertEqual(selected,self.canonical)
+        records=notices.collect_reviewed_notices('npm',self.item,selected,self.source/'output')
+        self.assertEqual(len(records),1)
+        self.assertFalse(records[0]['packageLicenseText'])
+        self.assertEqual(records[0]['sha256'],'06ca95d152cebd84d9b67ca6db331a35918fc6a4958f7fb4c6f235a86f74f8e0')
+
+    def test_current_manifest_and_original_graph_tampering_remain_rejected(self):
+        host=self.host/'package.json';raw=host.read_bytes()
+        host.write_bytes(raw+b'\n')
+        with self.assertRaises(ValueError):notices.reviewed_npm_notice_location(self.source,self.alias/'package.json',self.item)
+        host.write_bytes(raw)
+        (self.source/'pnpm-lock.yaml').write_bytes(b'foreign graph\n')
+        with self.assertRaises(ValueError):notices.reviewed_npm_notice_location(self.source,self.alias/'package.json',self.item)
 
 
 class ReviewedNpmNoticeSelectorTests(unittest.TestCase):

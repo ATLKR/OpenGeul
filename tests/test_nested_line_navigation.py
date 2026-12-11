@@ -21,11 +21,15 @@ class NestedLineNavigationProofTests(unittest.TestCase):
 
     def test_pristine_input_and_distinct_output_are_fixed(self):
         self.assertEqual(nav.SOURCE_FILES,(nav.CURSOR,nav.BRIDGE))
-        self.assertEqual(nav.INPUT_SHA256,'cf9f71bad5b9ec16e4b960ef02a2d913796c66ccadcd76e9c8a9b6e774d1ed58')
-        self.assertEqual(nav.OUTPUT_SHA256,'2bf6183f9adcd6f742125afb633214c305718ba08a84db6926ef4993591500ac')
+        self.assertEqual(nav.RHWP_091_INPUT_SHA256,'cf9f71bad5b9ec16e4b960ef02a2d913796c66ccadcd76e9c8a9b6e774d1ed58')
+        self.assertEqual(nav.RHWP_091_OUTPUT_SHA256,'2bf6183f9adcd6f742125afb633214c305718ba08a84db6926ef4993591500ac')
+        self.assertEqual(nav.INPUT_SOURCE_SHA256,{'third_party/rhwp/rhwp-studio/src/engine/cursor.ts': 'b7f466b546f077ca24f05dd31cb3240eacd12f60b3a65dd6759f2b05924f6807',
+ 'third_party/rhwp/rhwp-studio/src/core/wasm-bridge.ts': '643bfef8953733f76afad9aff0e79e04ba4612dfb392b42f58b0453e469848f4'})
+        self.assertEqual(nav.OUTPUT_SOURCE_SHA256,{'third_party/rhwp/rhwp-studio/src/engine/cursor.ts': '13fa65fd4fd139f1ffbf8c26de16602ac4e429cd91a163543195edb210a1d47c',
+ 'third_party/rhwp/rhwp-studio/src/core/wasm-bridge.ts': '850f94a9bb3ca2940c33baf6f6c9f7f9df9a806d1acf8580bbc135682db2ddc8'})
         self.assertNotEqual(nav.INPUT_SHA256,nav.OUTPUT_SHA256)
-        self.assertEqual(nav.INPUT_SOURCE_SHA256[nav.BRIDGE],'49f08ccd2ee748fbe1989cdfa7cb453b7852b65d559b581c048fd4602adecb66')
-        self.assertEqual(nav.OUTPUT_SOURCE_SHA256[nav.BRIDGE],'3be41fa9c9aa8c65204185e625f84f50f5d39ff3a9761d4956286302953ca0db')
+        self.assertEqual(nav.RHWP_091_INPUT_SOURCE_SHA256[nav.BRIDGE],'49f08ccd2ee748fbe1989cdfa7cb453b7852b65d559b581c048fd4602adecb66')
+        self.assertEqual(nav.RHWP_091_OUTPUT_SOURCE_SHA256[nav.BRIDGE],'3be41fa9c9aa8c65204185e625f84f50f5d39ff3a9761d4956286302953ca0db')
 
     def test_coordinated_unreviewed_or_legacy_after_bytes_cannot_qualify(self):
         for value in ('0'*64,nav.INPUT_SHA256):

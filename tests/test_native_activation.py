@@ -110,6 +110,19 @@ class NativeActivationTests(unittest.TestCase):
         self.assertEqual(value['workspace']['default-members'], ['.'])
         self.assertEqual(value['workspace']['members'], ['opengeul-native/native-open'])
 
+    def test_hop_056_exact_windows_open_declaration_keeps_existing_os_activation_boundary(self):
+        original = '[dependencies]\ntauri = { version = "=2.12.5", features = [] }\nopen = { version = "5", features = ["shellexecute-on-windows"] }\n'
+        prepared = tomllib.loads(self.helper().desktop_manifest(original))
+        self.assertNotIn('open', prepared['dependencies'])
+        self.assertEqual(prepared['target']['cfg(not(windows))']['dependencies']['open'], '5')
+        self.assertEqual(prepared['target']['cfg(windows)']['dependencies']['opengeul-native-open'],
+                         {'path': 'opengeul-native/native-open'})
+        for changed in (original.replace('"5"', '"6"'),
+                        original.replace('shellexecute-on-windows', 'foreign-feature'),
+                        original + 'open = "5"\n'):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                self.helper().desktop_manifest(changed)
+
     def test_native_package_exports_open_without_reusing_registry_dependency_key(self):
         self.helper()
         shim = tomllib.loads((ROOT/'overlay/native-open/Cargo.toml').read_text())

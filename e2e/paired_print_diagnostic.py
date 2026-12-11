@@ -51,8 +51,8 @@ def admit_current(value, *, expected_source, run_id, attempt, expected_upstream,
     digest(value['sha256'])
     require(type(value['package']) is str and re.fullmatch(r'[A-Za-z0-9_.-]{1,180}\.msix', value['package']), 13)
     require(value['upstream'] == expected_upstream and type(expected_upstream) is dict
-            and expected_upstream.get('rhwp', {}).get('version') == '0.9.1'
-            and expected_upstream.get('rhwp', {}).get('commit') == '981ce66b4183b13c1a3b5907e04a8969c8c42034', 13)
+            and expected_upstream.get('rhwp', {}).get('version') == '0.9.2'
+            and expected_upstream.get('rhwp', {}).get('commit') == 'c5208776a4d6c53eb228ad240a5253f79934eb19', 13)
     receipt = value['windowsComponents']
     shape(receipt, ('formatVersion', 'repository', 'commit', 'runId', 'runAttempt',
                     'sourceContractSha256', 'components'))

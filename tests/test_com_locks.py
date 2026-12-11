@@ -1,4 +1,4 @@
-"""COM pins and original graphs survive only the reviewed rhwp 0.9.1 delta."""
+"""COM pins and original graphs survive only the reviewed rhwp 0.9.1 and 0.9.2 deltas."""
 import copy
 import hashlib
 import json
@@ -41,6 +41,10 @@ CLI_NATIVE_UPDATES = {
     'rhwp-hayro-jpeg2000':'0.4.0-rhwp.2', 'rhwp-pdf-import-backend':'0.3.78-rhwp.2',
     'rhwp-qcms':'0.3.0-rhwp.2', 'skia-bindings':'0.157.0', 'skia-safe':'0.157.0',
 }
+RHWP092_UPDATES = {
+    'rhwp': '0.9.2', 'rhwp-ooxml-chart': '0.1.2', 'rhwp-password-crypto': '0.1.1',
+}
+RHWP092_DELTA_SHA256 = 'a99e5ef3cfffdb427f7e2dc7d37bf55d830a4d846c3977a043863f8f33cc2dfe'
 
 
 def identities(packages):
@@ -81,13 +85,42 @@ class ComLocksTests(unittest.TestCase):
         # reviewed Cargo update records before testing the original graph.
         fixture = json.loads((ROOT/'tests/fixtures/rhwp-0.9.1-cargo-delta.json').read_text())
         self.assertEqual(fixture['schemaVersion'], 1)
-        self.assertEqual(fixture['afterRhwpCommit'], json.loads((ROOT/'config/upstream.lock.json').read_text())['rhwp']['commit'])
+        self.assertEqual(fixture['afterRhwpCommit'], '981ce66b4183b13c1a3b5907e04a8969c8c42034')
+        current_raw = (ROOT/'tests/fixtures/rhwp-0.9.2-cargo-delta.json').read_bytes()
+        self.assertEqual(hashlib.sha256(current_raw).hexdigest(), RHWP092_DELTA_SHA256)
+        current = json.loads(current_raw)
+        self.assertEqual(set(current), {'schemaVersion','beforeRhwpCommit','afterRhwpCommit',
+                                        'beforeHopCommit','afterHopCommit','locks'})
+        self.assertEqual(current['schemaVersion'], 1)
+        self.assertEqual(current['beforeRhwpCommit'], fixture['afterRhwpCommit'])
+        self.assertEqual(current['beforeHopCommit'], 'c298160120c9ffbfca7e72f13dc2e7060ddff7fe')
+        config = json.loads((ROOT/'config/upstream.lock.json').read_text())
+        self.assertEqual(current['afterRhwpCommit'], config['rhwp']['commit'])
+        self.assertEqual(current['afterHopCommit'], config['hop']['commit'])
+        self.assertEqual(set(current['locks']), {'desktop-cargo.lock.toml','cli-cargo.lock.toml'})
+        reviewed = current['locks'][name]
+        self.assertEqual(set(reviewed), {'beforeSha256','afterSha256','removed','added','modified'})
+        self.assertEqual(reviewed['modified'], [])
+        self.assertEqual(reviewed['beforeSha256'], fixture['locks'][name]['afterSha256'])
+        self.assertEqual(reviewed['afterSha256'], hashlib.sha256((ROOT/'overlay'/name).read_bytes()).hexdigest())
+        allowed_current = {**RHWP092_UPDATES, **({'hop-desktop':'0.5.6'} if name.startswith('desktop')
+                            else {'skia-bindings':'0.158.0','skia-safe':'0.158.0'})}
+        self.assertEqual({p['name']:p['version'] for p in reviewed['added']}, allowed_current)
+        self.assertEqual({p['name'] for p in reviewed['removed']}, set(allowed_current))
+        key = lambda p: (p['name'],p['version'],p.get('source'))
+        previous = {key(p):copy.deepcopy(p) for p in packages}
+        for added in reviewed['added']:
+            self.assertEqual(previous.pop(key(added)), added)
+        for removed in reviewed['removed']:
+            self.assertNotIn(key(removed), previous)
+            previous[key(removed)] = copy.deepcopy(removed)
+        packages = list(previous.values())
         delta = fixture['locks'][name]
         allowed = {**RHWP091_UPDATES, **(CLI_NATIVE_UPDATES if name == 'cli-cargo.lock.toml' else {})}
         self.assertEqual({p['name']:p['version'] for p in delta['added']}, allowed)
         self.assertEqual([p['after']['name'] for p in delta['modified']],
                          ['rhwp-native-ffi'] if name == 'cli-cargo.lock.toml' else [])
-        self.assertEqual(hashlib.sha256((ROOT/'overlay'/name).read_bytes()).hexdigest(), delta['afterSha256'])
+        self.assertEqual(reviewed['beforeSha256'], delta['afterSha256'])
         key = lambda p: (p['name'], p['version'], p.get('source'))
         projected = {key(p): copy.deepcopy(p) for p in packages}
         for change in delta['modified']:
@@ -135,12 +168,25 @@ class ComLocksTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.original_graph('cli-cargo.lock.toml', changed)
 
+    def test_current_release_delta_is_closed_and_preserves_both_original_graphs(self):
+        for name in ('desktop-cargo.lock.toml', 'cli-cargo.lock.toml'):
+            _,packages=self.read(name)
+            self.assertEqual(resolve(packages,'rhwp')['version'],'0.9.2')
+            self.original_graph(name,packages)
+
+    def test_current_delta_rejects_changed_new_source_package_edges_and_checksums(self):
+        for name,package in [('desktop-cargo.lock.toml','rhwp-ooxml-chart'),
+                             ('cli-cargo.lock.toml','skia-bindings')]:
+            _,packages=self.read(name);changed=copy.deepcopy(packages)
+            node=resolve(changed,package);node['dependencies']=node.get('dependencies',[])+['foreign-review-bypass']
+            with self.subTest(lock=name),self.assertRaises(AssertionError):self.original_graph(name,changed)
+
     def test_both_rhwp_roots_bind_exact_windows_and_windows_core(self):
         for name in ('desktop-cargo.lock.toml', 'cli-cargo.lock.toml'):
             with self.subTest(lock=name):
                 _, packages = self.read(name)
                 root = resolve(packages, 'rhwp')
-                self.assertEqual(root['version'], '0.9.1')
+                self.assertEqual(root['version'], '0.9.2')
                 selected = [edge for edge in root['dependencies']
                             if (resolve(packages, edge)['name'], resolve(packages, edge)['version'])
                             in {('windows', '0.61.3'), ('windows-core', '0.61.2')}]
@@ -159,7 +205,7 @@ class ComLocksTests(unittest.TestCase):
         text, packages = self.read('desktop-cargo.lock.toml')
         self.assertEqual(len(packages), 770)
         self.assertEqual(identities(self.original_graph('desktop-cargo.lock.toml', packages)), ORIGINAL_DESKTOP_IDENTITIES)
-        self.assertEqual(resolve(packages, 'hop-desktop')['version'], '0.5.3')
+        self.assertEqual(resolve(packages, 'hop-desktop')['version'], '0.5.6')
         self.assertEqual(native_activation.validate_lock(text), text)
 
     def test_cli_adds_only_nine_reviewed_windows_packages_and_keeps_all_original_420(self):

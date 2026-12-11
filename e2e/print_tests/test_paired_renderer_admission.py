@@ -70,7 +70,9 @@ class RendererAdmissionTests(unittest.TestCase):
         self.assertEqual(result, {'editorSha256': 'b' * 64, 'editorBytes': 300, 'wasmSha256': '3' * 64, 'jsSha256': '3' * 64})
 
     def test_previous_or_mixed_rhwp_version_and_source_are_rejected(self):
-        for version, commit in [('0.9.0', 'c9095c5f67632e6721e800ccc7fb43ea49d26682'),
+        for version, commit in [('0.9.1', '981ce66b4183b13c1a3b5907e04a8969c8c42034'),
+                                ('0.9.2', '981ce66b4183b13c1a3b5907e04a8969c8c42034'),
+                                ('0.9.0', 'c9095c5f67632e6721e800ccc7fb43ea49d26682'),
                                 ('0.9.1', 'c9095c5f67632e6721e800ccc7fb43ea49d26682'),
                                 ('0.9.0', '981ce66b4183b13c1a3b5907e04a8969c8c42034')]:
             self.upstream['rhwp'] = {'version': version, 'commit': commit}
