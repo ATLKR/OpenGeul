@@ -17,22 +17,24 @@ HELPER_SHA256 = 'b27f6029d64308773a63a9ea70620b0d51ef7eb1ddb928658c3c1d3946e99ba
 NATIVE_MARKER = '\n# OpenGeul distribution-only integration gates.\n'
 MAX_LEDGER = 64 * 1024
 MAX_SOURCE = 4 * 1024 * 1024
+UPSTREAM_VERSION = '0.9.2'
+UPSTREAM_COMMIT = 'c5208776a4d6c53eb228ad240a5253f79934eb19'
 REFERENCE = {
     'originalFiles': {
         'src/main.rs': '9df55a4840ea40d2f0f3764a3c3f783f9e7470e936d62bd6598fed44cae10be9',
         'src/mcp_serve.rs': '2d62d3d328b941444688ba8284736f1bc458eb510bbd8c49e5770f3991f8781c',
-        'Cargo.toml': 'b00948c9aa1b8801d8731908d2c80a4e9174ddb9e292729dd0e5cca2166db81e',
+        'Cargo.toml': 'ef0d64a8e32e2eac4a74902ae0226f5bfb5ae482a6a69956f2c8a5c2f09df1f7',
     },
     'patchedFiles': {
         'src/main.rs': 'a7562754434ef56be16d91bdc7e61860035debdd1364431ece14ecbd04cbc3d6',
         'src/mcp_serve.rs': 'ef54ab0fb50ad8d4bab71eb9a84d58097f3bbf23734702f2f92e3790c52301f1',
-        'Cargo.toml': 'b309371ae72e44fa4bb9cffc587ff0986c19b79025a254e3de4bbe4f553b3307',
+        'Cargo.toml': '9cf8407a6749e76a0d54938c353e86b2800d85f30e65fb63ef401eeeb01dd43b',
     },
     # prepare_native_tests writes host newlines after appending the exact four
     # integration targets to the pinned COM-patched manifest.
     'preparedManifestSha256': (
-        '1ff93f936143ecba8dcce0153a8477cbecdf53e52ba3b565a74ec00d6f830698',
-        'f90dceb621acad5ae70a166480de408b118f3602036c84ac9ed8fd28bcbea1d9',
+        'c7736c2143f56214aa18bc6506d131f81dfaaeb6da0687218ea26f7eb2f40f7b',
+        'e110e844f7691a6ee4bd28e96c4142319b1a0a0886123e8f771fbcb5f5cb9bc6',
     ),
 }
 
@@ -76,6 +78,10 @@ def ledger_bytes(ledger, config):
 
 
 def validate(record, prepared_files, native_tests, config):
+    upstream = config.get('upstream')
+    rhwp = upstream.get('rhwp') if isinstance(upstream, dict) else None
+    _require(isinstance(rhwp, dict) and rhwp.get('version') == UPSTREAM_VERSION and
+             rhwp.get('commit') == UPSTREAM_COMMIT, 'COM worker upstream source pin mismatch')
     _shape(record, {'ledger'});ledger = record['ledger']
     _shape(ledger, {'formatVersion','fixedClsid','helperSha256','originalFiles',
                    'patchedFiles','copiedFiles','windowsDependencies','qualification'})
