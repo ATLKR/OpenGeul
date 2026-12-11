@@ -76,6 +76,141 @@ def _getter_call_site(probe,code,function,*args):
 class NativeMenuPending(AssertionError):pass
 
 
+class _EmptyMenuQuery(NativeMenuPending):
+    """Provenance for this provider's completed, zero-candidate query only."""
+    def __init__(self, probe, root, labels, row):
+        super().__init__('Native chrome target not visible yet')
+        self.probe, self.root, self.labels, self.row = probe, root, labels, row
+
+
+class _FirstSavePending(NativeMenuPending):
+    def __init__(self, owner):
+        super().__init__('The first Save query has no exposed candidates yet')
+        self.owner, self.attempt = owner, owner.attempts
+
+
+_SAVE_STATE_MISSING=object()
+
+
+def _save_state_value(value, *, depth=0, remaining=None):
+    # Compare Python metadata only. Never invoke equality/repr on a COM proxy.
+    if remaining is None:remaining=[32768]
+    remaining[0]-=1
+    assert remaining[0]>=0, 'First Save metadata node count exceeded its bound'
+    assert depth<=64, 'First Save metadata depth exceeded its bound'
+    kind=type(value)
+    if value is _SAVE_STATE_MISSING:return ('missing',)
+    if value is None or kind in (bool,int,str):return (kind,value)
+    if kind is float:
+        assert math.isfinite(value), 'First Save metadata is not finite'
+        return (kind,value)
+    assert kind in (dict,list,tuple), 'First Save metadata has an unknown type'
+    assert len(value)<=4096, 'First Save metadata size exceeded its bound'
+    if kind is dict:
+        assert all(type(key) is str for key in value), 'First Save metadata key is not text'
+        return (kind,tuple((key,_save_state_value(value[key],depth=depth+1,remaining=remaining)) for key in sorted(value)))
+    return (kind,tuple(_save_state_value(item,depth=depth+1,remaining=remaining) for item in value))
+
+
+class _FirstSaveReadiness:
+    """One unchanged source scope may observe an empty post-click Save query."""
+    _objects=('file_element','menu_bar_element','current_control','_identity_refs','_identity_scope',
+        '_source_generation_binding','_menu_classification_context','_point_source','_source_point_uses',
+        '_source_input_points','_source_input_receipt','_source_process','_source_bound_selection',
+        'source_selection','_uia','provider_client','snapshot','_source_snapshot_original')
+    _data=('_identity_scope','_source_generation_binding','_point_source','_source_point_uses',
+        '_source_input_points','_source_input_receipt','_source_input_use_code','_point_sequence',
+        '_source_focus_popup','_source_focus_proof','_source_focus_branch','_uses_comparison',
+        '_physical_file_refresh','_native_point_profile_version','_native_identity_diagnostic',
+        '_provider_started','_provider_closed')
+    _action_objects=('binding','pointers','keys','pointUses','elementIdentityScope','sourceMenu')
+
+    def __init__(self,probe,process,action,admission):
+        self.probe,self.process,self.action,self.admission=probe,process,action,admission
+        self.attempts=0;self.phase='ready'
+        selection=probe.source_selection
+        self.selection,self.prepared=selection,selection.prepared
+        assert self.prepared.admission is admission
+        self.held=tuple(getattr(probe,name,_SAVE_STATE_MISSING) for name in self._objects)
+        self.held+=tuple(probe._identity_refs.values())
+        self.held+=(probe.current_control.element_info,probe.current_control.element_info._element,
+            probe._menu_classification_context[0],probe._menu_classification_context[1])
+        self.action_held=tuple(action[name] for name in self._action_objects)
+        self.process_handle=process._handle
+        self.original=self.state()
+
+    def state(self):
+        from native_menu_msaa_hit import pending_msaa_hit
+        p,a=self.probe,self.action
+        assert tuple(id(getattr(p,name,_SAVE_STATE_MISSING)) for name in self._objects)==tuple(
+            id(item) for item in self.held[:len(self._objects)]), 'First Save retained object changed'
+        assert tuple(id(a[name]) for name in self._action_objects)==tuple(id(item) for item in self.action_held)
+        assert self.process._handle is self.process_handle, 'First Save retained process handle changed'
+        assert p._msaa_lease is None and pending_msaa_hit() is None, 'First Save cannot wait with a native lease'
+        assert getattr(p,'_diagnostic_sink',None) is None, 'First Save cannot use a diagnostic context'
+        assert p.source_selection is p._source_bound_selection is self.selection
+        assert self.process.opengeul_source_menu_selection is self.selection
+        assert self.selection.prepared is self.prepared and self.prepared.admission is self.admission
+        assert p._source_process is self.process
+        assert type(p._native_point_profile_version) is int and p._native_point_profile_version==4
+        assert type(p._native_identity_diagnostic) is int and p._native_identity_diagnostic==0
+        assert p._physical_file_refresh is True and p._provider_closed is False
+        _scope_anchor(p._identity_scope,a['binding'],a['shellPid'])
+        assert p.deadline==a['deadline']==p._identity_scope['deadline']
+        assert a['gesture'] is True and a['command']=='open-escape'
+        assert len(a['pointers'])==1 and a['keys']==[]
+        pointer=a['pointers'][0]
+        assert pointer['target']=='file' and pointer['clickCompleted'] is True
+        assert all(type(pointer[key]) is int for key in ('inputCallAttempts','requestedInputs','insertedInputs'))
+        assert (pointer['inputCallAttempts'],pointer['requestedInputs'],pointer['insertedInputs'])==(1,2,2)
+        assert p._source_input_receipt is pointer and p._source_input_points==[]
+        assert p._source_point_uses is a['pointUses']
+        refs=p._identity_refs
+        assert type(refs) is dict and set(refs)=={'file','bar','peer','contrast-edit'}
+        context=p._menu_classification_context
+        assert type(context) is tuple and len(context)==2 and type(context[0]) is dict and callable(context[1])
+        control=p.current_control
+        identities=tuple(id(getattr(p,name,_SAVE_STATE_MISSING)) for name in self._objects)
+        identities+=(id(control.element_info),id(control.element_info._element),id(context[0]),id(context[1]))
+        identities+=tuple((key,id(refs[key])) for key in sorted(refs))
+        values=tuple((name,_save_state_value(getattr(p,name,_SAVE_STATE_MISSING))) for name in self._data)
+        values+=(_save_state_value(context[0]),
+            _save_state_value({name:a[name] for name in ('binding','elementIdentityScope','sourceMenu',
+                'command','gesture','shellPid','startedAt','deadline')}),
+            _save_state_value((self.process.pid,int(self.process._handle),self.selection.launch_deadline,
+                self.prepared._admission_sha256,self.admission.admission_sha256)))
+        return identities,values
+
+    def check(self):
+        assert self.phase!='stopped', 'First Save observation was stopped'
+        assert self.state()==self.original, 'First Save readiness context changed'
+
+    def enter(self,probe,binding,target):
+        assert probe is self.probe and binding==self.action['binding'] and target=='save'
+        if self.phase not in ('ready','pending') or self.attempts>=101:
+            self.phase='stopped'
+            raise AssertionError('First Save observation limit or reentrancy')
+        self.check();self.attempts+=1;self.phase='query'
+
+    def absent(self,probe,root,error):
+        assert self.phase=='query' and probe is self.probe
+        assert type(error) is _EmptyMenuQuery and error.probe is probe and error.root is root
+        assert error.labels is LABELS['save'] and error.row is probe.interop.get('menuDiscovery')
+        assert _save_state_value(error.row)==_save_state_value(dict(schemaVersion=1,queryKindCode=2,targetCode=2,
+            candidateCount=0,examinedCount=0,visibleCount=0,matchedCount=0,observedMask=9,scanComplete=1,rejectCode=2))
+        self.check();self.phase='pending'
+        raise _FirstSavePending(self) from None
+
+    def found(self):
+        assert self.phase=='query'
+        self.check();self.phase='found'
+
+    def retry(self,error):
+        assert type(error) is _FirstSavePending and error.owner is self and error.attempt==self.attempts
+        assert self.phase=='pending' and self.attempts<101, 'First Save observation limit exceeded'
+        self.check()
+
+
 class NativeIdentityDiagnosticTerminal(AssertionError):
     """A selected diagnostic ended; no target input or observation retry."""
 
@@ -657,12 +792,26 @@ def _run(api,process,document,record,operation,*,gesture=False,probe=None,clock=
         bind_menu=getattr(probe,'bind_menu_classification',None)
         if bind_menu:bind_menu(menu_scope,continuity)
         def observe(target,*,enabled=True):
+            first_save=None
+            if (source_admission is not None and type(probe) is NativeMenuProbe and gesture
+                    and operation=='open-escape' and target=='save'
+                    and len(value['pointers'])==1 and not value['keys']):
+                first_save=_FirstSaveReadiness(probe,process,value,source_admission)
             while True:
+                if first_save:first_save.check()
                 measured=dict(stageCode=20,targetCode=tuple(LABELS).index(target)+1)
                 value.update(menuObservation=measured,observationStage=20,observationPhase=0)
                 continuity()
                 measured['stageCode']=21;value['observationStage']=21
-                try:row=probe.snapshot(binding,target)
+                if first_save:first_save.check()
+                try:
+                    row=(probe.snapshot(binding,target,_first_save=first_save) if first_save
+                        else probe.snapshot(binding,target))
+                except _FirstSavePending as pending:
+                    assert first_save is not None
+                    first_save.retry(pending);continuity();first_save.check();budget()
+                    time.sleep(min(.01,max(0,deadline-clock())));budget()
+                    continue
                 except NativeMenuPending:
                     if source_admission is not None:raise
                     if diagnostic:raise NativeIdentityDiagnosticTerminal('Diagnostic source was not ready') from None
@@ -2106,7 +2255,8 @@ class NativeMenuProbe(NativeControlProbe):
         except Exception:row=None
         condition=self._call(lambda:self.uia.build_condition(control_type='MenuItem'))
         found=self._uia_call(2,root.FindAll,self.uia.tree_scope[scope],condition)
-        count=int(self._uia_call(17,lambda:found.Length));assert 0<=count<=512
+        raw_count=self._uia_call(17,lambda:found.Length)
+        count=int(raw_count);assert 0<=count<=512
         if row is not None:row.update(candidateCount=count,observedMask=1)
         matches=[]
         for i in range(count):
@@ -2124,6 +2274,7 @@ class NativeMenuProbe(NativeControlProbe):
         assert len(matches)<=1, 'Native chrome target is ambiguous'
         if not matches:
             if row is not None:row['rejectCode']=2
+            if row is not None and type(raw_count) is int and count==0:raise _EmptyMenuQuery(self,root,labels,row)
             raise NativeMenuPending('Native chrome target not visible yet')
         if row is not None:row['observedMask']|=16
         return matches[0]
@@ -2852,7 +3003,10 @@ class NativeMenuProbe(NativeControlProbe):
             if result['errorCode']==0:result['errorCode']=7
             result.update(verifiedSystemCount=0,unknownCount=count,proofs=[])
         return result
-    def snapshot(self,binding,target):
+    def snapshot(self,binding,target,*,_first_save=None):
+        if _first_save is not None:
+            assert type(_first_save) is _FirstSaveReadiness
+            _first_save.enter(self,binding,target)
         if (getattr(self,'_native_identity_diagnostic',0)==3 and target!='file'
                 and getattr(self,'_identity_diagnostic_point_seen',False)):
             raise NativeIdentityDiagnosticTerminal('The diagnostic source cannot be rediscovered')
@@ -2867,7 +3021,11 @@ class NativeMenuProbe(NativeControlProbe):
             for role,element in (('file',self.file_element),('bar',self.menu_bar_element),('peer',root)):
                 self._bind_ref(role,element)
         query_file=fresh['file'] if fresh else self.file_element
-        element=query_file if target=='file' else self._find(query_file,target)
+        try:element=query_file if target=='file' else self._find(query_file,target)
+        except _EmptyMenuQuery as empty:
+            if _first_save is not None:_first_save.absent(self,query_file,empty)
+            raise
+        if _first_save is not None:_first_save.found()
         if getattr(self,'_identity_scope',None) is not None:self._bind_ref(_target_role(target),element)
         self.current_control=type('NativeMenuControl',(),{'element_info':type('Info',(),{'_element':element})()})()
         chain=[];cursor=element;file_index=bar_index=None;file_equal=peer_equal=False

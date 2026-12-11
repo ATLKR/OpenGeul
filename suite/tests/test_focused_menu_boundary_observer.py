@@ -229,6 +229,29 @@ class FocusedBoundaryTests(unittest.TestCase):
                     visit(child,path)
             tree=ast.parse(text)
             probe,=[node for node in tree.body if isinstance(node,ast.ClassDef) and node.name=='NativeMenuProbe']
+            # Independently reviewed final Base source 441b2892. These are new
+            # boundaries, not replacements for any of the immutable 14 hashes.
+            # Snapshot/query/helper bodies must match before _run is normalized.
+            reviewed_first_save={
+                '_EmptyMenuQuery':'1e1fb521796003f4b0945c7a9b51314a6d968c659bd1e716a696758304748888',
+                '_FirstSavePending':'a439ccb64d8f6c48125f2349dfc16a37506184091bd58f9ec0e892312825b45a',
+                '_save_state_value':'7b1669c20ec89475f2a757cbc21a15a581c466d643ae12899d370ab62d1db24c',
+                '_FirstSaveReadiness':'0caea97bc8ce47330b3b387733b3c32eaf80870877da46e78a1e4542ad8238c7',
+                'NativeMenuProbe._find_labels':'a0d89930e8df15c5049a0a1612b4bd7621c9623306ed4c16b6803a1f25c6083e',
+                'NativeMenuProbe.snapshot':'8814bae4ef03ccda0f34c07e1f57d1c977701d63d683624c5c1480aeb71f9b90',
+            }
+            additions=[(node.name,node)for node in tree.body
+                if isinstance(node,(ast.ClassDef,ast.FunctionDef))and node.name in reviewed_first_save]
+            additions.extend(('NativeMenuProbe.'+node.name,node)for node in probe.body
+                if isinstance(node,ast.FunctionDef)and 'NativeMenuProbe.'+node.name in reviewed_first_save)
+            self.assertEqual(len(additions),len(reviewed_first_save))
+            self.assertEqual({name:hashlib.sha256(ast.dump(node,include_attributes=False).encode()).hexdigest()
+                for name,node in additions},reviewed_first_save)
+            sentinels=[node for node in tree.body if isinstance(node,ast.Assign)
+                and any(isinstance(target,ast.Name)and target.id=='_SAVE_STATE_MISSING'for target in node.targets)]
+            self.assertEqual(len(sentinels),1)
+            self.assertEqual(ast.dump(sentinels[0],include_attributes=False),
+                ast.dump(ast.parse('_SAVE_STATE_MISSING=object()').body[0],include_attributes=False))
             role,=[node for node in probe.body if isinstance(node,ast.FunctionDef) and node.name=='_role']
             loop,=[node for node in role.body if isinstance(node,ast.For)]
             # Admit only the reviewed diagnostic wrapper: the original assert,
@@ -258,6 +281,53 @@ class FocusedBoundaryTests(unittest.TestCase):
                 "same=self._same(element,original)\n"
                 "rows.append(dict(roleCode=IDENTITY_ROLES.index(role)+1,areSame=same))").body
             run,=[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='_run']
+            # This narrow readiness path is the only new _run boundary. Match
+            # every admission/check/retry statement before undoing it; a generic
+            # pending catch or a missing owner check cannot be stripped away.
+            observe,=[node for node in ast.walk(run)
+                if isinstance(node,ast.FunctionDef) and node.name=='observe']
+            def dumped(nodes):return [ast.dump(node,include_attributes=False) for node in nodes]
+            reviewed_start=ast.parse(
+                "first_save=None\n"
+                "if (source_admission is not None and type(probe) is NativeMenuProbe and gesture\n"
+                "        and operation=='open-escape' and target=='save'\n"
+                "        and len(value['pointers'])==1 and not value['keys']):\n"
+                "    first_save=_FirstSaveReadiness(probe,process,value,source_admission)").body
+            self.assertEqual(len(observe.body),3)
+            self.assertEqual(dumped(observe.body[:2]),dumped(reviewed_start))
+            wait=observe.body[2];self.assertIsInstance(wait,ast.While)
+            reviewed_wait=ast.parse(
+                "if first_save:first_save.check()\n"
+                "measured=dict(stageCode=20,targetCode=tuple(LABELS).index(target)+1)\n"
+                "value.update(menuObservation=measured,observationStage=20,observationPhase=0)\n"
+                "continuity()\n"
+                "measured['stageCode']=21;value['observationStage']=21\n"
+                "if first_save:first_save.check()\n"
+                "try:\n"
+                "    row=(probe.snapshot(binding,target,_first_save=first_save) if first_save\n"
+                "        else probe.snapshot(binding,target))\n"
+                "except _FirstSavePending as pending:\n"
+                "    assert first_save is not None\n"
+                "    first_save.retry(pending);continuity();first_save.check();budget()\n"
+                "    time.sleep(min(.01,max(0,deadline-clock())));budget()\n"
+                "    continue\n"
+                "except NativeMenuPending:\n"
+                "    if source_admission is not None:raise\n"
+                "    if diagnostic:raise NativeIdentityDiagnosticTerminal('Diagnostic source was not ready') from None\n"
+                "    budget();time.sleep(min(.01,max(0,deadline-clock())));continue").body
+            self.assertEqual(dumped(wait.body[:len(reviewed_wait)]),dumped(reviewed_wait))
+            original_wait=ast.parse(
+                "measured=dict(stageCode=20,targetCode=tuple(LABELS).index(target)+1)\n"
+                "value.update(menuObservation=measured,observationStage=20,observationPhase=0)\n"
+                "continuity()\n"
+                "measured['stageCode']=21;value['observationStage']=21\n"
+                "try:row=probe.snapshot(binding,target)\n"
+                "except NativeMenuPending:\n"
+                "    if source_admission is not None:raise\n"
+                "    if diagnostic:raise NativeIdentityDiagnosticTerminal('Diagnostic source was not ready') from None\n"
+                "    budget();time.sleep(min(.01,max(0,deadline-clock())));continue").body
+            wait.body[:len(reviewed_wait)]=original_wait
+            observe.body=[wait]
             # The other reviewed behavior change skips an unused initial Save
             # snapshot for normal open-escape; diagnostic profile 3 keeps it.
             # Reverse exactly that elif into the original else. The immutable
@@ -318,6 +388,40 @@ class FocusedBoundaryTests(unittest.TestCase):
         for wrong in ("elif operation!='open-escape':","elif True:"):
             with self.subTest(rejectedCondition=wrong):
                 with self.assertRaises(AssertionError):functions(source.replace(condition,wrong,1))
+        for before,after in (
+                ('except _FirstSavePending as pending:','except NativeMenuPending as pending:'),
+                ('except _FirstSavePending as pending:','except Exception as pending:'),
+                ('if first_save:first_save.check()','if first_save:pass'),
+                ('first_save.retry(pending);continuity();first_save.check();budget()',
+                 'first_save.retry(pending);first_save.check();budget()'),
+                ('first_save.retry(pending);continuity();first_save.check();budget()',
+                 'first_save.retry(pending);continuity();budget()'),
+                ('type(probe) is NativeMenuProbe','True'),
+                ("and operation=='open-escape' and target=='save'", "and target=='save'"),
+                ("and len(value['pointers'])==1 and not value['keys']", "and not value['keys']"),
+                ('if source_admission is not None:raise','if source_admission is not None:pass')):
+            with self.subTest(rejectedReadinessBoundaryMutation=before):
+                boundary,=[node for node in ast.parse(source).body if isinstance(node,ast.FunctionDef) and node.name=='_run']
+                segment=ast.get_source_segment(source,boundary);self.assertIn(before,segment)
+                with self.assertRaises(AssertionError):functions(source.replace(segment,segment.replace(before,after,1),1))
+        for before,after in (
+                ('_SAVE_STATE_MISSING=object()','_SAVE_STATE_MISSING=None'),
+                ('self.attempts>=101','self.attempts>=102'),
+                ("self.attempts<101, 'First Save observation limit exceeded'",
+                 "self.attempts<102, 'First Save observation limit exceeded'"),
+                ('assert self.state()==self.original,','assert True,'),
+                ('assert p.source_selection is p._source_bound_selection is self.selection','assert True'),
+                ("assert error.labels is LABELS['save'] and error.row is probe.interop.get('menuDiscovery')",'assert True'),
+                ('raise _FirstSavePending(self) from None',
+                 "raise NativeMenuPending('Synthetic generic pending')"),
+                ('return (kind,value)','return value'),
+                ('row is not None and type(raw_count) is int and count==0','row is not None and count==0'),
+                ('_first_save.enter(self,binding,target)',"_first_save.enter(self,binding,'file')"),
+                ('_first_save.absent(self,query_file,empty)','_first_save.absent(self,query_file,None)'),
+                ('if _first_save is not None:_first_save.found()','if _first_save is not None:pass')):
+            with self.subTest(rejectedReadinessHelperMutation=before):
+                self.assertIn(before,source)
+                with self.assertRaises(AssertionError):functions(source.replace(before,after,1))
         # Inversion preserves every original statement, including the profile3
         # observation, budget and cleanup. It cannot erase unrelated mutations.
         mutations=(("                    discarded_observe('save')\n                    if diagnostic:",

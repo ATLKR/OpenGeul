@@ -1,6 +1,7 @@
 """One fresh Escape admission; all native boundaries remain synthetic here."""
 import copy
 import unittest
+from unittest.mock import patch
 
 import test_owned_native_menu as boundaries
 import test_native_menu_point_profile as profiles
@@ -178,21 +179,42 @@ class SourceOpenEscapeObservationTests(unittest.TestCase):
         finally:
             if context.runs:context.runs[-1].lease.pending=False
 
-    def test_mode4_missing_popup_is_rejected_without_observation_retry_or_escape(self):
+    def test_mode4_missing_first_save_has_bounded_observation_and_no_escape(self):
         context=self.context();click=context.probe.click
         def missing_popup(receipt):
             click(receipt)
             if receipt['target']=='file':context.boundary.native.opened=False
         context.probe.click=missing_popup
-        with self.assertRaises(context.module.NativeMenuPending):context.run('open-escape',True)
+        queries=[];sleeps=[];find=context.boundary.find
+        def counted(key,scope,condition):
+            if key=='file':queries.append(1)
+            return find(key,scope,condition)
+        context.boundary.find=counted
+        def pause(seconds):sleeps.append(seconds);context.clock.pause(seconds)
+        with patch.object(context.module.time,'sleep',pause), \
+                self.assertRaisesRegex(AssertionError,'First Save observation limit exceeded'):
+            context.run('open-escape',True)
+        self.assertEqual(len(queries),101)
+        self.assertEqual(len(sleeps),100)
+        self.assertTrue(all(0<seconds<=.01 for seconds in sleeps))
         self.assertEqual(context.runs,[])
         self.assertFalse(any(x['kind']=='keyboard' for x in context.native_inputs))
-        self.assertEqual(context.probe.deadline,6.)
+        self.assertEqual([x['kind'] for x in context.native_inputs],['mouse'])
+        self.assertEqual([x['count'] for x in context.native_inputs],[2])
+        action,=context.record['nativeMenuActions']
+        self.assertFalse(action['success']);self.assertEqual(action['keys'],[])
+        self.assertEqual(action['pointUses'],[])
+        self.assertEqual(len(action['pointers']),1)
+        self.assertEqual((action['pointers'][0]['requestedInputs'],action['pointers'][0]['insertedInputs']),(2,2))
+        self.assertEqual((action['startedAt'],action['deadline']),(1.,6.))
+        self.assertLess(context.clock(),action['deadline'])
+        self.assertTrue(action['engineHandleReleased']);self.assertTrue(action['providerClientReleased'])
+        self.assertEqual((context.probe.deadline,context.keyboard.deadline),(6.,6.))
 
     def test_mode4_late_fresh_snapshot_cannot_authorize_escape(self):
         context=self.context();snapshot=context.probe.snapshot
-        def late(binding,target):
-            row=snapshot(binding,target)
+        def late(binding,target,**options):
+            row=snapshot(binding,target,**options)
             if target=='save':context.clock.now=6.
             return row
         context.probe.snapshot=late

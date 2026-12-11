@@ -128,6 +128,8 @@ class ChromeBoundary:
         probe._hresult_type=C.c_int32;probe.interop=dict(versionTuple=[1,4,17],versionObserved=True)
         probe._identity_scope=None;probe._identity_refs={}
         probe.uia=NS(iuia=client,tree_scope={'children':2,'descendants':4},build_condition=probe._condition)
+        # The synthetic UIA facade is installed, matching the live provider stage.
+        probe._msaa_lease=None;probe._provider_started=True;probe._provider_closed=False
         class Point(C.Structure):_fields_=[('x',C.c_int32),('y',C.c_int32)]
         probe._point_type=Point
         probe.user=NS(WindowFromPhysicalPoint=lambda point:self.hit(point),
