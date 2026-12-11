@@ -382,8 +382,23 @@ class BoundDocumentWindow:
         return '\n'.join(control.window_text() for control in snapshot_descendants(
             Desktop(backend='uia').window(handle=dialog.handle), control_type='Text') if control.window_text())
 
-    def _button_observation(self, dialog, button, expected):
+    def _button_observation(self, dialog, button, expected, *, _numeric=None):
+        def stage(code):
+            try:
+                if _numeric is not None: _numeric['stageCode'] = code
+            except BaseException:
+                pass
+        def checked(bit, failed):
+            try:
+                if _numeric is not None:
+                    _numeric['knownMask'] |= bit
+                    if not failed: _numeric['passedMask'] |= bit
+            except BaseException:
+                pass
+            return failed
+        stage(1)
         row = self._dialog_live(dialog)
+        stage(2)
         child = self.owner.probe.window(button.handle)
         rect = button.rectangle()
         bounds = [rect.left, rect.top, rect.right, rect.bottom]
@@ -394,6 +409,7 @@ class BoundDocumentWindow:
                 or rect.right <= rect.left or rect.bottom <= rect.top):
             raise AssertionError('Native dialog action button is not owned and ready')
         point = (round((rect.left+rect.right)/2), round((rect.top+rect.bottom)/2))
+        stage(3)
         hit = self.owner.probe.window(self.owner.probe.hit(point))
         parents = []; current = hit['hwnd']
         for _ in range(16):
@@ -401,10 +417,12 @@ class BoundDocumentWindow:
             parents.append(current)
             if current == row['hwnd']: break
             current = self.owner.probe.parent(current)
-        if (hit['pid'] != row['pid'] or hit['root'] != row['hwnd']
-                or button.handle not in parents or row['hwnd'] not in parents
-                or self.owner.probe.foreground() != row['hwnd']):
+        stage(4)
+        if (checked(1, hit['pid'] != row['pid']) or checked(2, hit['root'] != row['hwnd'])
+                or checked(4, button.handle not in parents) or checked(8, row['hwnd'] not in parents)
+                or checked(16, self.owner.probe.foreground() != row['hwnd'])):
             raise AssertionError('Physical dialog button point/foreground is outside the exact owned action')
+        stage(5)
         actual = {'label': button.window_text().replace('&', '').strip(),
             'title': dialog.window_text(),
             'promptText': self._prompt_text(dialog) if expected['promptText'] is not None else None,
@@ -424,6 +442,7 @@ class BoundDocumentWindow:
                 'buttonBounds': bounds, 'point': list(point), 'hit': hit, 'ancestors': parents,
                 'foreground': row['hwnd'], 'semantics': semantics}
         if self.picker_purpose is None:record['sourceDefinedLogicalId']=semantics['sourceDefinedLogicalId']
+        stage(6)
         return record
 
     def click_dialog_button(self, dialog, button, *, expected_control_id=None,expected_source_logical_id=None,
@@ -449,8 +468,30 @@ class BoundDocumentWindow:
             expected['sourceDefinedLogicalId']=expected_source_logical_id;del expected['controlId']
         else:require_dialog_action(expected, expected)
         dialog.set_focus()
-        record = double_checked_action(lambda: self._button_observation(dialog, button, expected),
-            lambda observed: mouse.click(coords=tuple(observed['point'])))
+        attempt = 0; numeric = None; input_started = False
+        def read():
+            nonlocal attempt, numeric
+            attempt += 1
+            numeric = None
+            try: numeric = {'stageCode': 1, 'knownMask': 0, 'passedMask': 0}
+            except BaseException: pass
+            return self._button_observation(dialog, button, expected, _numeric=numeric)
+        def click(observed):
+            nonlocal input_started
+            input_started = True
+            mouse.click(coords=tuple(observed['point']))
+        try:
+            record = double_checked_action(read, click)
+        except BaseException:
+            if not input_started:
+                try:
+                    from native_document_policy import dialog_button_point_failure_observation
+                    diagnostic = dialog_button_point_failure_observation(attempt, numeric)
+                    if diagnostic is not None:
+                        self.owner._record('dialog-button-point-failure-numeric', diagnostic)
+                except BaseException:
+                    pass
+            raise
         self.owner._record('native-owned-dialog-button-once', record)
 
     def choose_unsaved(self, choice, expected_name):

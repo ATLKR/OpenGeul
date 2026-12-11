@@ -639,6 +639,9 @@ FOCUS_SNAPSHOT_PREIMAGE_SHA256 = '3b81c9edc8c3dba5e32164e2ea7c59a36ed0d5bd4cd05b
 TASKDIALOG_SEMANTICS_INVERSE_PATH = ROOT / 'tests/fixtures/native-taskdialog-semantics-inverse-20261210.json'
 TASKDIALOG_SEMANTICS_INVERSE_SHA256 = '62405ff64392c07ef20ab0db64fba0141e742fca12f20af652bfa8d025c1676f'
 TASKDIALOG_SEMANTICS_PREIMAGE_SHA256 = '62bfcd00fa9ab8904768b943eb47f4727ed60240a4d33e21f414b4f7a718b7f3'
+DIALOG_POINT_FAILURE_INVERSE_PATH = ROOT / 'tests/fixtures/native-dialog-point-failure-inverse-20261211.json'
+DIALOG_POINT_FAILURE_INVERSE_SHA256 = '24b6f8712f3da87edc94aa2f1b2fafd11e7f4b55a22b944fb145466f4acbcea1'
+DIALOG_POINT_FAILURE_PREIMAGE_SHA256 = '86fc103bc5daf842468709f8a4903a5b984ea9c00c5e746d77c2500e7ce7c14e'
 
 
 def reverse_reviewed_document_hunk(name, raw, fixture_path, fixture_sha256, before_sha256):
@@ -713,6 +716,16 @@ def without_reviewed_taskdialog_semantics(name,raw):
 
 def before_taskdialog_semantics_source():
     return without_reviewed_taskdialog_semantics('native_document_windows.py',
+        before_dialog_point_failure_source())
+
+
+def without_reviewed_dialog_point_failure(name, raw):
+    return reverse_reviewed_document_hunk(name, raw, DIALOG_POINT_FAILURE_INVERSE_PATH,
+        DIALOG_POINT_FAILURE_INVERSE_SHA256, DIALOG_POINT_FAILURE_PREIMAGE_SHA256)
+
+
+def before_dialog_point_failure_source():
+    return without_reviewed_dialog_point_failure('native_document_windows.py',
         (E2E/'native_document_windows.py').read_bytes())
 
 
@@ -845,6 +858,7 @@ def without_pre_snapshot_document_changes(name, raw):
 
 
 def without_reviewed_document_changes(name, raw):
+    raw=without_reviewed_dialog_point_failure(name,raw)
     raw=without_reviewed_native_cdp_defaults(name,raw)
     raw=without_reviewed_recent_information(name,raw)
     return without_pre_snapshot_document_changes(name, without_reviewed_focus_snapshot(name,
@@ -1382,10 +1396,11 @@ class ReviewedUnsavedFailureInverseTests(unittest.TestCase):
 
 class ReviewedTaskDialogSemanticsInverseTests(unittest.TestCase):
     def test_exact_single_hunk_restores_each_old_pinned_route_and_original_v2(self):
-        raw=(E2E/'native_document_windows.py').read_bytes()
+        raw=before_dialog_point_failure_source()
         prior=without_reviewed_taskdialog_semantics('native_document_windows.py',raw)
         self.assertEqual(hashlib.sha256(prior).hexdigest(),TASKDIALOG_SEMANTICS_PREIMAGE_SHA256)
-        self.assertEqual(hashlib.sha256(without_reviewed_document_changes('native_document_windows.py',raw)).hexdigest(),
+        self.assertEqual(hashlib.sha256(without_reviewed_document_changes('native_document_windows.py',
+                         (E2E/'native_document_windows.py').read_bytes())).hexdigest(),
                          V2_UNCHANGED_FILE_SHA256['native_document_windows.py'])
         fixture=json.loads(TASKDIALOG_SEMANTICS_INVERSE_PATH.read_bytes())
         self.assertEqual(len(fixture['hunks']),1)
@@ -1398,7 +1413,7 @@ class ReviewedTaskDialogSemanticsInverseTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),expected)
 
     def test_missing_duplicate_or_changed_semantic_input_and_unreviewed_bytes_reject(self):
-        raw=(E2E/'native_document_windows.py').read_bytes()
+        raw=before_dialog_point_failure_source()
         prior=without_reviewed_taskdialog_semantics('native_document_windows.py',raw)
         block=''.join(json.loads(TASKDIALOG_SEMANTICS_INVERSE_PATH.read_bytes())['hunks'][0]['afterLines']).encode()
         self.assertEqual(raw.count(block),1)
@@ -1410,11 +1425,11 @@ class ReviewedTaskDialogSemanticsInverseTests(unittest.TestCase):
             self.assertIn(before,raw);changes.append(raw.replace(before,after,1))
         for changed in changes:
             with self.subTest(size=len(changed)),self.assertRaises(ValueError):
-                without_reviewed_document_changes('native_document_windows.py',changed)
+                without_reviewed_taskdialog_semantics('native_document_windows.py',changed)
 
     def test_rehashed_fixture_cannot_replace_scope_position_preimage_or_hunk(self):
         from unittest.mock import patch
-        raw=(E2E/'native_document_windows.py').read_bytes()
+        raw=before_dialog_point_failure_source()
         original=json.loads(TASKDIALOG_SEMANTICS_INVERSE_PATH.read_bytes())
         for kind in ('preimage','scope','position','duplicate','extra'):
             candidate=copy.deepcopy(original)

@@ -130,6 +130,26 @@ def double_checked_action(read, action):
     action(before)
     return before
 
+def dialog_button_point_failure_observation(attempt, numeric):
+    """Current pre-input read only; unread short-circuit conditions stay unknown.
+
+    Bits 1/2/4/8/16 are hit PID/root/button ancestry/dialog ancestry/foreground.
+    Stages 1..6 are dialog/button/point/five-condition/semantics/return boundaries.
+    This cannot establish an atomic observation or qualify the failed action.
+    """
+    if (type(attempt) is not int or not 1 <= attempt <= 2
+            or type(numeric) is not dict or set(numeric) != {'stageCode', 'knownMask', 'passedMask'}
+            or any(type(value) is not int for value in numeric.values())):
+        return None
+    stage, known, passed = (numeric[key] for key in ('stageCode', 'knownMask', 'passedMask'))
+    if (not 1 <= stage <= 6 or known not in (0, 1, 3, 7, 15, 31)
+            or passed not in (known, known >> 1) or stage < 4 and (known or passed)
+            or stage > 4 and (known != 31 or passed != 31)):
+        return None
+    return {'schemaVersion': 1, 'diagnosticOnly': 1, 'acceptanceEligible': 0,
+            'attempt': attempt, 'stageCode': stage, 'knownMask': known,
+            'passedMask': passed, 'observationAtomic': 0}
+
 def require_dialog_action(actual, expected):
     keys = {'controlId', 'label', 'title', 'promptText'}
     for row in (actual, expected):
