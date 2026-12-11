@@ -330,12 +330,16 @@ class BoundDocumentWindow:
         self.owner._record('native-owned-dialog-ended', {'pageKey': self.key, 'hwnd': hwnd,
                                                         'observedVisible': False})
 
-    def before_filename_input(self, dialog, control):
+    def before_filename_input(self, dialog, control, *, _numeric=None):
+        try:
+            if _numeric is not None: _numeric['stageCode'] = 1
+        except BaseException:
+            pass
         row = self._dialog_live(dialog)
         child = self.owner.probe.window(control.handle)
         parent = control.parent()
         combo = self.owner.probe.window(parent.handle)
-        require_filename_control(child, combo, row)
+        require_filename_control(child, combo, row, _numeric=_numeric)
         if (control.handle != child['hwnd'] or control.process_id() != row['pid']
                 or control.class_name() != 'Edit' or parent.class_name() != 'ComboBox'
                 or self.owner.probe.parent(control.handle) != parent.handle):
@@ -363,6 +367,10 @@ class BoundDocumentWindow:
         foreground = self.owner.probe.foreground()
         if hit != child or foreground != row['hwnd']:
             raise AssertionError('Native filename screen point or foreground is outside the exact owned Edit')
+        try:
+            if _numeric is not None: _numeric['stageCode'] = 7
+        except BaseException:
+            pass
         return {'pageKey': self.key, 'dialog': row, 'title': dialog.window_text(),
                 'purpose': self.picker_purpose, 'filename': child, 'combo': combo,
                 'filenameBounds': bounds, 'pickerClientBounds': client_bounds,
@@ -372,8 +380,30 @@ class BoundDocumentWindow:
     def set_filename(self, dialog, control, text):
         if self.picker_purpose not in ('open', 'save'):
             raise AssertionError('Native filename input requires the independently requested picker purpose')
-        record = double_checked_action(lambda: self.before_filename_input(dialog, control),
-                                       lambda observed: control.set_edit_text(text))
+        attempt = 0; numeric = None; input_started = False
+        def read():
+            nonlocal attempt, numeric
+            attempt += 1
+            numeric = None
+            try: numeric = {'stageCode': 1, 'knownMask': 0, 'passedMask': 0}
+            except BaseException: pass
+            return self.before_filename_input(dialog, control, _numeric=numeric)
+        def write(observed):
+            nonlocal input_started
+            input_started = True
+            return control.set_edit_text(text)
+        try:
+            record = double_checked_action(read, write)
+        except BaseException:
+            if not input_started:
+                try:
+                    from native_document_policy import filename_identity_failure_observation
+                    diagnostic = filename_identity_failure_observation(attempt, numeric)
+                    if diagnostic is not None:
+                        self.owner._record('filename-identity-failure-numeric', diagnostic)
+                except BaseException:
+                    pass
+            raise
         self.owner._record('native-owned-filename-input-once', {**record, 'characters': len(text)})
 
     def _prompt_text(self, dialog):

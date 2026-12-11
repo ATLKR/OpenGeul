@@ -642,6 +642,9 @@ TASKDIALOG_SEMANTICS_PREIMAGE_SHA256 = '62bfcd00fa9ab8904768b943eb47f4727ed60240
 DIALOG_POINT_FAILURE_INVERSE_PATH = ROOT / 'tests/fixtures/native-dialog-point-failure-inverse-20261211.json'
 DIALOG_POINT_FAILURE_INVERSE_SHA256 = '24b6f8712f3da87edc94aa2f1b2fafd11e7f4b55a22b944fb145466f4acbcea1'
 DIALOG_POINT_FAILURE_PREIMAGE_SHA256 = '86fc103bc5daf842468709f8a4903a5b984ea9c00c5e746d77c2500e7ce7c14e'
+FILENAME_IDENTITY_FAILURE_INVERSE_PATH = ROOT / 'tests/fixtures/native-filename-identity-failure-inverse-20261211.json'
+FILENAME_IDENTITY_FAILURE_INVERSE_SHA256 = 'dd20eabebd531a70fb5461bb561a35df7d8aaacded1470a07435952b8a0aa744'
+FILENAME_IDENTITY_FAILURE_PREIMAGE_SHA256 = 'a219d55a38e473e4a59a4e5971ebb524da8a8c78209302ec3a481f6cd82e3092'
 
 
 def reverse_reviewed_document_hunk(name, raw, fixture_path, fixture_sha256, before_sha256):
@@ -719,7 +722,22 @@ def before_taskdialog_semantics_source():
         before_dialog_point_failure_source())
 
 
+def without_reviewed_filename_identity_failure(name, raw):
+    if name != 'native_document_windows.py':
+        return raw
+    if type(raw) is bytes and hashlib.sha256(raw).hexdigest() == FILENAME_IDENTITY_FAILURE_PREIMAGE_SHA256:
+        return raw  # Preserve the one original newest-inverse postimage.
+    return reverse_reviewed_document_hunk(name, raw, FILENAME_IDENTITY_FAILURE_INVERSE_PATH,
+        FILENAME_IDENTITY_FAILURE_INVERSE_SHA256, FILENAME_IDENTITY_FAILURE_PREIMAGE_SHA256)
+
+
+def before_filename_identity_failure_source():
+    return without_reviewed_filename_identity_failure('native_document_windows.py',
+        (E2E/'native_document_windows.py').read_bytes())
+
+
 def without_reviewed_dialog_point_failure(name, raw):
+    raw = without_reviewed_filename_identity_failure(name, raw)
     return reverse_reviewed_document_hunk(name, raw, DIALOG_POINT_FAILURE_INVERSE_PATH,
         DIALOG_POINT_FAILURE_INVERSE_SHA256, DIALOG_POINT_FAILURE_PREIMAGE_SHA256)
 

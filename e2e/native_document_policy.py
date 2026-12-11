@@ -110,18 +110,56 @@ def require_owned_dialog(row, editor, editor_hwnds):
         raise AssertionError('Native dialog belongs to another editor or has no exact owner')
     return row
 
-def require_filename_control(child, combo, dialog):
+def require_filename_control(child, combo, dialog, *, _numeric=None):
     """Require the exact ready Win32 Edit/ComboBox route within a held picker."""
-    for row in (child, combo, dialog):
+    def stage(code):
+        try:
+            if _numeric is not None: _numeric['stageCode'] = code
+        except BaseException:
+            pass
+    def checked(bit, failed):
+        try:
+            if _numeric is not None and type(failed) is bool:
+                _numeric['knownMask'] |= bit
+                if failed is False: _numeric['passedMask'] |= bit
+        except BaseException:
+            pass
+        return failed
+    for index, row in enumerate((child, combo, dialog), 2):
+        stage(index)
         _window(row)
-    if (child['cls'] != 'Edit' or combo['cls'] != 'ComboBox'
-            or child['hwnd'] in (combo['hwnd'], dialog['hwnd'])
-            or combo['hwnd'] == dialog['hwnd']
-            or any(row['root'] != dialog['hwnd'] or row['pid'] != dialog['pid']
-                   or row['tid'] != dialog['tid'] or row['owners'] != dialog['owners']
-                   for row in (child, combo))):
+    stage(5)
+    if (checked(1, child['cls'] != 'Edit') or checked(2, combo['cls'] != 'ComboBox')
+            or checked(4, child['hwnd'] in (combo['hwnd'], dialog['hwnd']))
+            or checked(8, combo['hwnd'] == dialog['hwnd'])
+            or any(checked(1 << (4 + index*4), row['root'] != dialog['hwnd'])
+                   or checked(1 << (5 + index*4), row['pid'] != dialog['pid'])
+                   or checked(1 << (6 + index*4), row['tid'] != dialog['tid'])
+                   or checked(1 << (7 + index*4), row['owners'] != dialog['owners'])
+                   for index, row in enumerate((child, combo)))):
         raise AssertionError('Native filename Edit/ComboBox identity is outside the exact owned picker')
+    stage(6)
     return child
+
+def filename_identity_failure_observation(attempt, numeric):
+    """Only completed original predicates; no row values or extra observation.
+
+    Stages 1/2..4/5/6/7 are adapter entry/three _window calls/twelve identity
+    conditions/policy success/adapter return. Prefix bits preserve short-circuit
+    unknowns. Passing a condition cannot qualify the failed input action.
+    """
+    if (type(attempt) is not int or not 1 <= attempt <= 2
+            or type(numeric) is not dict or set(numeric) != {'stageCode', 'knownMask', 'passedMask'}
+            or any(type(value) is not int for value in numeric.values())):
+        return None
+    stage, known, passed = (numeric[key] for key in ('stageCode', 'knownMask', 'passedMask'))
+    if (not 1 <= stage <= 7 or known not in tuple((1 << count)-1 for count in range(13))
+            or passed not in (known, known >> 1) or stage < 5 and (known or passed)
+            or stage > 5 and (known != 4095 or passed != 4095)):
+        return None
+    return {'schemaVersion': 1, 'diagnosticOnly': 1, 'acceptanceEligible': 0,
+            'attempt': attempt, 'stageCode': stage, 'knownMask': known,
+            'passedMask': passed, 'observationAtomic': 0}
 
 def double_checked_action(read, action):
     before = copy.deepcopy(read())
