@@ -2227,13 +2227,16 @@ class WindowsComponentsTests(unittest.TestCase):
     def test_large_runtime_source_and_notice_inventories_fit_separate_unchanged_caps(self):
         c = self.helper(); source = self.source(); payload = self.payload('editor')
         core = source/'third_party/rhwp/vendor/metadata-closure'; core.mkdir(parents=True)
-        for index in range(3205):
+        for index in range(3300):
             (core/f'actual-runtime-source-{index:04}.rs').write_text('// synthetic runtime source\n')
         notices = payload/'Notices/Dependencies'; notices.mkdir()
         for index in range(1736):
             (notices/f'cargo-runtime-{index:04}-LICENSE.txt').write_text('Synthetic upstream license notice.\n')
         files, _ = c.tree(payload, c.CAPS['editor'])
         _, contract = c.source_contract(source, c.configured())
+        canonical_source = (json.dumps(contract,sort_keys=True,indent=2)+'\n').encode()
+        self.assertGreater(len(canonical_source),c.MAX_METADATA)
+        self.assertLessEqual(len(c.encoded(contract,compact=True)),c.MAX_METADATA)
         former = {**c.configured(), 'source': contract,
                   'files': {'payload/'+name: item for name, item in files.items()}}
         former_bytes = (json.dumps(former, sort_keys=True, separators=(',', ':'))+'\n').encode()
@@ -2250,6 +2253,8 @@ class WindowsComponentsTests(unittest.TestCase):
         cli = self.root/'large-source-matching-cli'
         c.capture('cli', self.payload('cli'), source, cli, env=self.env)
         c.combine(out, cli, self.root/'combined', self.root/'package-source', env=self.env)
+        receipt=c.read_json(self.root/'package-source/.opengeul-windows-components.json')
+        self.assertEqual(receipt['sourceContractSha256'],hashlib.sha256(canonical_source).hexdigest())
         restored, _ = c.tree(self.root/'combined', c.MAX_COMBINED_RESTORED_PAYLOAD)
         self.assertEqual({name: item for name, item in restored.items() if not name.startswith('Tools/')}, files)
 

@@ -23,9 +23,25 @@ _WRAPPER='''def generate(a):
 '''
 
 
+def without_source_contract_digest(tree):
+    for owner,argument in (('_generate','contract'),('seal',"editor['source']")):
+        function,=[node for node in tree.body if isinstance(node,ast.FunctionDef)and node.name==owner]
+        current=ast.parse('components.source_contract_sha256('+argument+')',mode='eval').body
+        legacy=ast.parse('hashlib.sha256(components.encoded('+argument+')).hexdigest()',mode='eval').body
+        matches=[]
+        class Inverse(ast.NodeTransformer):
+            def visit_Call(self,node):
+                if ast.dump(node,include_attributes=False)==ast.dump(current,include_attributes=False):
+                    matches.append(1);return copy.deepcopy(legacy)
+                return self.generic_visit(node)
+        Inverse().visit(function)
+        if len(matches)!=1:raise ValueError('Unreviewed source contract hash call')
+    return tree
+
+
 def without_observation(tree):
-    """Only reviewed phase removal/rename; every old module guard must match."""
-    tree=copy.deepcopy(tree)
+    """Only exact hash/phase changes may recover the original module guards."""
+    tree=without_source_contract_digest(copy.deepcopy(tree))
     wrapper,=[n for n in tree.body if isinstance(n,ast.FunctionDef)and n.name=='generate']
     if ast.dump(wrapper,include_attributes=False)!=ast.dump(ast.parse(_WRAPPER).body[0],include_attributes=False):
         raise ValueError('Unreviewed generate wrapper')
@@ -129,6 +145,37 @@ class StructuredGenerateObserverTests(unittest.TestCase):
         self.assertEqual(set(child.name for child in a.out.iterdir()),set(m.INPUTS))
         proof=json.loads((a.out/'generation.json').read_text());self.assertIs(proof['independentOriginalVerified'],True)
         self.assertTrue(all(row['sourceAuthority']==row['acceptanceEligible']==0 for row in rows))
+
+    def test_compact_source_contract_finishes_original_generation_with_legacy_hash(self):
+        from test_source_contract_digest import large_contract
+        contract=large_contract();pretty=(json.dumps(contract,sort_keys=True,indent=2)+'\n').encode()
+        m,a,p,events,writes,_=self.fixture()
+        m.components.source_contract=lambda *args:events.append('source_contract')or(None,contract)
+        self.assertGreater(len(pretty),m.components.MAX_METADATA)
+        with self.assertRaisesRegex(ValueError,'metadata exceeds cap'):m.components.encoded(contract)
+        self.assertIsNone(m.generate(a))
+        proof=json.loads((a.out/'generation.json').read_text())
+        self.assertEqual(proof['sourceContractSha256'],hashlib.sha256(pretty).hexdigest())
+        self.assertEqual([(r['phaseCode'],r['eventCode'])for r in self.packets(m,writes)],
+            [(phase,event)for phase in range(1,16)for event in (1,2)])
+        for name in ('source_contract','popen','process_verify','created','communicate','inspect','verify_original','proof'):
+            self.assertEqual(events.count(name),1,name)
+        self.assertEqual(p.timeout,60);self.assertNotIn('kill',events)
+        expected=hashlib.sha256(pretty).hexdigest();verified=[]
+        component=a.prepared_source.parent/'editor-component';component.mkdir()
+        (component/'provenance.json').write_text('{"owned":1}\n')
+        a.editor_component=component;a.fixtures=a.out;a.out=a.fixtures.parent/'sealed-binding.json'
+        def verify_generation(*args):
+            self.assertEqual(args[0]['sourceContractSha256'],expected)
+            self.assertEqual(args[-1],expected);verified.append(1)
+        with patch.object(m.components,'identity',lambda:{'commit':'a'*40,'runId':'123'}), \
+                patch.object(m.components,'validate_component',lambda *args,**kwargs:{'runAttempt':'1','source':contract}), \
+                patch.object(m,'helpers',lambda:{'owned.py':'f'*64}),patch.object(m,'verify_generation',verify_generation):
+            m.seal(a)
+        self.assertEqual(verified,[1])
+        transport=json.loads(a.out.read_text())
+        self.assertEqual(transport['sourceContractSha256'],expected)
+        self.assertEqual(transport['inputSha256']['generation.json'],m.digest(a.fixtures/'generation.json'))
 
     def test_failures_keep_the_same_object_and_exact_stage_without_free_messages(self):
         stages={'binding':1,'host':2,'source_contract':4,'input_setup':6,'popen':7,
@@ -254,7 +301,11 @@ class StructuredGenerateObserverTests(unittest.TestCase):
         source=(HERE/'stage_structured.py').read_bytes();tree=without_observation(ast.parse(source))
         self.assertEqual(hashlib.sha256(ast.dump(tree,include_attributes=False).encode()).hexdigest(),
             '424c1ec382eb465a4bfe605873eb3f62724bd9e82d7681ca4e9227d92465a8f3')
-        self.assertEqual(hashlib.sha256(source[source.index(b'def seal(a):'):]).hexdigest(),
+        suffix=source[source.index(b'def seal(a):'):]
+        current=b"source_hash=components.source_contract_sha256(editor['source'])"
+        self.assertEqual(suffix.count(current),1)
+        suffix=suffix.replace(current,b"source_hash=hashlib.sha256(components.encoded(editor['source'])).hexdigest()",1)
+        self.assertEqual(hashlib.sha256(suffix).hexdigest(),
             'd0f66f38d079c3324b1b2c4482a5ea0b164ba0015e31f7d3f13376de690f226d')
 
     def test_inverse_rejects_missing_duplicate_phase_changed_guard_timeout_and_cleanup(self):
@@ -264,7 +315,9 @@ class StructuredGenerateObserverTests(unittest.TestCase):
                 ('process.communicate(timeout=60)','process.communicate(timeout=61)'),
                 ('process.wait(timeout=10)','process.wait(timeout=11)'),
                 ('require(reply==','require(True or reply=='),
-                ('except BaseException:observer=None','except Exception:observer=None')):
+                ('except BaseException:observer=None','except Exception:observer=None'),
+                ('components.source_contract_sha256(contract)','components.source_contract_sha256(dict(contract))'),
+                ("components.source_contract_sha256(editor['source'])","components.source_contract_sha256(editor)")):
             self.assertEqual(source.count(before),1)
             with self.subTest(change=before),self.assertRaises(ValueError):without_observation(ast.parse(source.replace(before,after,1)))
 

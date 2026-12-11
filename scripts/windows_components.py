@@ -191,6 +191,16 @@ def encoded(value: dict, *, compact: bool = False) -> bytes:
     return data
 
 
+def source_contract_sha256(value: dict) -> str:
+    """Keep the legacy hash while enforcing compact transport bounds."""
+    encoded(value, compact=True)
+    digest = hashlib.sha256()
+    for chunk in json.JSONEncoder(sort_keys=True, indent=2).iterencode(value):
+        digest.update(chunk.encode('utf-8'))
+    digest.update(b'\n')
+    return digest.hexdigest()
+
+
 
 def _payload_inventory(path: Path, expected: dict) -> dict:
     """Read the sole editor inventory through one bounded, identity-checked handle."""
@@ -797,7 +807,7 @@ def combine(editor: Path, cli: Path, payload: Path, source: Path, *, env=None, a
     if editor_size+records['cli']['runtime']['size'] > MAX_COMBINED_RESTORED_PAYLOAD:
         raise ValueError('Combined restored payload exceeds size cap')
     receipt = {'formatVersion': 1, **current,
-               'sourceContractSha256': hashlib.sha256(encoded(contract)).hexdigest(),
+               'sourceContractSha256': source_contract_sha256(contract),
                'components': {}}
     for role, folder, runtime in (('editor', editor, 'OpenGeul.exe'), ('cli', cli, 'Tools/rhwp.exe')):
         inventory = ({key: records[role]['runtime'][key] for key in ('size','sha256')} if role == 'cli'

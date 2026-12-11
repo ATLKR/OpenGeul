@@ -205,7 +205,7 @@ def _generate(a,_observation):
         with _phase(_observation,13):oracle.verify_original(original,expected)
         with _phase(_observation,14):
             # No preflight native outcome is represented as CLI/MCP feature success.
-            proof={'formatVersion':1,**binding,'architecture':a.architecture,'sourceContractSha256':hashlib.sha256(components.encoded(contract)).hexdigest(),'generatorSha256':digest(HERE/'generate_structured.rs'),'stageSha256':digest(Path(__file__)),'oracleSha256':digest(HERE/'structured_oracle.py'),'definitionSha256':digest(HERE/'expected.json'),'lockSha256':digest(ROOT/'config/upstream.lock.json'),'preparedGeneratorSha256':digest(copied),'generatorNative':native,'generatorExitCode':process.returncode,'stdoutSha256':hashlib.sha256(raw).hexdigest(),'stdoutBytes':len(raw),'inputs':{n:digest(a.out/n) for n in ('structured.hwp','structured.hwpx','checkerboard.png')},'independentOriginalVerified':True}
+            proof={'formatVersion':1,**binding,'architecture':a.architecture,'sourceContractSha256':components.source_contract_sha256(contract),'generatorSha256':digest(HERE/'generate_structured.rs'),'stageSha256':digest(Path(__file__)),'oracleSha256':digest(HERE/'structured_oracle.py'),'definitionSha256':digest(HERE/'expected.json'),'lockSha256':digest(ROOT/'config/upstream.lock.json'),'preparedGeneratorSha256':digest(copied),'generatorNative':native,'generatorExitCode':process.returncode,'stdoutSha256':hashlib.sha256(raw).hexdigest(),'stdoutBytes':len(raw),'inputs':{n:digest(a.out/n) for n in ('structured.hwp','structured.hwpx','checkerboard.png')},'independentOriginalVerified':True}
             (a.out/'generation.json').write_text(json.dumps(proof,ensure_ascii=False,sort_keys=True,indent=2)+'\n',encoding='utf-8')
             input_hashes(a.out)
     finally:
@@ -216,7 +216,7 @@ def seal(a):
     components.regular(a.generator_exe);verify_executable(a.generator_exe,a.architecture)
     editor=components.validate_component(a.editor_component,'editor',components.identity(),components.configured(),architecture=a.architecture)
     require(editor['runAttempt']==binding['runAttempt'],'Structured fixtures require this exact editor attempt')
-    source_hash=hashlib.sha256(components.encoded(editor['source'])).hexdigest()
+    source_hash=components.source_contract_sha256(editor['source'])
     hashes=input_hashes(a.fixtures);helper_map=helpers();generator_hash=digest(a.generator_exe)
     generation=strict_json((a.fixtures/'generation.json').read_bytes())
     verify_generation(generation,binding,helper_map,a.architecture,generator_hash,hashes,source_hash)
