@@ -67,6 +67,18 @@ def without_frame_channel_fixture(raw):
     return raw
 
 def without_portable_environment(raw):
+    # Preserve the exact prior test source before applying its older inverses.
+    marker=b'    # Strip just the one reviewed pre-dialog registration, then require the complete V1 file.'
+    if (type(raw) is not bytes or len(raw)>1024*1024 or raw.count(marker)!=1
+            or hashlib.sha256(raw).hexdigest()!='fadbe3bbea71ce23d81a04708f1829e5bcc9d2ef9169faa56015269ed204f9a9'):
+        raise ValueError(1)
+    start=raw.index(marker)
+    end=start+868
+    if hashlib.sha256(raw[start:end]).hexdigest()!='c0868af416eec1af4ae61fb67cb2ef1c4196af3a84d5acd84b43d8626a05eba7':
+        raise ValueError(1)
+    raw=raw[:start]+raw[end:]
+    if hashlib.sha256(raw).hexdigest()!='0c25da1fbb3d47308b85b31040c5390c0bee671635ffa1f832932ec26fdc6af3':
+        raise ValueError(1)
     if (type(raw) is not bytes or raw.count(ENVIRONMENT_BLOCK)!=1
             or raw.count(b'import os\n')!=1
             or raw.count(b'from pathlib import Path, PureWindowsPath\n')!=1

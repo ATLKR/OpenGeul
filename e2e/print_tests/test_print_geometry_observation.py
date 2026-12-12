@@ -33,6 +33,20 @@ BLOCK=b'''            # BEGIN PRINT_GEOMETRY_OBSERVATION_V1
 '''
 
 def without_geometry_observation(raw):
+    # Strip just the one reviewed pre-dialog registration, then require the complete V1 file.
+    event_block=b'''            # BEGIN OWNED BASIC PRINT EVENT
+            if admission is None and case.get('name') in ('basic-hwp', 'basic-hwpx'):
+                try:
+                    from print_geometry_observation import arm_print_geometry
+                    arm_print_geometry(resources, session, case['name'], folder)
+                except Exception:
+                    pass  # Optional. No retry, new input, or change to the print verdict.
+            # END OWNED BASIC PRINT EVENT
+'''
+    if (type(raw) is not bytes or not 0<len(raw)<=1024*1024 or raw.count(event_block)!=1
+            or hashlib.sha256(raw).hexdigest()!='cd86f637bfdee3f5a984884894dc5496a9a00cfcc7ebb2226812318305c5b47c'):
+        raise ValueError(1)
+    raw=raw.replace(event_block,b'',1)
     if (type(raw)is not bytes or not 0<len(raw)<=1024*1024 or raw.count(BLOCK)!=1
             or hashlib.sha256(BLOCK).hexdigest()!=BLOCK_SHA256
             or hashlib.sha256(raw).hexdigest()!=POSTIMAGE_SHA256):raise ValueError(1)

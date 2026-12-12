@@ -330,3 +330,127 @@ def observe_print_geometry(session,case_name,folder):
             stream.write(raw)
         return True
     except Exception:return False
+
+
+# The editor removes its temporary print tree on afterprint. Keep only a
+# closure in the original execution context, never a page-global property.
+_ARM_JS = """() => {
+  const owner = document;
+  const snapshot = (""" + OBSERVATION_JS + """);
+  const media = matchMedia('print');
+  let result = null;
+  let started = false;
+  function stop() {
+    window.removeEventListener('beforeprint', begin, true);
+    window.removeEventListener('afterprint', end, true);
+    media.removeEventListener('change', change);
+  }
+  function measure() {
+    stop();
+    try { result = snapshot(); } catch { result = 15; }
+  }
+  function end(event) {
+    if (event.isTrusted && event.target === window && document === owner) stop();
+  }
+  function change(event) {
+    if (!event.isTrusted || event.target !== media || !started || document !== owner) return;
+    if (event.matches && media.matches) measure();
+  }
+  function begin(event) {
+    if (!event.isTrusted || event.target !== window || document !== owner || started) return;
+    started = true;
+    // Chromium can fire beforeprint while screen CSS still hides the root.
+    if (media.matches) measure();
+    else media.addEventListener('change', change, {passive: true});
+  }
+  window.addEventListener('afterprint', end, {capture: true, passive: true});
+  window.addEventListener('beforeprint', begin, {capture: true, passive: true});
+  return () => {
+    stop();
+    if (document !== owner) return 13;
+    return result === null ? (started ? 16 : 12) : result;
+  };
+}"""
+
+
+def _arm_frame(page):
+    """One handle on the pinned frame, one read, then disposal. No input or navigation."""
+    Page, Frame, ImplPage, ImplFrame, FrameChannel, serialize, parse = _runtime_bindings()
+    from playwright._impl.errors import is_target_closed_error
+    from playwright._impl.js_handle import JSHandle
+    from playwright._impl.protocol_channels import JSHandleChannel
+    _need(type(page) is Page and type(page._impl_obj) is ImplPage, 8)
+    frame = page.main_frame
+    _need(type(frame) is Frame and type(frame._impl_obj) is ImplFrame, 8)
+    impl = frame._impl_obj
+    channel = impl._channel
+    _need(type(channel) is FrameChannel and channel._object is impl and impl._page is page._impl_obj
+          and page._impl_obj._main_frame is impl, 8)
+    for call in (FrameChannel.evaluateExpressionHandle, JSHandleChannel.evaluateExpression):
+        params = inspect.signature(call).parameters
+        _need(tuple(params) == ('self', 'expression', 'isFunction', 'arg', 'timeout')
+              and params['timeout'].default == 0, 8)
+    _need(tuple(inspect.signature(JSHandleChannel.dispose).parameters) == ('self','timeout'), 8)
+    handle = frame._sync(channel.evaluateExpressionHandle(
+        expression=_ARM_JS, isFunction=None, arg=serialize(None), timeout=SERVER_TIMEOUT_MS))['handle']
+    _need(type(handle) is JSHandleChannel and type(handle._object) is JSHandle
+          and handle._object._channel is handle and handle._object._connection is impl._connection, 8)
+
+    def take():
+        cleanup_failed = False
+        try:
+            if (page.main_frame is not frame or frame._impl_obj is not impl
+                    or impl._channel is not channel or page._impl_obj._main_frame is not impl):
+                value = _failed_snapshot(13)
+            else:
+                response = frame._sync(handle.evaluateExpression(
+                    expression='read => read()', isFunction=True, arg=serialize(None), timeout=SERVER_TIMEOUT_MS))
+                data = parse(response['value'])
+                value = _failed_snapshot(data) if type(data) is int and data in (12, 13, 15, 16) else data
+        finally:
+            try:
+                frame._sync(handle.dispose(timeout=SERVER_TIMEOUT_MS))
+            except Exception as error:
+                # Match JSHandle.dispose on a closed target. Never mask a
+                # read exception or a more specific earlier failure.
+                cleanup_failed = not is_target_closed_error(error)
+        if cleanup_failed and type(value) is dict and value.get('failureCode') == 0:
+            return _failed_snapshot(17)
+        return value
+    return take
+
+
+def arm_print_geometry(resources, session, case_name, folder):
+    """Reserve the existing exclusive file before the modal dialog, then drain on exit."""
+    if session.mode != 'native' or type(case_name) is not str or case_name not in ('basic-hwp','basic-hwpx'):
+        return
+    code = 5 if case_name == 'basic-hwp' else 6
+    try:
+        # The ordinary snapshot hook uses the same exclusive pathname and
+        # therefore cannot issue another query while the dialog blocks JS.
+        stream = (Path(folder)/FILENAME).open('xb')
+    except OSError:
+        return
+    take = None
+
+    def finish():
+        try:
+            with stream:
+                try:
+                    value = _failed_snapshot(14) if take is None else take()
+                    raw = packet_bytes(make_packet(code, value))
+                except Exception:
+                    raw = packet_bytes(make_packet(code, _failed_snapshot(15)))
+                stream.write(raw)
+        except Exception:
+            pass  # The original print result and cleanup always take precedence.
+
+    try:
+        resources.callback(finish)
+    except Exception:
+        stream.close()
+        raise
+    try:
+        take = _arm_frame(session.page)
+    except Exception:
+        pass  # No retry. The exit callback records the unavailable observation.

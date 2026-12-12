@@ -111,6 +111,14 @@ def print_document(exe,fixture,case,folder,*,admission=None):
             queue=resources.enter_context(VirtualQueue())
             session=Session('native',folder/'session',source,executable=exe)
             resources.callback(stop_session,session)
+            # BEGIN OWNED BASIC PRINT EVENT
+            if admission is None and case.get('name') in ('basic-hwp', 'basic-hwpx'):
+                try:
+                    from print_geometry_observation import arm_print_geometry
+                    arm_print_geometry(resources, session, case['name'], folder)
+                except Exception:
+                    pass  # Optional. No retry, new input, or change to the print verdict.
+            # END OWNED BASIC PRINT EVENT
             if admission is not None:
                 observer=admission(session,folder)
                 if observer is not None:
