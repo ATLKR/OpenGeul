@@ -1942,8 +1942,22 @@ LEGACY_APPEND = {
 }
 
 
+def without_reviewed_rgb_rows(raw):
+    """Reverse only the CF_DIB row-order correction before checking the original pins."""
+    bottom_up=b"""    # Older Chromium readers size CF_DIB using its signed height. Supply
+    # bottom-up BI_RGB scan lines; CF_DIBV5 keeps the same image top-down.
+    stride=width*4
+    rows=b''.join(bgra[i:i+stride] for i in range(len(bgra)-stride,-1,-stride))
+    return struct.pack('<IiiHHIIiiII',40,width,height,1,32,0,len(rows),3780,3780,0,0)+rows"""
+    top_down=b"""    return struct.pack('<IiiHHIIiiII',40,width,-height,1,32,0,len(bgra),3780,3780,0,0)+bytes(bgra)"""
+    if raw.count(bottom_up)!=1 or top_down in raw:
+        raise ValueError('Unexpected CF_DIB conversion')
+    return raw.replace(bottom_up,top_down,1)
+
+
 def source_tree(name):
-    return ast.parse(current_reviewed_source(name))
+    raw=current_reviewed_source(name)
+    return ast.parse(without_reviewed_rgb_rows(raw) if name=='native_clipboard.py' else raw)
 
 
 def ast_shape(value):
@@ -2375,8 +2389,15 @@ class SourceContractTests(unittest.TestCase):
             self.assertTrue(len(registrations) == 1 and isinstance(registrations[0].args[1], ast.Name)
                 and registrations[0].args[1].id == handler_name)
 
+    def test_rgb_inverse_rejects_changed_header_or_scan_order(self):
+        raw=SOURCE.read_bytes()
+        for part in (b'stride=width*4',b'len(bgra)-stride,-1,-stride',b'40,width,height,1,32,0,len(rows)'):
+            self.assertEqual(raw.count(part),1)
+            with self.assertRaises(ValueError):
+                without_reviewed_rgb_rows(raw.replace(part,b'',1))
+
     def test_helper_is_append_only_without_subscription_or_private_payload_access(self):
-        raw = (E2E / 'native_clipboard.py').read_bytes()
+        raw = without_reviewed_rgb_rows((E2E / 'native_clipboard.py').read_bytes())
         self.assertTrue(len(raw) >= BASE_CLIPBOARD_PREFIX_BYTES
             and hashlib.sha256(raw[:BASE_CLIPBOARD_PREFIX_BYTES]).hexdigest() == BASE_CLIPBOARD_PREFIX_SHA256)
         candidate = source_tree('native_clipboard.py')

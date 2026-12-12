@@ -70,7 +70,11 @@ def dib_v5(width,height,pixels):
 
 def dib_rgb(width,height,pixels):
     bgra=bytearray(_pixels(width,height,pixels));bgra[3::4]=bytes([0])*width*height
-    return struct.pack('<IiiHHIIiiII',40,width,-height,1,32,0,len(bgra),3780,3780,0,0)+bytes(bgra)
+    # Older Chromium readers size CF_DIB using its signed height. Supply
+    # bottom-up BI_RGB scan lines; CF_DIBV5 keeps the same image top-down.
+    stride=width*4
+    rows=b''.join(bgra[i:i+stride] for i in range(len(bgra)-stride,-1,-stride))
+    return struct.pack('<IiiHHIIiiII',40,width,height,1,32,0,len(rows),3780,3780,0,0)+rows
 
 def clipboard_payloads(*,text=None,html=None,rtf=None,png=None,bitmap=None):
     payloads={}

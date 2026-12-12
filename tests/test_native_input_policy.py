@@ -46,6 +46,33 @@ class EncodingTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<IIII',data,40),(0xff0000,0xff00,0xff,0xff000000))
         self.assertEqual(data[124:],bytes([30,30,230,255,230,30,30,255]*2))
 
+    def test_bitmap_clipboard_has_compatible_rgb_rows_and_unchanged_v5(self):
+        import io
+        from PIL import Image
+        for width,height in ((1,1),(3,2),(2,3),(32,16)):
+            with self.subTest(width=width,height=height):
+                # Distinct rows expose a sign-only change and a double flip.
+                pixels=bytes(value for y in range(height) for x in range(width)
+                             for value in (x,10+y,200-x-y,255))
+                payloads=clip.clipboard_payloads(bitmap=(width,height,pixels))
+                self.assertEqual(list(payloads),['CF_DIBV5','CF_DIB'])
+                v5,dib=payloads.values()
+                self.assertEqual(v5,clip.dib_v5(width,height,pixels))
+                self.assertEqual(struct.unpack_from('<i',v5,8)[0],-height)
+                self.assertEqual(struct.unpack_from('<IiiHHIIiiII',dib),
+                                 (40,width,height,1,32,0,len(pixels),3780,3780,0,0))
+                self.assertEqual(len(dib),40+len(pixels))
+                self.assertEqual(dib[43::4],bytes(width*height))
+                with Image.open(io.BytesIO(dib)) as image:
+                    self.assertEqual((image.format,image.size),('DIB',(width,height)))
+                    expected=Image.frombytes('RGBA',(width,height),pixels).convert('RGB')
+                    self.assertEqual(image.convert('RGB').tobytes(),expected.tobytes())
+
+    def test_rgb_dib_rejects_invalid_source_before_flipping(self):
+        for width,height,pixels in ((0,1,b''),(1,-1,b''),(4097,1,b''),(2,2,b'\0'*15),(True,1,b'\0'*4)):
+            with self.subTest(width=width,height=height),self.assertRaises(ValueError):
+                clip.dib_rgb(width,height,pixels)
+
     def test_dib_rejects_bad_dimensions_and_short_pixels(self):
         for width,height,pixels in ((0,1,b''),(1,-1,b''),(4097,1,b''),(2,2,b'\0'*15),(True,1,b'\0'*4)):
             with self.subTest(width=width,height=height),self.assertRaises(ValueError):clip.dib_v5(width,height,pixels)
