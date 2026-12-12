@@ -17,6 +17,7 @@ const {CommandHistory}=await upstream('engine/history.ts');
 const {InsertTextCommand}=await upstream('engine/command.ts');
 const {prepareRhwpInternalClipboardHtml}=await upstream('engine/input-handler-keyboard.ts');
 const {editCommands}=await import(pathToFileURL(resolve(hop,'apps/studio-host/src/command/commands/edit.ts')));
+const {installImagePaste}=await import(pathToFileURL(resolve(hop,'apps/studio-host/src/host/image-paste.ts')));
 const menu=editCommands.find(c=>c.id==='edit:paste');
 const position=(charOffset=0)=>({sectionIndex:0,paragraphIndex:0,charOffset});
 const tick=()=>new Promise(r=>setImmediate(r));
@@ -31,14 +32,13 @@ function harness(t,text='MARKER|KEEP|') {
   const cursor=new CursorState(wasm),history=new CommandHistory(),eventBus=new EventBus();
   cursor.moveTo(position([...text].length));
   const noop=()=>{},renderer={clear:noop,hide:noop,dispose:noop,render:noop,show:noop,update:noop};
-  const listeners=new Set();
   const handler=Object.assign(Object.create(InputHandler.prototype),{
     active:true,editMode:'edit',wasm,cursor,history,eventBus,
     viewportManager:{getZoom:()=>1},selectionRenderer:renderer,caret:renderer,
     fieldMarker:renderer,caretLayoutReveal:{requestFor:noop,clear:noop},
     deferredPaginationRunner:{cancel:noop},_cellBlockLetterImeGuard:{reset:noop},_imeNavigationGuard:new ImeNavigationGuard(),
     _compositionFragment:null,rawTextMutationEffects:{reset:noop},
-    textarea:{value:'',focus:noop,remove:noop,addEventListener:(type,fn)=>{if(type==='paste')listeners.add(fn);},removeEventListener:(type,fn)=>listeners.delete(fn)},
+    textarea:Object.assign(new EventTarget(),{value:'',focus:noop,remove:noop}),
     container:{removeEventListener:noop},stopTextSelectionDragAutoScroll:noop,
     flushDeferredPaginationIfNeeded:noop,cancelDeferredPaginationFlush:noop,
     resetRawTextMutationEffects:noop,prepareTextMutationBeforeCursor:()=>false,
@@ -49,7 +49,13 @@ function harness(t,text='MARKER|KEEP|') {
     text:()=>JSON.parse(wasm.borrowDocumentHandle().getTextFileUnicode()).replaceAll('\r\n','\n'),
     bytes:()=>Buffer.from(wasm.borrowDocumentHandle().exportHwpx()),
     select(start=0,end=6){cursor.clearSelection();cursor.moveTo(position(start));cursor.setAnchor();cursor.moveTo(position(end));handler.updateSelection();},
-    nativePaste(data){const event={preventDefault(){},clipboardData:data};for(const fn of listeners)fn(event);handler.onPaste(event);},
+    nativePaste(data,target=handler.textarea){
+      // Model the two capture phases. The actual host listener can stop delivery
+      // to later textarea listeners before the editor's ordinary paste handler.
+      const event=Object.assign(new Event('paste',{cancelable:true,bubbles:true}),{clipboardData:data});
+      Object.defineProperty(event,'target',{value:target});
+      if(document.dispatchEvent(event)&&target.dispatchEvent(event)&&target===handler.textarea)handler.onPaste(event);
+    },
     paste(values){handler.onPaste({preventDefault(){},clipboardData:{getData:type=>values[type]??'',items:[]}});},
     replace(){wasm.createNewDocument();wasm.insertText(0,0,0,'NEW-DOCUMENT');handler.deactivate();handler.active=true;cursor.clearSelection();cursor.moveTo(position(3));handler.updateSelection();},
   };
@@ -61,7 +67,12 @@ function browser(t,h,{command=false,clipboard,decode=Promise.resolve()}={}) {
   const defaultClipboard={async read(){return [{types:['text/plain'],getType:async()=>new Blob(['MARKER'],{type:'text/plain'})}];}};
   Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:clipboard??defaultClipboard}});
   globalThis.window=new EventTarget();
-  globalThis.document={querySelector:()=>null,removeEventListener(){},execCommand(name){assert.equal(name,'paste');return typeof command==='function'?command():command;}};
+  globalThis.document=Object.assign(new EventTarget(),{
+    querySelector:selector=>selector==='[aria-label="문서 편집 입력"]'?h.handler.textarea:null,
+    execCommand(name){assert.equal(name,'paste');return typeof command==='function'?command():command;},
+  });
+  h.handler.textarea.ownerDocument=document;
+  h.handler.textarea.focus=()=>{document.activeElement=h.handler.textarea;};
   globalThis.DataTransfer=class {
     values=new Map();items=[];
     constructor(){this.items.add=file=>this.items.push({kind:'file',type:file.type,getAsFile:()=>file});}
@@ -84,8 +95,69 @@ for(const command of [false,true])test(`real menu + native WASM recover execComm
   oneUndoRedo(h,'MARKER|KEEP|','MARKER|KEEP|MARKER');
 });
 test('a delivered native paste retains the original pipeline without a duplicate read',async(t)=>{
-  const h=harness(t);browser(t,h,{command:()=>{h.nativePaste({getData:type=>type==='text/plain'?'NATIVE':'',items:[]});return false;},clipboard:{read(){throw Error('must not read after delivered event');}}});
+  let reads=0;
+  const h=harness(t);browser(t,h,{command:()=>{h.nativePaste({getData:type=>type==='text/plain'?'NATIVE':'',items:[]});return false;},clipboard:{read(){reads++;return [];}}});
   await menuPaste(h);oneUndoRedo(h,'MARKER|KEEP|','MARKER|KEEP|NATIVE');
+  assert.equal(reads,0);
+});
+test('the host consuming an image before later textarea listeners never starts a second clipboard read',async t=>{
+  const h=harness(t);h.select();
+  let reads=0,errors=0;
+  const file=new File([png],'test.png',{type:'image/png'});
+  browser(t,h,{command:()=>{
+    h.nativePaste({items:[{kind:'file',type:file.type,getAsFile:()=>file}],getData:()=>''});
+    return false;
+  },clipboard:{read:async()=>{reads++;return [];}}});
+  t.after(installImagePaste({ownerDocument:document},{input:h.handler,wasm:h.wasm,eventBus:h.eventBus,onError:()=>errors++}));
+  await menuPaste(h);
+  assert.equal(errors,0);
+  const saved=new native.HwpDocument(h.bytes());t.after(()=>saved.free());
+  const pictures=JSON.parse(saved.getControls()).filter(c=>c.userDesc==='그림');
+  assert.equal(pictures.length,1);
+  const [picture]=pictures;
+  assert.deepEqual(Buffer.from(saved.getControlImageData(0,picture.para,'',picture.controlIndex)),png);
+  oneUndoRedo(h,'MARKER|KEEP|',h.text());
+  assert.equal(reads,0);
+});
+test('paste on a different control is not a delivery to the editor',async t=>{
+  const h=harness(t);
+  browser(t,h,{command:()=>{h.nativePaste({},new EventTarget());return true;}});
+  await menuPaste(h);
+  oneUndoRedo(h,'MARKER|KEEP|','MARKER|KEEP|MARKER');
+});
+for(const phase of ['focus','command','read','blob'])test(`lost editor focus at ${phase} cancels menu paste`,async t=>{
+  const h=harness(t),before=h.bytes(),other=new EventTarget();
+  let commands=0,reads=0,blobs=0;
+  const redirect=()=>{document.activeElement=other;};
+  browser(t,h,{command:()=>{
+    commands++;
+    if(phase==='command'){redirect();h.nativePaste({},other);}
+    return false;
+  },clipboard:{read:async()=>{
+    reads++;
+    if(phase==='read')redirect();
+    return [{types:['text/plain'],getType:async()=>{
+      blobs++;
+      if(phase==='blob')redirect();
+      return new Blob(['WRONG-TARGET']);
+    }}];
+  }}});
+  if(phase==='focus')h.handler.textarea.focus=redirect;
+  const applied=await h.handler.performPaste();
+  assert.equal(commands,Number(phase!=='focus'));
+  assert.equal(reads,Number(phase==='read'||phase==='blob'));
+  assert.equal(blobs,Number(phase==='blob'));
+  assert.equal(applied,false);
+  assert.deepEqual(h.bytes(),before);
+  assert.equal(h.history.canUndo(),false);
+});
+test('switching documents inside the native command cancels the fallback even on the same input',async t=>{
+  const h=harness(t);
+  let reads=0;
+  browser(t,h,{command:()=>{h.replace();return false;},clipboard:{read:async()=>{reads++;return [];}}});
+  assert.equal(await h.handler.performPaste(),false);
+  assert.equal(reads,0);
+  assert.equal(h.text(),'NEW-DOCUMENT');
 });
 test('real menu supports WebViews exposing only readText',async(t)=>{
   const h=harness(t);browser(t,h,{clipboard:{readText:async()=> '한글😀'}});await menuPaste(h);
