@@ -208,6 +208,7 @@ def _without_engine_service_init(normal):
 def _without_engine_stock_control(normal):
     """Remove only the sealed five-step stock tail after the unchanged B/U tail."""
     import hashlib
+    normal = _without_factory_failure_menu_observation(normal)
     if type(normal) is str and 'engine-service-init' in normal:
         normal = _without_engine_service_init(normal)
     if type(normal) is not str or normal.count(ENGINE_STOCK_CONTROL_START) != 1:
