@@ -51,7 +51,7 @@ def catalogue():
         if hashlib.sha256(raw).hexdigest() != expected_hash:
             raise AssertionError('Pinned upstream catalogue changed')
         values[locale] = {}
-        for key in ('chooseFile', 'saved'):
+        for key in ('chooseFile', 'saved', 'exportedPdf'):
             matches = re.findall(r'^\s*"hop\.status\.' + key + r'": ("(?:[^"\\]|\\.)*"),?$',
                                  raw.decode(), re.M)
             if len(matches) != 1:
@@ -129,7 +129,7 @@ class NativeStatusLocaleTests(unittest.TestCase):
 
     def test_real_js_accepts_only_each_exact_pinned_locale_and_status(self):
         predicate = self.predicate()
-        for key in ('chooseFile', 'saved'):
+        for key in ('chooseFile', 'saved', 'exportedPdf'):
             for locale, messages in catalogue().items():
                 text = messages[key]
                 states = [{'locale': locale, 'statuses': [text]}]
@@ -180,6 +180,28 @@ class NativeStatusLocaleTests(unittest.TestCase):
                     self.assertEqual(session.page.waits[1][0], '!document.title.startsWith("• ")')
                     self.assertEqual([handle.disposed for handle in session.page.handles], [1, 0])
                     until.assert_called_once()
+
+    def test_real_native_pdf_completion_accepts_the_pinned_effective_locale(self):
+        for locale, text in (('en', 'PDF exported'), ('ko', 'PDF 내보내기 완료')):
+            with self.subTest(locale=locale):
+                page = Page(locale, text)
+                page.evaluate = lambda expression, arg: evaluate(expression, [page.state], arg)[0]
+                page.locator = lambda selector: SimpleNamespace(inner_text=lambda: text)
+                session = driver.Session.__new__(driver.Session)
+                session.mode = 'native'; session.page = page; session.dialogs = []
+                session.proc = SimpleNamespace(pid=11)
+                actions = []; session.native_dialog = lambda target, **kwargs: actions.append((target, kwargs))
+                def observe(check, *, timeout, pump):
+                    self.assertEqual(timeout, 60)
+                    value = check()
+                    self.assertEqual(value, {'saved': True, 'viewerOpened': True})
+                    return value
+                desktop = SimpleNamespace(windows=lambda **kwargs: [])
+                with patch.object(driver, 'menu') as menu, patch.object(driver, 'until', side_effect=observe), \
+                        patch.dict(sys.modules, {'pywinauto': SimpleNamespace(Desktop=lambda **kwargs: desktop)}):
+                    self.assertEqual(session.export_pdf(Path('synthetic.pdf')), {'saved': True, 'viewerOpened': True})
+                menu.assert_called_once_with(page, 'file:export-pdf')
+                self.assertEqual(actions, [(Path('synthetic.pdf'), {'cancel': False})])
 
     def test_dirty_title_still_fails_before_file_validation(self):
         session = driver.Session.__new__(driver.Session)
@@ -350,7 +372,7 @@ class ReviewedNativeStatusInverseTests(unittest.TestCase):
     def test_exact_current_sources_restore_only_the_fixed_b695_preimages(self):
         contracts = self.contracts()
         for name, expected in self.PREIMAGES.items():
-            raw = (ROOT / 'e2e' / name).read_bytes()
+            raw = contracts.without_reviewed_native_pdf_status(name, (ROOT / 'e2e' / name).read_bytes())
             restored = contracts.without_reviewed_status_locale(name, raw)
             self.assertEqual(hashlib.sha256(restored).hexdigest(), expected)
             self.assertEqual(contracts.current_reviewed_source(name), restored)
@@ -359,7 +381,7 @@ class ReviewedNativeStatusInverseTests(unittest.TestCase):
     def test_missing_duplicate_drift_and_other_save_guard_changes_are_rejected(self):
         contracts = self.contracts()
         for name in self.PREIMAGES:
-            raw = (ROOT / 'e2e' / name).read_bytes()
+            raw = contracts.without_reviewed_native_pdf_status(name, (ROOT / 'e2e' / name).read_bytes())
             before = contracts.without_reviewed_status_locale(name, raw)
             after_hunk = ''.join(contracts.NATIVE_STATUS_LOCALE_INVERSE[name]['hunks'][0]['afterLines']).encode()
             changed_guard = raw.replace(b'startsWith', b'endsWith', 1)
@@ -370,7 +392,7 @@ class ReviewedNativeStatusInverseTests(unittest.TestCase):
 
     def test_forged_postimage_pin_still_requires_literal_hunks_and_original_preimage(self):
         contracts = self.contracts()
-        raw = (ROOT / 'e2e/driver.py').read_bytes()
+        raw = contracts.without_reviewed_native_pdf_status('driver.py', (ROOT / 'e2e/driver.py').read_bytes())
         rows = copy.deepcopy(contracts.NATIVE_STATUS_LOCALE_INVERSE)
         rows['driver.py']['hunks'][0]['afterLines'][0] += '# synthetic hunk drift'
         with patch.object(contracts, 'NATIVE_STATUS_LOCALE_INVERSE', rows):
@@ -394,6 +416,54 @@ class ReviewedNativeStatusInverseTests(unittest.TestCase):
                           side_effect=AssertionError('Original mutations must bypass the new current-source gate')):
             with self.assertRaisesRegex(ValueError, 'Unreviewed native CDP context'):
                 contracts.without_reviewed_native_cdp_defaults('driver.py', changed)
+
+class ReviewedNativePdfStatusInverseTests(unittest.TestCase):
+    def helper(self):
+        import test_clipboard_callback_observation as contracts
+        helper = getattr(contracts, 'without_reviewed_native_pdf_status', None)
+        self.assertTrue(callable(helper), 'Missing exact native PDF status inverse')
+        return contracts, helper
+
+    def test_exact_pdf_status_hunks_restore_the_fixed_565_driver(self):
+        contracts, helper = self.helper()
+        raw = (ROOT / 'e2e/driver.py').read_bytes()
+        prior = helper('driver.py', raw)
+        self.assertEqual(hashlib.sha256(prior).hexdigest(),
+                         'a3beb5200f74beddc48f67406637ce4f0782c0c9f62227207ced9ba8d07c4666')
+        self.assertNotEqual(raw, prior)
+        self.assertEqual(helper('driver.py', prior), prior)
+        self.assertEqual(contracts.current_reviewed_source('driver.py'),
+                         contracts.without_reviewed_status_locale('driver.py', prior))
+
+    def test_pdf_status_missing_duplicate_drift_and_other_guard_changes_are_rejected(self):
+        _, helper = self.helper()
+        raw = (ROOT / 'e2e/driver.py').read_bytes()
+        for changed in (raw.replace(b"exportedPdf: 'PDF exported'", b"exportedPdf: 'Exporting PDF...'", 1),
+                        raw + b'\n', raw + b"# exportedPdf\n",
+                        raw.replace(b'startsWith', b'endsWith', 1)):
+            with self.subTest(size=len(changed)), self.assertRaises(ValueError):
+                helper('driver.py', changed)
+
+    def test_forged_pdf_postimage_pin_still_requires_literal_hunks_and_original_sha(self):
+        contracts, helper = self.helper()
+        raw = (ROOT / 'e2e/driver.py').read_bytes()
+        row = copy.deepcopy(contracts.NATIVE_PDF_STATUS_INVERSE)
+        row['hunks'][0]['afterLines'][0] += '# synthetic hunk drift'
+        with patch.object(contracts, 'NATIVE_PDF_STATUS_INVERSE', row):
+            with self.assertRaisesRegex(ValueError, 'Reviewed native PDF status hunk differs'):
+                helper('driver.py', raw)
+        duplicated = raw + ''.join(contracts.NATIVE_PDF_STATUS_INVERSE['hunks'][0]['afterLines']).encode()
+        row = copy.deepcopy(contracts.NATIVE_PDF_STATUS_INVERSE)
+        row.update(afterBytes=len(duplicated), afterSha256=hashlib.sha256(duplicated).hexdigest())
+        with patch.object(contracts, 'NATIVE_PDF_STATUS_INVERSE', row):
+            with self.assertRaisesRegex(ValueError, 'Reviewed native PDF status hunk differs'):
+                helper('driver.py', duplicated)
+        changed = raw.replace(b'startsWith', b'endsWith', 1)
+        row = copy.deepcopy(contracts.NATIVE_PDF_STATUS_INVERSE)
+        row.update(afterBytes=len(changed), afterSha256=hashlib.sha256(changed).hexdigest())
+        with patch.object(contracts, 'NATIVE_PDF_STATUS_INVERSE', row):
+            with self.assertRaisesRegex(ValueError, 'Reviewed native PDF status original bytes differ'):
+                helper('driver.py', changed)
 
 
 if __name__ == '__main__':

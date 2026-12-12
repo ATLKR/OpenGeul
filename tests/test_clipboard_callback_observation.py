@@ -797,9 +797,69 @@ def without_reviewed_status_locale(name, raw):
     return restored
 
 
+
+NATIVE_PDF_STATUS_INVERSE = {'beforeBytes': 46127,
+ 'beforeSha256': 'a3beb5200f74beddc48f67406637ce4f0782c0c9f62227207ced9ba8d07c4666',
+ 'afterBytes': 46262,
+ 'afterSha256': 'f0efd9d7986bfaef54ab226be93f0951ee8d7114ae4fc4bbfc7cd28cfeaa89db',
+ 'hunks': [{'beforeStart': 39,
+            'afterStart': 39,
+            'beforeLines': ["    if ((locale !== 'ko' && locale !== 'en') || (key !== 'chooseFile' "
+                            "&& key !== 'saved')) return false;\n"],
+            'afterLines': ["    if ((locale !== 'ko' && locale !== 'en') || (key !== 'chooseFile' "
+                           "&& key !== 'saved' && key !== 'exportedPdf')) return false;\n"]},
+           {'beforeStart': 41,
+            'afterStart': 41,
+            'beforeLines': ["        ko: {chooseFile: 'HWP 파일을 선택해주세요.', saved: '저장 완료'},\n",
+                            "        en: {chooseFile: 'Choose an HWP file.', saved: 'Saved'}\n"],
+            'afterLines': ["        ko: {chooseFile: 'HWP 파일을 선택해주세요.', saved: '저장 완료', "
+                           "exportedPdf: 'PDF 내보내기 완료'},\n",
+                           "        en: {chooseFile: 'Choose an HWP file.', saved: 'Saved', "
+                           "exportedPdf: 'PDF exported'}\n"]},
+           {'beforeStart': 50,
+            'afterStart': 50,
+            'beforeLines': ["    if type(key) is not str or key not in ('chooseFile', 'saved'):\n"],
+            'afterLines': ["    if type(key) is not str or key not in ('chooseFile', 'saved', "
+                           "'exportedPdf'):\n"]},
+           {'beforeStart': 295,
+            'afterStart': 295,
+            'beforeLines': [],
+            'afterLines': ['            if self.page.evaluate(NATIVE_STATUS_PREDICATE, '
+                           "arg='exportedPdf'):\n",
+                           "                return {'saved': True, 'viewerOpened': True}\n"]},
+           {'beforeStart': 295,
+            'afterStart': 297,
+            'beforeLines': ["            message = self.page.locator('#sb-message').inner_text()\n",
+                            "            if 'PDF 내보내기 완료' in message:\n",
+                            "                return {'saved': True, 'viewerOpened': True}\n"],
+            'afterLines': ['            message = '
+                           "self.page.locator('#sb-message').inner_text()\n"]}]}
+
+def without_reviewed_native_pdf_status(name, raw):
+    if name != 'driver.py':
+        return raw
+    row = NATIVE_PDF_STATUS_INVERSE
+    if (type(raw) is bytes and len(raw) == row['beforeBytes']
+            and hashlib.sha256(raw).hexdigest() == row['beforeSha256']):
+        return raw
+    if (type(raw) is not bytes or len(raw) != row['afterBytes']
+            or hashlib.sha256(raw).hexdigest() != row['afterSha256']):
+        raise ValueError('Reviewed native PDF status postimage differs')
+    lines = raw.splitlines(keepends=True)
+    for hunk in reversed(row['hunks']):
+        start = hunk['afterStart']
+        after = [line.encode('utf-8') for line in hunk['afterLines']]
+        if raw.count(b''.join(after)) != 1 or lines[start:start+len(after)] != after:
+            raise ValueError('Reviewed native PDF status hunk differs')
+        lines[start:start+len(after)] = [line.encode('utf-8') for line in hunk['beforeLines']]
+    restored = b''.join(lines)
+    if len(restored) != row['beforeBytes'] or hashlib.sha256(restored).hexdigest() != row['beforeSha256']:
+        raise ValueError('Reviewed native PDF status original bytes differ')
+    return restored
+
 def current_reviewed_source(name):
     # Normalize current files before legacy tests apply their original mutations.
-    return without_reviewed_status_locale(name, (E2E / name).read_bytes())
+    return without_reviewed_status_locale(name, without_reviewed_native_pdf_status(name, (E2E / name).read_bytes()))
 
 # Fixed public a64/V2 source contracts; expected values are never derived from the tested output.
 BASE_CLIPBOARD_PREFIX_BYTES = 24779

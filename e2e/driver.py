@@ -37,10 +37,10 @@ def digest(path: Path) -> str: return hashlib.sha256(path.read_bytes()).hexdiges
 
 NATIVE_STATUS_PREDICATE = """(key) => {
     const locale = document.documentElement?.lang;
-    if ((locale !== 'ko' && locale !== 'en') || (key !== 'chooseFile' && key !== 'saved')) return false;
+    if ((locale !== 'ko' && locale !== 'en') || (key !== 'chooseFile' && key !== 'saved' && key !== 'exportedPdf')) return false;
     const messages = {
-        ko: {chooseFile: 'HWP 파일을 선택해주세요.', saved: '저장 완료'},
-        en: {chooseFile: 'Choose an HWP file.', saved: 'Saved'}
+        ko: {chooseFile: 'HWP 파일을 선택해주세요.', saved: '저장 완료', exportedPdf: 'PDF 내보내기 완료'},
+        en: {chooseFile: 'Choose an HWP file.', saved: 'Saved', exportedPdf: 'PDF exported'}
     };
     const nodes = document.querySelectorAll('#sb-message');
     return nodes.length === 1 && nodes[0].textContent === messages[locale][key];
@@ -48,7 +48,7 @@ NATIVE_STATUS_PREDICATE = """(key) => {
 
 
 def wait_native_status(page, key, *, timeout):
-    if type(key) is not str or key not in ('chooseFile', 'saved'):
+    if type(key) is not str or key not in ('chooseFile', 'saved', 'exportedPdf'):
         raise ValueError('Unknown native public status key')
     # Reobserve the effective locale within the original wait, including startup transitions.
     status_handle = page.wait_for_function(NATIVE_STATUS_PREDICATE, arg=key, timeout=timeout)
@@ -293,9 +293,9 @@ class Session:
         # to pass the independent PDFium/raster oracle in the caller.
         from pywinauto import Desktop
         def completed():
-            message = self.page.locator('#sb-message').inner_text()
-            if 'PDF 내보내기 완료' in message:
+            if self.page.evaluate(NATIVE_STATUS_PREDICATE, arg='exportedPdf'):
                 return {'saved': True, 'viewerOpened': True}
+            message = self.page.locator('#sb-message').inner_text()
             if '파일은 저장됐지만 OS 기본 앱으로 열 수 없습니다' in message:
                 # The production command reports this rejected native invocation
                 # through status + a real JS alert; Session records/accepts it.
