@@ -20,8 +20,8 @@ OOR = '{http://openoffice.org/2001/registry}'
 MENU = '{http://openoffice.org/2001/menu}'
 MENUBAR_FILES = tuple('share/config/soffice.cfg/modules/' + module + '/menubar/menubar.xml'
                      for module in ('swriter', 'scalc', 'simpress', 'sdraw', 'smath', 'dbapp'))
-PRODUCT_MENU_ITEMS = (('.uno:StartModule', 'OpenGeul 시작 화면'),
-                      ('vnd.opengeul.office:new-hwp', 'OpenGeul 한글 시작'))
+PRODUCT_MENU_ITEMS = (('.uno:StartModule', 'OpenGeul 시작 화면(~H)'),
+                      ('vnd.opengeul.office:new-hwp', 'OpenGeul 한글 시작(~K)'))
 BUILD_ID = 'a' * 40
 SERVICES = {
     'writer': 'com.sun.star.text.TextDocument',
@@ -157,6 +157,20 @@ class BrandingTests(unittest.TestCase):
                     self.assertFalse(destination.exists())
                     self.assertEqual(expected, tree_hashes(self.source))
                 finally: path.write_bytes(original)
+
+    def test_product_file_commands_have_distinct_explicit_non_f_mnemonics(self):
+        expected = {'.uno:StartModule': ('OpenGeul 시작 화면', 'H'),
+                    'vnd.opengeul.office:new-hwp': ('OpenGeul 한글 시작', 'K')}
+        for name in MENUBAR_FILES:
+            with self.subTest(resource=name):
+                branded = branding._native_menu_bytes((self.source / name).read_bytes())
+                popup = ET.fromstring(branded).find(MENU + 'menu/' + MENU + 'menupopup')
+                actual = {item.get(MENU + 'id'): item.get(MENU + 'label') for item in popup[:2]}
+                for command, (text, mnemonic) in expected.items():
+                    with self.subTest(command=command):
+                        self.assertEqual(actual[command], text + '(~' + mnemonic + ')',
+                                         'Product commands must not depend on CJK automatic mnemonic assignment')
+                        self.assertEqual(actual[command].count('~'), 1)
 
     def test_native_menubar_rejects_wrong_namespace_file_target_schema_and_duplicate_product_commands(self):
         path = self.source / MENUBAR_FILES[0]; original = path.read_bytes()

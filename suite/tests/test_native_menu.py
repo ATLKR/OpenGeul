@@ -120,8 +120,8 @@ class NativeMenuTests(unittest.TestCase):
                     branded=branding._native_menu_bytes(source)
                     popup=ET.fromstring(branded).find(MENU+'menu/'+MENU+'menupopup')
                     items={item.attrib[MENU+'id']:item.attrib.get(MENU+'label') for item in popup if MENU+'id' in item.attrib}
-                    self.assertEqual(items['vnd.opengeul.office:new-hwp'],'OpenGeul 한글 시작')
-                    self.assertEqual(items['.uno:StartModule'],'OpenGeul 시작 화면')
+                    self.assertEqual(items['vnd.opengeul.office:new-hwp'],'OpenGeul 한글 시작(~K)')
+                    self.assertEqual(items['.uno:StartModule'],'OpenGeul 시작 화면(~H)')
                     f=self.fixture(module)
                     f.popup.commands=[item.attrib[MENU+'id'] for item in popup if MENU+'id' in item.attrib]
                     self.assertIs(f.guard.prepare(f.backend),True)
