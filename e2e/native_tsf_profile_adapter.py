@@ -166,6 +166,70 @@ def profile_failure_packet(row, *, phase):
     return data
 
 
+_MODE_READY_SEAL=object()
+
+
+def _mode_ready_empty():
+    return dict(schemaVersion=1,diagnosticOnly=1,sourceQualified=0,authority=0,acceptanceEligible=0,
+        attemptCount=0,sampleCount=0,statusCode=0,errorCode=0,deadlineKnown=0,
+        originalStartedTick=0,deadlineTick=0,firstModeKnown=0,lastModeKnown=0,
+        firstModeStatus=0,lastModeStatus=0,inputCallAttempts=0,samples=[])
+
+
+def _mode_ready_retryable(mode):
+    try:
+        values={key:mode[key]for key in protocol.MODE_FIELDS}
+        protocol._mode(values)
+        expected={key:0 for key in protocol.MODE_FIELDS}
+        expected.update(modeKnown=0,modeStatus=10,modeOpenValueHresult=1,
+            modeConversionValueHresult=protocol.UNKNOWN_HRESULT,modeInstalledMask=3,
+            modeReferencesAcquired=5,modeReferencesReleased=5,
+            modeEnumerationCount=values['modeEnumerationCount'])
+        return values==expected and 2<=values['modeEnumerationCount']<=64
+    except BaseException:return False
+
+
+def _mode_ready_packet(state):
+    """Only a cached numeric summary; no clock, target, input or file query."""
+    def checked(value):
+        empty=_mode_ready_empty()
+        need(type(value)is dict and value.keys()==empty.keys(),8)
+        fixed=('schemaVersion','diagnosticOnly','sourceQualified','authority','acceptanceEligible','inputCallAttempts')
+        need(all(type(value[key])is int and value[key]==empty[key]for key in fixed),8)
+        for key in set(empty)-set(fixed)-{'samples'}:need(type(value[key])is int,8)
+        need(0<=value['sampleCount']<=value['attemptCount']<=3
+            and 0<=value['statusCode']<=5 and 0<=value['errorCode']<=14
+            and value['deadlineKnown']in(0,1),8)
+        if value['deadlineKnown']:
+            need(0<=value['originalStartedTick']<value['deadlineTick']<2**64
+                and value['deadlineTick']==value['originalStartedTick']+30000,8)
+        else:need(value['originalStartedTick']==value['deadlineTick']==0,8)
+        rows=value['samples'];need(type(rows)is list and len(rows)==value['sampleCount'],8)
+        prior=value['originalStartedTick']
+        for ordinal,row in enumerate(rows,1):
+            need(type(row)is dict and set(row)=={'ordinal','startedTick','finishedTick','transportRetired',
+                'modeRefsBalanced','requestNonceFresh','sourceOwnerMatched','mode'},8)
+            need(all(type(row[key])is int for key in set(row)-{'mode'})and row['ordinal']==ordinal
+                and row['transportRetired']==row['requestNonceFresh']==row['sourceOwnerMatched']==1
+                and row['modeRefsBalanced']in(0,1),8)
+            need(value['deadlineKnown']==1 and prior<=row['startedTick']<=row['finishedTick']<value['deadlineTick'],8)
+            prior=row['finishedTick']
+            mode=protocol._mode(row['mode'])
+            need(row['modeRefsBalanced']==int(mode['modeReferencesAcquired']==mode['modeReferencesReleased']==5),8)
+        if rows:
+            need((value['firstModeKnown'],value['lastModeKnown'],value['firstModeStatus'],value['lastModeStatus'])==(
+                rows[0]['mode']['modeKnown'],rows[-1]['mode']['modeKnown'],
+                rows[0]['mode']['modeStatus'],rows[-1]['mode']['modeStatus']),8)
+        else:need(value['firstModeKnown']==value['lastModeKnown']==value['firstModeStatus']==value['lastModeStatus']==0,8)
+        if value['statusCode']==1:need(bool(rows)and rows[-1]['mode']['modeKnown']==1 and value['errorCode']==0,8)
+        if value['statusCode']==2:need(len(rows)==3 and all(_mode_ready_retryable(row['mode'])for row in rows),8)
+        if value['statusCode']!=5:need(value['errorCode']==0,8)
+        raw=json.dumps(value,ensure_ascii=True,allow_nan=False,separators=(',',':')).encode('ascii')
+        need(len(raw)<=4096,8);return raw
+    try:return checked(state)
+    except BaseException:return checked(_mode_ready_empty())
+
+
 class _FileTime(C.Structure):
     _fields_ = [('low', C.c_uint32), ('high', C.c_uint32)]
 
@@ -257,6 +321,63 @@ class NativeTsfProfileAdapter:
         child.wait(timeout=budget.remaining())
         self.pending_worker = None; budget.check()
     def active_profile(self):
+        return self._active_profile_once()
+
+    def current_mode_readiness_packet(self):
+        return _mode_ready_packet(getattr(self,'_mode_ready_observation',None))
+
+    def current_mode_ready_profile(self):
+        """At most three fully retired callbacks share one original deadline."""
+        state=_mode_ready_empty();self._mode_ready_observation=state
+        context=dict(seal=_MODE_READY_SEAL,budget=None,runtime=None,firstTick=0,deadlineTick=0,
+            monotonicDeadline=None,owner=None,profile=None,nonces=[])
+        last=None
+        try:
+            for attempt in range(1,4):
+                need(not self.unusable and self.pending_worker is None and self.pending_thread is None
+                    and self.pending_directory is None,11)
+                if context['budget']is not None:
+                    budget=context['budget'];budget.check()
+                    owner=context['owner']
+                    if owner is not None:
+                        with _ROOT_LOCK:need((owner[0]['rootPid'],owner[1])not in _UNPROVED_ROOTS,11)
+                    if budget.remaining()<=3:
+                        need(last is not None,12);state['statusCode']=4;return last
+                # Keep the original external token, but the captured row must
+                # describe this attempt, never a successful earlier callback.
+                try:
+                    pending=self._failure_observation
+                    if type(pending)is tuple and len(pending)==2 and type(pending[0])is object:
+                        self._failure_observation=(pending[0],None)
+                except BaseException:pass
+                state['attemptCount']=attempt
+                last=self._active_profile_once(_ready=context)
+                budget=context['budget'];budget.check()
+                native=last['nativeObservation'];mode={key:last['mode'][key]for key in protocol.MODE_FIELDS}
+                protocol._mode(mode)
+                state['samples'].append(dict(ordinal=len(state['samples'])+1,
+                    startedTick=native['startedTick'],finishedTick=native['finishedTick'],transportRetired=1,
+                    modeRefsBalanced=int(mode['modeReferencesAcquired']==mode['modeReferencesReleased']==5),
+                    requestNonceFresh=1,sourceOwnerMatched=1,mode=mode))
+                state.update(sampleCount=len(state['samples']),firstModeKnown=state['samples'][0]['mode']['modeKnown'],
+                    lastModeKnown=mode['modeKnown'],firstModeStatus=state['samples'][0]['mode']['modeStatus'],lastModeStatus=mode['modeStatus'])
+                if mode['modeKnown']==1:
+                    protocol.require_current_mode(last['mode']);state['statusCode']=1;return last
+                if not _mode_ready_retryable(mode):state['statusCode']=3;return last
+                if attempt==3:state['statusCode']=2;return last
+                remaining=budget.remaining()
+                if remaining<=3:state['statusCode']=4;return last
+                pause=min(.05,remaining-3);need(pause>0,12)
+                time.sleep(pause);budget.check()
+        except BaseException as error:
+            state['statusCode']=5
+            state['errorCode']=error.code if type(error)is TsfProfileError and 1<=error.code<=12 else 13 if isinstance(error,ValueError)else 14
+            raise
+        finally:
+            if context['budget']is not None:
+                state.update(deadlineKnown=1,originalStartedTick=context['firstTick'],deadlineTick=context['deadlineTick'])
+
+    def _active_profile_once(self, *, _ready=None):
         observation = failure_observation_empty()
         try:
             pending = self._failure_observation
@@ -266,9 +387,20 @@ class NativeTsfProfileAdapter:
         _observe(observation, stageCode=1)
         need(not self.unusable and self.pending_worker is None and self.pending_thread is None
             and self.pending_directory is None, 11)
-        budget = Budget(); runtime = WindowsRuntime(budget)
-        started = runtime.tick(); budget.tick_reader = runtime.kernel.GetTickCount64
-        budget.tick_limit = started+30000
+        if _ready is not None:need(type(_ready)is dict and _ready.get('seal')is _MODE_READY_SEAL,11)
+        if _ready is None or _ready['budget']is None:
+            budget = Budget(); runtime = WindowsRuntime(budget)
+            started = runtime.tick(); budget.tick_reader = runtime.kernel.GetTickCount64
+            budget.tick_limit = started+30000
+            if _ready is not None:
+                _ready.update(budget=budget,runtime=runtime,firstTick=started,deadlineTick=budget.tick_limit,
+                    monotonicDeadline=budget.deadline)
+        else:
+            budget=_ready['budget'];runtime=_ready['runtime'];budget.check()
+            need(budget.deadline==_ready['monotonicDeadline']and budget.tick_limit==_ready['deadlineTick']
+                and runtime.budget is budget,12)
+            started=runtime.tick();budget.check()
+        if _ready is not None:need(budget.remaining()>3,12)
         child = thread = directory = None; primary = None; result = None
         try:
             _observe(observation, stageCode=2)
@@ -281,11 +413,20 @@ class NativeTsfProfileAdapter:
             focus = self.keyboard.processes[before['focusPid']]
             root_generation = (before['rootPid'], root['creation'])
             need(root_generation not in _UNPROVED_ROOTS and len(_UNPROVED_ROOTS) < MAX_UNPROVED_ROOTS, 11)
+            if _ready is not None and _ready['owner']is not None:
+                need((before,root['creation'],focus['creation'])==_ready['owner'][:3],10)
             _observe(observation, stageCode=5)
             thread, thread_created = runtime.hold_thread(before['focusTid'], before['focusPid'])
             self.pending_thread = thread
+            if _ready is not None:
+                owner=(dict(before),root['creation'],focus['creation'],thread_created)
+                if _ready['owner']is None:_ready['owner']=owner
+                else:need(owner==_ready['owner'],10)
             nonce = secrets.randbits(128)
             need(nonce != 0, 4)
+            if _ready is not None:
+                need(nonce not in _ready['nonces']and len(_ready['nonces'])<3,4)
+                _ready['nonces'].append(nonce)
             request = dict(schemaVersion=protocol.VERSION, machine=build.MACHINES[self.architecture],
                 rootPid=before['rootPid'], rootTid=self.keyboard.root_record['tid'], rootCreated=root['creation'],
                 rootHwnd=before['root'], focusPid=before['focusPid'], focusTid=before['focusTid'],
@@ -352,6 +493,12 @@ class NativeTsfProfileAdapter:
             budget.check()
             result = dict(source=dict(self.keyboard.binding), focus=before, profile=profile,
                 mode=protocol.mode_observation(response), nativeObservation=dict(response), sourceQualified=False)
+            if _ready is not None:
+                profile_key=json.dumps(dict(source=result['source'],focus=result['focus'],profile=result['profile']),
+                    sort_keys=True,ensure_ascii=True,allow_nan=False,separators=(',',':'))
+                need(len(profile_key.encode('ascii'))<=4096,8)
+                if _ready['profile']is None:_ready['profile']=profile_key
+                else:need(profile_key==_ready['profile'],10)
         except BaseException as error:
             if type(error) is TsfProfileError: _observe(observation, failureCode=error.code)
             primary = error

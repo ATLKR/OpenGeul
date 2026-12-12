@@ -692,6 +692,14 @@ class MicrosoftKoreanTsfIme:
         self.records.append({'operation':'active-Microsoft-TSF-profile',**row})
         return row
 
+    def current_mode_ready_profile(self):
+        row=self.attestor.current_mode_ready_profile()
+        self.records.append({'operation':'active-Microsoft-TSF-profile',**row})
+        return row
+
+    def current_mode_readiness_packet(self):
+        return self.attestor.current_mode_readiness_packet()
+
     def select_installed_profile(self):
         candidates=[layout for layout in self.keyboard.layouts()
             if type(layout) is int and 0<layout<2**64 and layout&0xffff==0x0412]

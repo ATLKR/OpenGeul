@@ -37,7 +37,8 @@ class ReconfigurationTests(unittest.TestCase):
             prepare=lambda:None, open=lambda path:calls.append(('open',path)))
         class Harness(cases.NativeImeCases):
             def _ime_receipt(self,name,value):calls.append(('receipt',name,value))
-            def _ime_profile_call(self,ime,phase):
+            def _ime_profile_call(self,ime,phase,*,current_mode_ready=False):
+                assert type(current_mode_ready)is bool and current_mode_ready==(phase==2 and state['transitioned'])
                 calls.append(('profile',phase))
                 observed=mode(state['native'])
                 if state['transitioned'] and changes:observed.update(changes)

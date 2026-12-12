@@ -370,7 +370,7 @@ class FilenameIdentityInverseTests(unittest.TestCase):
             'native_document_policy.py':'22586b98854f4a174008a93f6481cf34f36278e598e7863251971adddd3417f3'}
         self.assertEqual(set(expected),set(ledger.FILENAME_POINT_FOREGROUND_INVERSE))
         for name,digest in expected.items():
-            raw=(ROOT/'e2e'/name).read_bytes();row=ledger.FILENAME_POINT_FOREGROUND_INVERSE[name]
+            raw=ledger.without_reviewed_filename_point_failure_delta(name,(ROOT/'e2e'/name).read_bytes());row=ledger.FILENAME_POINT_FOREGROUND_INVERSE[name]
             self.assertEqual(hashlib.sha256(raw).hexdigest(),row['afterSha256'])
             restored=ledger.without_reviewed_filename_point_foreground(name,raw)
             self.assertEqual(hashlib.sha256(restored).hexdigest(),digest)

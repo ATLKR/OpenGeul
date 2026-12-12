@@ -374,6 +374,16 @@ class BoundDocumentWindow:
             return failed
         if (observed_failure('hitMatchesChild', hit != child)
                 or observed_failure('foregroundMatchesDialog', foreground != row['hwnd'])):
+            # BEGIN FILENAME_POINT_FAILURE_HOOK_V1
+            try:
+                from native_document_policy import filename_point_failure_observation
+                point_failure = filename_point_failure_observation(
+                    child, hit, row, foreground, bounds, client_bounds, screen, visible, point)
+                if point_failure is not None:
+                    self.owner._record('filename-point-failure-numeric', point_failure)
+            except BaseException:
+                pass
+            # END FILENAME_POINT_FAILURE_HOOK_V1
             raise AssertionError('Native filename screen point or foreground is outside the exact owned Edit')
         try:
             if _numeric is not None: _numeric['stageCode'] = 7

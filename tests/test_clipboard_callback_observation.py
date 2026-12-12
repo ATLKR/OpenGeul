@@ -1827,7 +1827,57 @@ FILENAME_POINT_FOREGROUND_INVERSE = {'native_document_windows.py': {'beforeBytes
                                                          "                'foregroundMatchesDialog': "
                                                          'foreground}\n']}]}}
 
+# BEGIN REVIEWED_FILENAME_POINT_FAILURE_DELTA_V1
+FILENAME_POINT_FAILURE_DELTA_INVERSE = {'native_document_policy.py': {'afterBytes': 23147,
+                               'afterSha256': 'dcf8524668a96dc73217d40ae33997b9973f3801bbfaa42cc2b7c11f52f6bf5b',
+                               'beforeBytes': 19741,
+                               'beforeSha256': 'c97769f7ea5eb4bb9f94ba294243707511b36873983e5bc5928e921e66c9d572',
+                               'begin': '\n# BEGIN FILENAME_POINT_FAILURE_POLICY_V1\n',
+                               'blockBytes': 3406,
+                               'blockSha256': 'd19c1189f3dfe0ce6a4649030443c9bcb5f8ce7b43d2a003c33d5d210fba161b',
+                               'end': '# END FILENAME_POINT_FAILURE_POLICY_V1\n'},
+ 'native_document_windows.py': {'afterBytes': 35948,
+                                'afterSha256': '8d1f9d93175ca576a9aa5461dae57a837043dced4bf3f5520f19c12173bba76a',
+                                'beforeBytes': 35392,
+                                'beforeSha256': '44e6a1da5f4e55fd22c4c9821fddda8ac4b502435c663c4206b15706293844cb',
+                                'begin': '            # BEGIN FILENAME_POINT_FAILURE_HOOK_V1\n',
+                                'blockBytes': 556,
+                                'blockSha256': '3747cff251d19891b60e28d14cd5864c64a8ec3bfab72a44ebe282da91666a79',
+                                'end': '            # END FILENAME_POINT_FAILURE_HOOK_V1\n'}}
+
+def without_reviewed_filename_point_failure_delta(name, raw):
+    """Strict new postimage only; markerless history is not a new-delta proof."""
+    if name not in FILENAME_POINT_FAILURE_DELTA_INVERSE:
+        return raw
+    row = FILENAME_POINT_FAILURE_DELTA_INVERSE[name]
+    if (type(raw) is not bytes or len(raw) != row['afterBytes']
+            or hashlib.sha256(raw).hexdigest() != row['afterSha256']):
+        raise ValueError('Reviewed filename point diagnostic postimage differs')
+    begin, end = row['begin'].encode('utf-8'), row['end'].encode('utf-8')
+    if raw.count(begin) != 1 or raw.count(end) != 1:
+        raise ValueError('Reviewed filename point diagnostic markers differ')
+    first = raw.index(begin); last = raw.index(end, first) + len(end)
+    observed = raw[first:last]
+    if len(observed) != row['blockBytes'] or hashlib.sha256(observed).hexdigest() != row['blockSha256']:
+        raise ValueError('Reviewed filename point diagnostic block differs')
+    restored = raw[:first] + raw[last:]
+    if len(restored) != row['beforeBytes'] or hashlib.sha256(restored).hexdigest() != row['beforeSha256']:
+        raise ValueError('Reviewed filename point diagnostic Git8a bytes differ')
+    return restored
+
+def _normalize_reviewed_filename_point_failure_delta(name, raw):
+    if name not in FILENAME_POINT_FAILURE_DELTA_INVERSE:
+        return raw
+    row = FILENAME_POINT_FAILURE_DELTA_INVERSE[name]
+    # Markerless input remains subject to every old exact pre/postimage hash.
+    # In particular the bare Git8a image never counts as a new diagnostic proof.
+    if type(raw) is bytes and row['begin'].encode('utf-8') not in raw and row['end'].encode('utf-8') not in raw:
+        return raw
+    return without_reviewed_filename_point_failure_delta(name, raw)
+# END REVIEWED_FILENAME_POINT_FAILURE_DELTA_V1
+
 def without_reviewed_filename_point_foreground(name, raw):
+    raw = _normalize_reviewed_filename_point_failure_delta(name, raw)
     if name not in FILENAME_POINT_FOREGROUND_INVERSE:
         return raw
     row = FILENAME_POINT_FOREGROUND_INVERSE[name]

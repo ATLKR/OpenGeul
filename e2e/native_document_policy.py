@@ -355,3 +355,59 @@ def focus_map_failure_observation(page_key, rows, read_count, evaluation_complet
     record.update(countsKnown=True, unknown=0, unknownCode=0, targetFocused=target,
                   focusedCount=focused_count, otherFocusedCount=focused_count - (1 if target else 0))
     return record
+
+# BEGIN FILENAME_POINT_FAILURE_POLICY_V1
+def filename_point_failure_observation(child, hit, dialog, foreground,
+        bounds, client_bounds, screen, visible, point):
+    """Only already-read point/window facts. No native reads or input authority.
+
+    Bit order: hwnd,pid,tid,cls,visible,enabled,root,owners. -1 means unknown.
+    Foreground equality uses an already-read value, not predicate-execution proof.
+    """
+    fields=('hwnd','pid','tid','cls','visible','enabled','root','owners')
+    rows=(child,hit,dialog)
+    if any(type(row)is not dict or len(row)>16 for row in rows):return None
+    if any(type(key)is not str for row in rows for key in row):return None
+    def window_field(row,key):
+        value=row.get(key)
+        if key in('hwnd','root'):
+            return value if type(value)is int and 0<value<2**64 else None
+        if key in('pid','tid'):
+            return value if type(value)is int and 0<value<2**32 else None
+        if key=='cls':return value if type(value)is str and 0<len(value)<=128 else None
+        if key in('visible','enabled'):return value if type(value)is bool else None
+        if key=='owners':
+            if (type(value)is list and len(value)<=8
+                    and all(type(n)is int and 0<n<2**64 for n in value)
+                    and len(set(value))==len(value)):return tuple(value)
+        return None
+    def equal(a,b):return -1 if a is None or b is None else int(a==b)
+    def rectangle(values):
+        if (type(values)not in(list,tuple)or len(values)!=4
+                or any(type(n)is not int or not -2**31<=n<2**31 for n in values)
+                or values[2]<=values[0]or values[3]<=values[1]):return None
+        return list(values)
+    boxes=[rectangle(value)for value in(bounds,client_bounds,screen,visible)]
+    if any(value is None for value in boxes):return None
+    b,c,s,v=boxes
+    if v!=[max(b[0],s[0]),max(b[1],s[1]),min(b[2],s[2]),min(b[3],s[3])]:return None
+    if (type(point)not in(list,tuple)or len(point)!=2
+            or any(type(n)is not int or not -2**31<=n<2**31 for n in point)
+            or list(point)!=[(v[0]+v[2])//2,(v[1]+v[3])//2]):return None
+    observed=[[window_field(row,key)for key in fields]for row in rows]
+    states=[equal(a,b)for a,b in zip(observed[0],observed[1])]
+    known=sum(1<<i for i,state in enumerate(states)if state!=-1)
+    different=sum(1<<i for i,state in enumerate(states)if state==0)
+    classes=('Edit','ComboBox','#32770','Tauri Window','Chrome_WidgetWin_1')
+    class_codes=[classes.index(row[3])+1 if row[3]in classes else 0 for row in observed]
+    current_foreground=foreground if type(foreground)is int and 0<foreground<2**64 else None
+    return {'schemaVersion':1,'diagnosticOnly':1,'sourceQualified':0,'acceptanceEligible':0,
+        'alreadyReadScopeCode':1,'observationAtomic':0,'sameGenerationKnown':0,
+        'originalForegroundPredicateEvaluationKnown':0,'knownFieldMask':known,
+        'differentFieldMask':different,'fieldEqualStates':states,
+        'rowFieldSetsExact':[int(set(row)==set(fields))for row in rows],
+        'classRoleCodes':class_codes,
+        'hitDialogEqualStates':[equal(observed[1][i],observed[2][i])for i in(0,1,2,6,7)],
+        'alreadyReadForegroundEqualsDialog':equal(current_foreground,observed[2][0]),
+        'bounds':b,'clientBounds':c,'screenBounds':s,'visibleBounds':v,'point':list(point)}
+# END FILENAME_POINT_FAILURE_POLICY_V1

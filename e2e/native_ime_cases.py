@@ -33,8 +33,9 @@ class NativeImeCases:
         if len(data)>128*1024:raise AssertionError('Actual IME receipt exceeds its byte bound')
         (self.folder/name).write_bytes(data)
 
-    def _ime_profile_call(self,ime,phase):
+    def _ime_profile_call(self,ime,phase,*,current_mode_ready=False):
         if type(phase) is not int or phase not in (1,2):raise ValueError('Unknown fixed IME profile phase')
+        if type(current_mode_ready)is not bool or current_mode_ready and (phase!=2 or type(ime)is not MicrosoftKoreanTsfIme):raise ValueError('Invalid native current-mode readiness selection')
         token=object();prepared=False;tsf_prepared=False
         try:ime._profile_observation=(token,None);prepared=True
         except BaseException:pass
@@ -43,7 +44,7 @@ class NativeImeCases:
                 ime.begin_profile_observation(token,phase);tsf_prepared=True
         except BaseException:pass
         try:
-            return ime.select_installed_profile() if phase==1 else ime.active_profile()
+            return ime.current_mode_ready_profile() if current_mode_ready else ime.select_installed_profile() if phase==1 else ime.active_profile()
         except BaseException:
             try:
                 if tsf_prepared:
@@ -173,7 +174,14 @@ class NativeImeCases:
         # Actual document replacement must preserve the held input HWND/thread/
         # layout and app ancestry used for the real initial-mode observation.
         if after!=held_focus:raise AssertionError('Held keyboard target changed after scratch probe/document load')
-        after_profile=self._ime_profile_call(ime,2)
+        try:
+            after_profile=self._ime_profile_call(ime,2,current_mode_ready=True)
+        finally:
+            try:
+                raw=ime.current_mode_readiness_packet()
+                if type(raw)is not bytes or not 0<len(raw)<=4096:raise ValueError()
+                with (self.folder/(label+'-mode-readiness.numeric.json')).open('xb') as stream:stream.write(raw)
+            except BaseException:pass
         if after_profile['profile']!=active['profile']:
             raise AssertionError('Actual Microsoft profile changed after scratch probe/document load')
         # The scratch result proves those physical keys, not the mode after a
