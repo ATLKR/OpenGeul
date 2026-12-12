@@ -1454,6 +1454,8 @@ def observe_native_view(api,process,document,record,*,module,preview,menu_visibl
                 classification=row.get('shellMenuClassification') if type(row) is dict else None
                 code=classification.get('errorCode') if type(classification) is dict else None
                 if type(code) is int and 1<=code<=7:value['shellMenuFailureCode']=code
+                if type(code) is int and code==5 and 'pointFailure' in classification:
+                    value['shellMenuPointFailure']=classification['pointFailure']
                 raise
             budget()
             continuity()
@@ -2319,6 +2321,9 @@ class NativeMenuProbe(NativeControlProbe):
                 if pending_msaa_hit() is not None:return True
             return False
         except BaseException:return True
+    # Each COM operation owns its deadline checks and failure record.
+    # Wrapping this Python builder in another _call would set both provider
+    # timeouts twice and overwrite the failing typed operation with code 0.
     def _condition(self,*,control_type,name=None):
         kinds={'MenuBar':50010,'MenuItem':50011,'Text':50020,'Button':50000,'ToolBar':50021}
         assert control_type in kinds and (name is None or type(name) is str and len(name)<=256)
@@ -2769,7 +2774,7 @@ class NativeMenuProbe(NativeControlProbe):
             sink=getattr(self,'_diagnostic_sink',None)
             (sink if isinstance(sink,dict) else self.interop)['menuDiscovery']=row
         except Exception:row=None
-        condition=self._call(lambda:self.uia.build_condition(control_type='MenuItem'))
+        condition=self.uia.build_condition(control_type='MenuItem')
         # One cache per source-menu scan. Keep full COM elements, and only
         # batch role and visibility. Hidden labels are never requested.
         cached=(getattr(self,'_native_point_profile_version',1)==4
@@ -2824,7 +2829,7 @@ class NativeMenuProbe(NativeControlProbe):
             sink=getattr(self,'_diagnostic_sink',None)
             (sink if isinstance(sink,dict) else self.interop)['menuDiscovery']=row
         except Exception:row=None
-        condition=self._call(lambda:self.uia.build_condition(control_type='MenuBar'))
+        condition=self.uia.build_condition(control_type='MenuBar')
         found=self._uia_call(2,root.FindAll,self.uia.tree_scope['descendants'],condition)
         count=int(self._uia_call(17,lambda:found.Length));assert 0<=count<=8
         if row is not None:row.update(candidateCount=count,observedMask=1)
@@ -3533,9 +3538,24 @@ class NativeMenuProbe(NativeControlProbe):
                 rootStable=True,ownershipBefore=True,ownershipAfter=True,physicalDpiVerified=True,ancestry=chain,barIndex=bar_index)
             result.update(verifiedSystemCount=1,unknownCount=0,errorCode=0,proofs=[proof])
             _require_shell_menus(dict(shellMenuCount=count,shellMenuClassification=result),binding,scope['shellPid'],scope)
-        except BaseException:
+        except BaseException as exc:
             if result['errorCode']==0:result['errorCode']=7
             result.update(verifiedSystemCount=0,unknownCount=count,proofs=[])
+            if result['errorCode']==5:
+                # The outer exclusivity check raises a different assertion. Preserve
+                # only owned locations and numbers from this exact failed call.
+                try:
+                    import numeric_notice
+                    failure=dict(frames=numeric_notice.capture_failure_frames(exc))
+                    call=self.interop.get('lastCall')
+                    if (getattr(self,'_last_call_exception',None) is exc and type(call) is dict
+                            and call.get('failed') is True):
+                        for key in ('apiCode','phaseCode','providerStep','hresult'):
+                            if type(call.get(key)) is int:failure[key]=call[key]
+                        requested=call.get('providerBudget',{}).get('requestedMs')
+                        if type(requested) is int:failure['requestedMs']=requested
+                    result['pointFailure']=failure
+                except BaseException:pass
         return result
     def snapshot(self,binding,target,*,_first_save=None,_command_popup=None):
         if _first_save is not None:
@@ -3594,7 +3614,7 @@ class NativeMenuProbe(NativeControlProbe):
         focused,matched=(self._focused_menu(chain,file_index,bar_index) if target!='file' and not _menu_key_owner(gui,popup,child) and file_index is not None and bar_index is not None else ([],False))
         fg=self.window_snapshot(self.foreground())
         shell=self._root(doc)
-        condition=self._call(lambda:self.uia.build_condition(control_type='MenuBar'))
+        condition=self.uia.build_condition(control_type='MenuBar')
         bars=self._call(shell.FindAll,self.uia.tree_scope['descendants'],condition)
         count=int(self._call(lambda:bars.Length));assert 0<=count<=64
         duplicates=0;shell_samples=[]
@@ -3629,7 +3649,7 @@ class NativeMenuProbe(NativeControlProbe):
         peer_identity=_getter_call_site(self,13,self._chrome,root)
         assert (peer_identity['pid'],peer_identity['nativeHwnd'])==(binding['officePid'],binding['child']), 'Native view UIA root is outside the original peer'
         editor=self.editor_snapshot(binding)
-        condition=self._call(lambda:self.uia.build_condition(control_type='MenuBar'))
+        condition=self.uia.build_condition(control_type='MenuBar')
         native_anchors=[]
         def menu_count(parent,pid):
             found=self._call(parent.FindAll,self.uia.tree_scope['descendants'],condition)
@@ -3657,7 +3677,7 @@ class NativeMenuProbe(NativeControlProbe):
                 if visible and len(shell_samples)<2:shell_samples.append((index,bar,owner))
         indicators=[];held=[]
         for label in ('미리보기 닫기','Close Preview'):
-            condition=self._call(lambda:self.uia.build_condition(control_type='Button',name=label))
+            condition=self.uia.build_condition(control_type='Button',name=label)
             found=self._call(root.FindAll,self.uia.tree_scope['descendants'],condition)
             count=int(self._call(lambda:found.Length));assert 0<=count<=2
             for index in range(count):

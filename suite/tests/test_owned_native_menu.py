@@ -671,6 +671,46 @@ class OwnedNativeMenuTests(unittest.TestCase):
                     elif mode=='fresh':proof['freshPointBarEqualsRetained']=False
                 with self.assertRaises((AssertionError,KeyError)):m.require_native_menu_action(value,77,11,'save')
 
+    def test_view_system_point_keeps_original_failed_call_numbers_without_input(self):
+        import json,numeric_notice
+        for mode in ('provider','ancestry','observer-error'):
+            with self.subTest(mode=mode):
+                m,a,p,r,c,b,_=self.system_bar_fixture()
+                m.click_native_menu_action(a,p,11,r,'save',probe=b.probe,clock=c)
+                r.update(module='writer',officeCreationTime=200,nativeArchiveGeneration=dict(pid=88,creationTime=200,image=b.native.engine['image']))
+                m,a,p,r,c,b,calls=self.system_bar_fixture('pane' if mode=='ancestry' else None,base=(m,a,p,r,c,b))
+                c.now=2.;b.probe.deadline=7.;b.probe.user.GetPropW=lambda *_:1
+                b.probe.provider_client=b.probe.uia.iuia
+                class COMError(Exception):
+                    hresult=-2147467259
+                    def __str__(self):raise AssertionError('No provider strings')
+                def failed(*args):
+                    calls.append('failed-call')
+                    raise COMError('SYNTHETIC PRIVATE')
+                if mode!='ancestry':b.probe.uia.iuia.CompareElements=failed
+                capture=numeric_notice.capture_failure_frames
+                def frames(exc):
+                    if mode=='observer-error' and isinstance(exc,COMError):raise RuntimeError
+                    return capture(exc)
+                with patch.object(numeric_notice,'capture_failure_frames',frames),self.assertRaises(AssertionError):
+                    m.observe_native_view(a,p,11,r,module='writer',preview=False,probe=b.probe,clock=c,pause=c.pause)
+                value=r['nativeViewObservations'][-1]
+                self.assertEqual(value['shellMenuFailureCode'],5)
+                self.assertFalse(value['success']);self.assertEqual(value['inputCallAttempts'],0)
+                self.assertTrue(value['engineHandleReleased']);self.assertTrue(value['dpiScope']['restored'])
+                self.assertNotIn('SYNTHETIC PRIVATE',json.dumps(value))
+                self.assertEqual(calls.count('failed-call'),int(mode!='ancestry'))
+                if mode=='observer-error':
+                    self.assertNotIn('shellMenuPointFailure',value)
+                    continue
+                failure=value['shellMenuPointFailure']
+                self.assertTrue(numeric_notice.validate_failure_frames(failure['frames']))
+                if mode=='ancestry':
+                    self.assertEqual(set(failure),{'frames'})
+                    continue
+                self.assertEqual((failure['apiCode'],failure['phaseCode'],failure['providerStep'],failure['hresult']),(5,2,4,-2147467259))
+                self.assertTrue(1<=failure['requestedMs']<=1250)
+
     def test_view_uses_its_fresh_scope_and_identical_os_point_rule(self):
         m,a,p,r,c,b,_=self.system_bar_fixture()
         origin=m.click_native_menu_action(a,p,11,r,'save',probe=b.probe,clock=c)
@@ -918,6 +958,63 @@ class OwnedNativeMenuTests(unittest.TestCase):
                 self.assertEqual(row,dict(schemaVersion=1,queryKindCode=kind,targetCode=1,candidateCount=0,
                     examinedCount=0,visibleCount=0,matchedCount=0,observedMask=9,scanComplete=1,rejectCode=kind))
                 self.assertEqual(calls,[13,2,17]);self.assertEqual(b.native.calls,[])
+
+    def test_menu_condition_has_one_timeout_setup_per_actual_uia_call(self):
+        for kind in ('MenuBar','MenuItem'):
+            with self.subTest(kind=kind):
+                m,_,_,_,_,b=self.real_chrome_fixture();p=b.probe
+                p.provider_client=p.uia.iuia
+                b.find=lambda *args:NS(Length=0)
+                with self.assertRaises(m.NativeMenuPending):
+                    if kind=='MenuBar':p._discover_bar(b.Node('peer'))
+                    else:p._find_labels(b.Node('file'),m.LABELS['new'])
+                totals=p.interop['callTotals']
+                # CreatePropertyCondition, FindAll and collection Length.
+                self.assertEqual(totals['providerSetup']['completedCount'],3)
+                self.assertEqual({row['code']:row['completedCount'] for row in totals['apiCalls']},
+                                 {13:1,2:1,17:1})
+                self.assertEqual([step['completedCount'] for step in totals['providerSteps']],[3]*4)
+                self.assertEqual(b.native.calls,[])
+
+    def test_failed_condition_preserves_typed_call_and_original_budget(self):
+        class COMError(Exception):
+            hresult=-2147024809
+            def __str__(self):raise AssertionError('Do not consume COM messages')
+        for kind in ('MenuBar','MenuItem'):
+            with self.subTest(kind=kind):
+                m,_,_,_,clock,b=self.real_chrome_fixture();p=b.probe
+                p.provider_client=p.uia.iuia
+                failure=COMError();calls=[]
+                def fail(*args):
+                    calls.append(args)
+                    raise failure
+                p.provider_client.CreatePropertyCondition=fail
+                b.find=lambda *args:self.fail('Cannot enumerate after a condition failure')
+                with self.assertRaises(COMError) as caught:
+                    if kind=='MenuBar':p._discover_bar(b.Node('peer'))
+                    else:p._find_labels(b.Node('file'),m.LABELS['new'])
+                self.assertIs(caught.exception,failure)
+                self.assertEqual(calls,[(30003,50010 if kind=='MenuBar' else 50011)])
+                p.capture_primary_failure(failure)
+                call=p.interop['primaryFailureCall']
+                self.assertTrue(p.interop['primaryFailureFromApi'])
+                self.assertEqual((call['apiCode'],call['phaseCode'],call['hresult']),(13,2,failure.hresult))
+                self.assertEqual(call['providerBudget']['verifiedMask'],3)
+                self.assertEqual(call['providerBudget']['setupComplete'],1)
+                self.assertEqual(p.deadline,clock()+5)
+                self.assertEqual(b.native.calls,[])
+
+    def test_expired_condition_cannot_reach_com_or_enumeration(self):
+        m,_,_,_,clock,b=self.real_chrome_fixture();p=b.probe
+        p.provider_client=p.uia.iuia
+        p.provider_client.CreatePropertyCondition=lambda *args:self.fail('Late condition')
+        b.find=lambda *args:self.fail('Late scan')
+        clock.now=p.deadline
+        with self.assertRaisesRegex(AssertionError,'query deadline expired'):
+            p._find_labels(b.Node('file'),m.LABELS['new'])
+        self.assertEqual(p.interop['lastCall']['apiCode'],13)
+        self.assertFalse(p.interop['lastCall']['calleeEntered'])
+        self.assertEqual(b.native.calls,[])
 
     def test_menu_discovery_preserves_actual_selected_objects_on_normal_completion(self):
         for kind in (1,2):

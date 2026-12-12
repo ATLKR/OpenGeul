@@ -15,8 +15,19 @@ sys.path[:0]=[str(REPO/'suite/tests'),str(REPO/'suite/e2e'),str(REPO)]
 import test_owned_native_menu as original
 
 
+def restore_condition_wrappers(test,source):
+    """Restore exactly the five outer Python wrappers, keeping typed COM calls pinned."""
+    for params,count in (("control_type='MenuItem'",1),("control_type='MenuBar'",3),
+                         ("control_type='Button',name=label",1)):
+        direct=f"condition=self.uia.build_condition({params})"
+        test.assertEqual(source.count(direct),count)
+        source=source.replace(direct,f"condition=self._call(lambda:self.uia.build_condition({params}))")
+    return source
+
+
 def without_first_popup_observation(test,source):
     """Check the exact optional wait before applying the original guard pins."""
+    source=restore_condition_wrappers(test,source)
     for begin,end,digest in (
             ('    def wait_for_popup(self,binding):\n','    def enter(self,probe,binding,target):\n',
              '010df9f0c9758330b6023203930708759ff8c87555959e9af7f16b62bbb7e932'),
@@ -242,6 +253,27 @@ def without_source_primary_capture(tree):
 
 
 class FocusedBoundaryTests(unittest.TestCase):
+    def test_condition_setup_inverse_keeps_the_original_typed_calls_and_five_sites(self):
+        source=(BASE/'suite/e2e/owned_native_menu.py').read_text(encoding='utf-8')
+        restored=restore_condition_wrappers(self,source)
+        # _find_labels and snapshot remain covered by the original ledger below.
+        expected={
+            '_condition':'e25462b8652247d79aa83adf2a089667a98eb241453ead31af94d9e7514c644a',
+            '_discover_bar':'48a14461c2b499fe7a5e915f0a54a7acdad29c3f70c0bbbb29180b230ae46b15',
+            'view_snapshot':'078c885d5403bc8c9b4ea2063ff5ffe3ece4403e0ee9a3b7a7dcef4c5e06edc3'}
+        probe,=[node for node in ast.parse(restored).body
+                if isinstance(node,ast.ClassDef) and node.name=='NativeMenuProbe']
+        actual=[node for node in probe.body if isinstance(node,ast.FunctionDef) and node.name in expected]
+        self.assertEqual(len(actual),len(expected))
+        self.assertEqual({node.name:hashlib.sha256(ast.get_source_segment(restored,node).encode()).hexdigest()
+                          for node in actual},expected)
+        for params in ("control_type='MenuItem'","control_type='MenuBar'","control_type='Button',name=label"):
+            direct=f'condition=self.uia.build_condition({params})'
+            for change in ('',direct+';'+direct,direct.replace('self.uia.','self.')):
+                with self.assertRaises(AssertionError):
+                    restore_condition_wrappers(self,source.replace(direct,change,1))
+
+
     def test_source_primary_inverse_rejects_unreviewed_helper_guard_and_capture_context(self):
         source=(BASE/'suite/e2e/owned_native_menu.py').read_text()
         original_tree=ast.parse(source)
