@@ -275,6 +275,11 @@ def _without_direct_factory_control(normal):
         raise ValueError('Independent direct-factory observation exact bytes differ')
     start = normal.index(DIRECT_FACTORY_CONTROL_START)
     prefix, block = normal[:start], normal[start:]
+    # The single supplemental path is removed before checking the complete V1 block.
+    file_line = '          .work/suite-engine-factory-direct/runtime-public/writer-file.numeric.json\n'
+    if block.count(file_line) != 1 or hashlib.sha256(block.encode()).hexdigest() != 'b9a57529e905a2761a6a055db7383db994cc2372f72eb5611885c4fc5ae478b7':
+        raise ValueError('Independent direct-factory observation exact bytes differ')
+    block = block.replace(file_line, '', 1)
     if (not prefix.endswith('\n\n') or
             prefix.rfind('    - name:') != prefix.index(DIRECT_FACTORY_CONTROL_BEFORE) or
             hashlib.sha256(prefix[prefix.index(FACTORY_MENU_OBSERVATION_START):-1].encode()).hexdigest() != FACTORY_MENU_OBSERVATION_SHA256 or

@@ -1,5 +1,7 @@
 """Direct-core original factory control. Diagnostic authority is zero."""
 import argparse
+from io import BytesIO
+from zipfile import ZipFile, ZipInfo
 import ast
 import contextlib
 import copy
@@ -228,13 +230,19 @@ def verify_root_files(root):
     require(_context is not None and Path(root).resolve()==_context.root.resolve(),15)
     return _context.verify_helpers()
 
-def factory_rpc(engine,code):
-    require(type(code)is int and code in CASES and _context is not None,20)
+def _verified_loader(engine):
+    require(_context is not None,20)
     _context.factory_method_ast()
     module=_context.load_file('engine_smoke',_context.root/'suite/e2e/engine_smoke.py')
     engine_type,method,body,factories=_context.factory_callables['engine_smoke']
     require(type(engine)is module.Engine is engine_type and engine.load.__func__ is method
         and module.Engine.load is method and method.__code__ is body and module.FACTORIES==factories,15)
+    return method,factories
+
+
+def factory_rpc(engine,code):
+    require(type(code)is int and code in CASES and _context is not None,20)
+    method,factories=_verified_loader(engine)
     return method(engine,factories[{1:'writer',4:'draw',5:'math'}[code]])
 
 class Rejected(Exception):
@@ -479,16 +487,283 @@ def validate_report(report):
     return report
 
 
+def writer_sample():
+    """A single unformatted paragraph with no external resources."""
+    target = BytesIO()
+    media = 'application/vnd.oasis.opendocument.text'
+    manifest = ('<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">'
+                f'<manifest:file-entry manifest:full-path="/" manifest:media-type="{media}"/>'
+                '<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>'
+                '</manifest:manifest>')
+    body = ('<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+            'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.2">'
+            '<office:body><office:text><text:p>Engine-OpenGeul-writer 한글</text:p>'
+            '</office:text></office:body></office:document-content>')
+    with ZipFile(target, 'w') as z:
+        for name, value in (('mimetype',media),('META-INF/manifest.xml',manifest),('content.xml',body)):
+            entry = ZipInfo(name)
+            entry.create_system = 0
+            z.writestr(entry, value.encode('utf-8'))
+    return target.getvalue()
+
+
+def _writer_input():
+    return OUTPUT_ROOT / 'runtime-private' / 'writer-file' / 'probe.odt'
+
+
+def _verify_writer_input():
+    require(_context is not None, 15)
+    # No caller-supplied path or bytes. Never open the stock runner's files.
+    path = _writer_input()
+    raw = _context._read(path, 1024)
+    require(raw == writer_sample() and hashlib.sha256(raw).hexdigest() ==
+            '7e7281df8ff7250353e2aeb551b4346e81a0aed4bbf951d171b1ef43beb32b73', 15)
+    return path
+
+
+def writer_file_rpc(engine, entered):
+    method, _ = _verified_loader(engine)
+    url = _verify_writer_input().as_uri()
+    entered()  # Engine.load entry only. No claim of an observed UNO dispatch.
+    return method(engine, url)
+
+
+def _trial_row():
+    return dict(schemaVersion=1, kindCode=35, diagnosticOnly=1, authority=0,
+                acceptanceEligible=0, observationComplete=0, contained=0, fileVerified=0,
+                ownerBefore=0, rpcAttempted=0, documentReturned=0, rpcErrorCode=0,
+                ownerAfter=0, contentMatched=0, closed=0, errorCode=0, closeErrorCode=0,
+                cleanupErrorCode=0, engineRetired=0, engineGraceful=0, engineErrorsKnown=0,
+                engineErrorCount=0, inputUnchanged=0)
+
+
+def _trial_complete(row):
+    if not all(row[k] == 1 for k in ('contained', 'fileVerified', 'ownerBefore', 'rpcAttempted',
+                                      'engineRetired', 'engineGraceful', 'engineErrorsKnown', 'inputUnchanged')):
+        return False
+    if any(row[k] for k in ('errorCode', 'closeErrorCode', 'cleanupErrorCode', 'engineErrorCount')):
+        return False
+    if row['documentReturned']:
+        return not row['rpcErrorCode'] and row['ownerAfter'] == row['contentMatched'] == row['closed'] == 1
+    return row['rpcErrorCode'] in (1, 2, 3, 4) and not any(
+        row[k] for k in ('ownerAfter', 'contentMatched', 'closed'))
+
+
+def _validate_trial(row):
+    template = _trial_row()
+    require(type(row) is dict and row.keys() == template.keys())
+    for key, value in row.items():
+        require(type(value) is int)
+        if key in ('schemaVersion','kindCode','diagnosticOnly','authority','acceptanceEligible'):
+            require(value == template[key])
+        elif key == 'engineErrorCount':
+            require(0 <= value <= 64 and (not value or row['engineErrorsKnown'] == 1))
+        elif key.endswith('ErrorCode') or key == 'errorCode':
+            require(value in (*range(22), 99))
+        else:
+            require(value in (0, 1))
+    require(row['contentMatched'] <= row['ownerAfter'] <= row['documentReturned'] <=
+            row['rpcAttempted'] <= row['ownerBefore'] <= row['fileVerified'] <= row['contained'])
+    require(row['closed'] <= row['documentReturned'] and row['inputUnchanged'] <= row['fileVerified'])
+    require(not row['rpcErrorCode'] or (row['rpcAttempted'] and not row['documentReturned']))
+    require(row['observationComplete'] == int(_trial_complete(row)))
+    return row
+
+
+def writer_file_trial(engine, backend, *, check, containment):
+    """One separate actor using the original load contract and a fixed file URI."""
+    row = _trial_row()
+    document = None
+    path = _writer_input()
+    try:
+        check()
+        require(containment() is True, 21)
+        row['contained'] = 1
+        _context._plain(path.parent)
+        with path.open('xb') as stream:
+            stream.write(writer_sample())
+        _verify_writer_input()
+        row['fileVerified'] = 1
+        check()
+        engine.start()
+        check()
+        engine.acquire_fixture_lifetime()
+        check()
+        original = backend.owner(engine)
+        check()
+        backend.owner(engine, original)
+        check()
+        def entered():
+            check()
+            row['rpcAttempted'] = 1
+        row['ownerBefore'] = 1
+        try:
+            document = writer_file_rpc(engine, entered)
+        except BaseException as error:
+            if not row['rpcAttempted']:
+                raise
+            row['rpcErrorCode'] = error_code(backend, error) or 99
+        else:
+            require(document is not None, 11)
+            row['documentReturned'] = 1
+            check()
+            backend.owner(engine, original)
+            check()
+            row['ownerAfter'] = 1
+            require(document.supportsService('com.sun.star.text.TextDocument') is True, 11)
+            check()
+            require(document.getText().getString() == 'Engine-OpenGeul-writer 한글', 11)
+            check()
+            backend.owner(engine, original)
+            check()
+            row['contentMatched'] = 1
+    except BaseException as error:
+        row['errorCode'] = error_code(backend, error) or 99
+    finally:
+        if document is not None:
+            try:
+                engine.close_document(document)
+                row['closed'] = 1
+            except BaseException as error:
+                row['closeErrorCode'] = error_code(backend, error) or 99
+        try:
+            engine.cleanup()
+            row['engineRetired'] = backend.retired_engine(engine)
+            proof = engine.cleanup_evidence
+            row['engineGraceful'] = int(proof.get('gracefulQualified') is True)
+            errors = proof.get('errors')
+            require(type(errors) is list and len(errors) <= 64 and all(type(e) is dict for e in errors), 18)
+            row.update(engineErrorsKnown=1, engineErrorCount=len(errors))
+            if errors:
+                row['cleanupErrorCode'] = backend.error_type_code(errors[0].get('type')) or 99
+            elif not row['engineGraceful']:
+                row['cleanupErrorCode'] = 18
+        except BaseException as error:
+            row['cleanupErrorCode'] = error_code(backend, error) or 99
+        if row['fileVerified']:
+            try:
+                _verify_writer_input()
+                row['inputUnchanged'] = 1
+            except Exception:
+                pass
+    row['observationComplete'] = int(_trial_complete(row))
+    return _validate_trial(row)
+
+
+def writer_file_eligible(report):
+    # Only after all original actors completed, with a retained engine match
+    # for Writer's factory RPC failure. Never use this as a recovery route.
+    if not validate_report(report)['observationCompleted']:
+        return False
+    for row, actor in zip(report['cases'], report['actors']):
+        if not (row['operationCode'] == 8 and row['immediateJobMatched'] == row['engineRetired'] == 1
+                and row['generationBeforeMask'] == 1 and row['emissionFault'] == row['ownerErrorCode'] == 0
+                and actor['naturalRetirementProved'] == actor['caseRecordFinal'] == 1
+                and actor['handlesReleasedCode'] == actor['deathProvedCode'] == 2
+                and actor['timedOutCode'] == 1 and actor['terminationRequested'] == 0
+                and actor['errorCountKnown'] == actor['exitCodeKnown'] == 1
+                and actor['errorCount'] == actor['exitCode'] == 0):
+            return False
+    first = report['cases'][0]
+    boundary = first['factoryBoundary']
+    return (first['moduleCode'] == 1 and first['primaryErrorCode'] == first['factoryErrorCode'] == 1
+            and first['intentMask'] == first['attemptKnownMask'] == first['attemptedMask'] == 5
+            and first['returnedMask'] == 4 and first['documentReturned'] == 0
+            and boundary['known'] == boundary['selectionCode'] == 1 and boundary['apiCode'] == 3
+            and boundary['originalMatchKnown'] == boundary['originalMatches'] == 1)
+
+
+def compare_writer_file(report, backend, launch, retire, read, check, finalize, *, clock=time.monotonic):
+    require(writer_file_eligible(report), 18)
+    row = dict(schemaVersion=1,kindCode=35,diagnosticOnly=1,authority=0,acceptanceEligible=0,
+               completed=0,actorRetired=0,runtimeRechecked=0,errorCode=0,trial=_trial_row())
+    try:
+        check()
+        end = clock() + CASE_SECONDS
+        actor = launch(1, end-RESERVE_SECONDS, end, writer_file=True)
+        owned = retire(actor, end-RESERVE_SECONDS, end)
+        require(backend.natural_actor(owned), 17)
+        row['actorRetired'] = 1
+        row['trial'] = _validate_trial(read())
+        finalize()
+        row['runtimeRechecked'] = 1
+        require(row['trial']['observationComplete'] == 1, 18)
+        row['completed'] = 1
+    except BaseException as error:
+        row['errorCode'] = error_code(backend, error) or 99
+    return row
+
+
+def check_prior_file(backend, digest, source, run):
+    path = OUTPUT_ROOT / 'runtime-public' / 'receipt.numeric.json'
+    record, raw = backend.read(path)
+    require(type(digest) is str and hashlib.sha256(raw).hexdigest() == digest, 15)
+    require(writer_file_eligible(record) and record['runId'] == run
+            and record['sourceCommitWords'] == [int(source[i:i+8], 16) for i in range(0, 40, 8)], 15)
+
+
+def publish_writer_control(report, backend, digest, launch, retire, check, finalize):
+    if not writer_file_eligible(report):
+        return None
+    public = OUTPUT_ROOT / 'runtime-public'
+    private = OUTPUT_ROOT / 'runtime-private' / 'writer-file'
+
+    def read_trial():
+        return backend.read(private / 'trial.json')[0]
+
+    def bound():
+        check()
+        prior, raw = backend.read(public / 'receipt.numeric.json')
+        require(prior == report and hashlib.sha256(raw).hexdigest() == digest, 15)
+        check()
+
+    def stable():
+        finalize()
+        bound()
+
+    row = compare_writer_file(report, backend, launch, retire, read_trial, bound, stable)
+    row.update(runId=report['runId'], runAttempt=report['runAttempt'],
+               sourceCommitWords=report['sourceCommitWords'],
+               runtimeFingerprintWords=report['runtimeFingerprintWords'],
+               originalSha256Words=[int(digest[i:i+8], 16) for i in range(0, 64, 8)])
+    backend.write(public / 'writer-file.numeric.json', row)
+    return row
+
+
+def publish_controls(report, backend, launch, retire, check, finalize):
+    # Finalize V1 first. V1 authority, cases and exit status refer only to
+    # those three actors. Missing writer-file evidence is always unknown.
+    public = OUTPUT_ROOT / 'runtime-public'
+    digest = backend.write(public / 'receipt.numeric.json', validate_report(report))
+
+    def launch_file(code, action, end, *, writer_file):
+        require(writer_file is True and code == 1, 20)
+        return launch(code, action, end, prior_digest=digest)
+
+    try:
+        publish_writer_control(report, backend, digest, launch_file, retire, check, finalize)
+    except Exception:
+        # A failed exclusive write must not retry or rewrite the V1 receipt.
+        # The independent consumer requires a complete source-bound record.
+        try:
+            print('{"kindCode":35,"diagnosticOnly":1,"authority":0,"completed":0}', flush=True)
+        except OSError:
+            pass
+    return report
+
+
 def child(core,backend,path,digest,nonce):
     require=sys.modules[__name__].require
     require(sys.platform=='win32'and __debug__,21)
     require(path.is_absolute()and path.name=='request.json'and path.parent.parent==OUTPUT_ROOT/'runtime-private'
-        and path.parent.name in('case-1','case-4','case-5'))
+        and path.parent.name in('case-1','case-4','case-5','writer-file'))
     request,raw=backend.read(path)
     require(type(digest)is str and hashlib.sha256(raw).hexdigest()==digest)
-    require(set(request)=={'suite','pins','source','run','moduleCode','deadline','actionDeadline','nonce'})
+    writer_file = path.parent.name == 'writer-file'
+    fields = {'suite','pins','source','run','moduleCode','deadline','actionDeadline','nonce'}
+    require(type(request) is dict and set(request) == (fields | {'priorSha256'} if writer_file else fields))
     code=request['moduleCode'];end=request['deadline'];action=request['actionDeadline']
-    require(type(code)is int and code in CASES and path.parent.name=='case-'+str(code)
+    require(type(code)is int and code in CASES and (code == 1 if writer_file else path.parent.name=='case-'+str(code))
         and type(nonce)is int and 0<nonce<2**128 and type(request['nonce'])is int and request['nonce']==nonce)
     require(type(end)in(int,float)and math.isfinite(end)and type(action)in(int,float)
         and math.isfinite(action)and 0<end-time.monotonic()<=CASE_SECONDS and action==end-RESERVE_SECONDS)
@@ -504,7 +779,13 @@ def child(core,backend,path,digest,nonce):
         require(time.monotonic()<action,13);source_pins();verify_root_files(backend.ROOT)
         require(backend.source_pins()==request['pins'],15)
     from engine_smoke import Engine
-    observe(Engine(suite),code,emit,check=check,backend=backend)
+    if writer_file:
+        check()
+        check_prior_file(backend, request['priorSha256'], SOURCE, request['run'])
+        trial = writer_file_trial(Engine(suite), backend, check=check, containment=backend.immediate_job)
+        backend.write(path.parent / 'trial.json', _validate_trial(trial))
+    else:
+        observe(Engine(suite),code,emit,check=check,backend=backend)
     source_pins();verify_root_files(backend.ROOT)
     require(backend.source_pins()==request['pins'],15)
     return 0
@@ -523,10 +804,15 @@ def controller(core,backend,run):
     def checked():
         require(time.monotonic()<deadline,13);source_pins();verify_root_files(backend.ROOT)
         verify();require(time.monotonic()<deadline,13)
-    def launch(code,action,end):
-        require(end<=deadline,13);folder=work/('case-'+str(code));folder.mkdir()
+    def launch(code,action,end,*,prior_digest=None):
+        writer_file = prior_digest is not None
+        require(end<=deadline,13)
+        require(not writer_file or code == 1, 20)
+        folder=work/('writer-file' if writer_file else 'case-'+str(code));folder.mkdir()
         request=dict(suite=str(binding['suite']),pins=binding['pins'],source=SOURCE,run=run,
             moduleCode=code,deadline=end,actionDeadline=action,nonce=uuid.uuid4().int)
+        if writer_file:
+            request['priorSha256'] = prior_digest
         path=folder/'request.json';digest=backend.write(path,request)
         from calc_failure_actor import ActorProcess
         executable,program,_=binding['python']
@@ -540,8 +826,7 @@ def controller(core,backend,run):
     def finalized():checked();verify_full();require(time.monotonic()<deadline,13)
     report=collect(binding,launch=launch,retire=await_actor,read_case=read_case,
         verify=checked,finalize=finalized,backend=backend)
-    backend.write(public/'receipt.numeric.json',validate_report(report))
-    return report
+    return publish_controls(report, backend, launch, await_actor, checked, finalized)
 
 
 class NumericParser(argparse.ArgumentParser):

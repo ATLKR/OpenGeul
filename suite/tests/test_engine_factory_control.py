@@ -255,6 +255,272 @@ class PortableFactoryTests(unittest.TestCase):
             self.assertEqual(launches,[(1,127.0,130.0)]);self.assertEqual(report['observationCompleted'],0)
             self.assertEqual(report['stopCode'],17);self.assertEqual(report['acceptanceEligible'],0)
 
+    def test_fixed_file_is_local_synthetic_and_equivalent_to_the_cli_fixture(self):
+        from zipfile import ZipFile
+        import xml.etree.ElementTree as xml
+        data=self.m.writer_sample()
+        self.assertEqual(digest(data),'7e7281df8ff7250353e2aeb551b4346e81a0aed4bbf951d171b1ef43beb32b73')
+        with ZipFile(io.BytesIO(data))as z:
+            self.assertEqual(z.namelist(),['mimetype','META-INF/manifest.xml','content.xml'])
+            self.assertEqual(z.read('mimetype'),b'application/vnd.oasis.opendocument.text')
+            self.assertEqual(''.join(xml.fromstring(z.read('content.xml')).itertext()),'Engine-OpenGeul-writer 한글')
+
+    def test_read_original_document_routes_only_the_control_to_the_pinned_file(self):
+        ctx=self.live_context();calls=[];handler=object();document=object()
+        dispatch=types.ModuleType('dispatch');dispatch.make_interaction_handler=lambda:handler
+        with tempfile.TemporaryDirectory()as temp,uncached_sources(ctx),ctx.imports(),patch.object(self.m,'_context',ctx),patch.object(self.m,'OUTPUT_ROOT',Path(temp).resolve()),patch.object(self.m.os,'environ',{'PYTHONDONTWRITEBYTECODE':'1'}):
+            module=ctx.load_file('engine_smoke',REPO/'suite/e2e/engine_smoke.py')
+            engine=module.Engine.__new__(module.Engine)
+            engine.prop=lambda name,value:(name,value)
+            engine.desktop=types.SimpleNamespace(loadComponentFromURL=lambda *args:calls.append(args)or document)
+            folder=self.m.OUTPUT_ROOT/'runtime-private'/'writer-file';folder.mkdir(parents=True)
+            f=folder/'probe.odt';f.write_bytes(self.m.writer_sample())
+            with patch.dict(sys.modules,dispatch=dispatch):
+                self.assertIs(self.m.factory_rpc(engine,1),document)
+                self.assertIs(self.m.writer_file_rpc(engine,lambda:None),document)
+                self.assertEqual(calls[1],(f.as_uri(),*calls[0][1:]))
+                self.assertEqual(calls[0][0],'private:factory/swriter')
+                f.write_bytes(b'SYNTHETIC')
+                with self.assertRaises(self.m.Rejected):self.m.writer_file_rpc(engine,lambda:None)
+                with patch.object(self.m,'writer_sample',return_value=b'SYNTHETIC'):
+                    with self.assertRaises(self.m.Rejected):self.m.writer_file_rpc(engine,lambda:None)
+                f.write_bytes(self.m.writer_sample())
+                module.Engine.load=lambda *_:document
+                with self.assertRaises(self.m.Rejected):self.m.writer_file_rpc(engine,lambda:None)
+                self.assertEqual(len(calls),2)
+
+    def test_file_trial_retains_engine_guard_and_refuses_unknown_or_dirty_retirement(self):
+        for state in ('complete','disposed','identity','close','cleanup','moved','content','ungraceful','setup'):
+            with self.subTest(state=state),tempfile.TemporaryDirectory()as temp,patch.object(self.m,'OUTPUT_ROOT',Path(temp).resolve()):
+                folder=self.m.OUTPUT_ROOT/'runtime-private'/'writer-file';folder.mkdir(parents=True)
+                engine=EngineFixture(cleanup_failure=ValueError(7)if state=='cleanup'else None)
+                backend=BackendFixture(owner_fail=state=='identity')
+                if state=='ungraceful':
+                    engine.cleanup_evidence.update(gracefulQualified=False,errors=[dict(type='DisposedException')])
+                def rpc(actual,entered):
+                    if state=='setup':raise self.m.Rejected(15)
+                    entered()
+                    actual.calls.append('file')
+                    if state in ('disposed','ungraceful'):raise Primary()
+                    if state=='moved':(folder/'probe.odt').write_bytes(b'SYNTHETIC')
+                    return actual.document
+                if state=='close':engine.close_document=lambda unused:(_ for _ in()).throw(ValueError(7))
+                doc=types.SimpleNamespace(getString=lambda:'SYNTHETIC'if state=='content'else'Engine-OpenGeul-writer 한글')
+                engine.document=types.SimpleNamespace(getText=lambda:doc,supportsService=lambda service:service=='com.sun.star.text.TextDocument')
+                with patch.object(self.m,'_context',self.live_context()),patch.object(self.m,'writer_file_rpc',rpc):
+                    row=self.m.writer_file_trial(engine,backend,check=lambda:None,containment=lambda:True)
+                self.assertEqual(engine.calls.count('cleanup'),1)
+                self.assertEqual(engine.calls.count('file'),int(state not in ('identity','setup')))
+                self.assertEqual(row['authority'],0)
+                self.assertEqual(row['acceptanceEligible'],0)
+                self.assertEqual(row['observationComplete'],int(state in ('complete','disposed')))
+                self.assertEqual(row['documentReturned'],int(state not in ('identity','disposed','ungraceful','setup')))
+                self.assertEqual(row['rpcAttempted'],int(state not in ('identity','setup')))
+                self.assertEqual(row['rpcErrorCode'],int(state in ('disposed','ungraceful')))
+                if state=='ungraceful':
+                    self.assertEqual((row['engineRetired'],row['engineGraceful'],row['engineErrorCount'],
+                                      row['cleanupErrorCode']), (1,0,1,1))
+                self.assertTrue(all(type(v)is int for v in row.values()))
+
+    def prior_disposal(self):
+        m=self.m
+        r=m.base_report(dict(sourceWords=[1]*5,runtimeWords=[2]*8,run=17))
+        r.update(observationCompleted=1,bindingStable=1,fullRuntimeAfterMatched=1)
+        ctx=self.live_context()
+        with uncached_sources(ctx),ctx.imports():
+            backend=ctx.backend()
+            for code in m.CASES:
+                rec=backend.actor_record(code,dict(deathProved=True,forced=False,timedOut=False,exitCode=0,
+                                                   handlesReleased=True,errors=[]))
+                rec.update(caseRecordKnown=1,caseRecordFinal=1);r['actors'].append(rec)
+                row=m.empty_case(code)
+                row.update(operationCode=8,engineRetired=1,forcedTerminationKnown=1,jobEmptyKnown=1,jobEmpty=1,
+                    launcherExitKnown=1,immediateJobKnown=1,immediateJobMatched=1,ownerErrorCode=0,
+                    generationBeforeMask=1,intentMask=5,attemptKnownMask=5,attemptedMask=5,returnedMask=4,
+                    primaryErrorCode=1,factoryErrorCode=1,engineErrorsKnown=1,engineErrorCode=1,engineErrorCount=2)
+                row['factoryBoundary'].update(known=1,selectionCode=1,apiCode=3,originalMatchKnown=1,originalMatches=1)
+                r['cases'].append(row)
+        return m.validate_report(r)
+
+    def test_only_retired_and_owned_original_writer_disposal_can_request_a_comparison(self):
+        r=self.prior_disposal()
+        self.assertTrue(self.m.writer_file_eligible(r))
+        for keys in (('cases',0,'primaryErrorCode'),('cases',0,'factoryErrorCode'),
+                     ('cases',0,'factoryBoundary','originalMatches'),('actors',1,'handlesReleasedCode'),
+                     ('actors',2,'caseRecordFinal'),('cases',2,'engineRetired'),
+                     ('cases',0,'immediateJobMatched')):
+            v=copy.deepcopy(r);p=v
+            for k in keys[:-1]:p=p[k]
+            p[keys[-1]]=0
+            self.assertFalse(self.m.writer_file_eligible(v))
+
+    def test_file_comparison_isolated_actor_budget_and_numeric_projection(self):
+        m=self.m;r=self.prior_disposal();initial=copy.deepcopy(r)
+        for safe in (True,False):
+            calls=[]
+            ctx=self.live_context()
+            def launch(code,action,end,**kw):
+                calls.append((code,action,end,kw));return object()
+            def retire(actor,action,end):
+                calls.append((action,end))
+                return dict(deathProved=safe,forced=not safe,timedOut=False,
+                            exitCode=0 if safe else None,handlesReleased=True,errors=[])
+            def read():
+                calls.append('read')
+                return dict(m._trial_row(),contained=1,fileVerified=1,ownerBefore=1,rpcAttempted=1,
+                    engineRetired=1,inputUnchanged=1,observationComplete=1,rpcErrorCode=1,
+                    engineGraceful=1,engineErrorsKnown=1)
+            with uncached_sources(ctx),ctx.imports():
+                report=m.compare_writer_file(r,ctx.backend(),launch,retire,read,
+                    lambda:calls.append('before'),lambda:calls.append('after'),clock=lambda:100.0)
+            self.assertEqual(calls[:3],['before',(1,127.,130.,dict(writer_file=True)),(127.,130.)])
+            self.assertEqual(calls[3:],['read','after'] if safe else [])
+            self.assertEqual(report['completed'],int(safe))
+            self.assertEqual(report['acceptanceEligible'],0)
+            self.assertEqual(report['authority'],0)
+            self.assertEqual(r,initial)
+            self.assertEqual(m.validate_report(r),initial)
+            if safe:
+                row=report['trial']
+                for key, value in (('authority',1),('rpcErrorCode',True),('ownerBefore',0),('raw','anything')):
+                    with self.assertRaises(m.Rejected):m._validate_trial(dict(row,**{key:value}))
+
+    def test_file_child_requires_the_distinct_request_digest_primary_and_run(self):
+        m=self.m;original=self.prior_disposal()
+        ctx=self.live_context()
+        with tempfile.TemporaryDirectory()as root,patch.object(m,'OUTPUT_ROOT',Path(root).resolve()),uncached_sources(ctx),ctx.imports():
+            backend=ctx.backend()
+            file=m.OUTPUT_ROOT/'runtime-public'/'receipt.numeric.json';file.parent.mkdir()
+            sha=backend.write(file,original)
+            source='00000001'*5
+            m.check_prior_file(backend,sha,source,17)
+            for inputs in (('a'*64,source,17),(sha,CALLER,17),(sha,source,18),(None,source,17)):
+                with self.assertRaises(m.Rejected):m.check_prior_file(backend,*inputs)
+            file.write_bytes(b'{}')
+            with self.assertRaises(m.Rejected):m.check_prior_file(backend,sha,source,17)
+
+    def test_controller_publishes_primary_first_and_cannot_reuse_trials_or_select_another_path(self):
+        m=self.m;ctx=self.live_context()
+        for disposition in ('known','other','unsafe','drift'):
+            prior=self.prior_disposal()
+            if disposition=='other':prior['cases'][0].update(primaryErrorCode=4,factoryErrorCode=4)
+            with self.subTest(disposition=disposition),tempfile.TemporaryDirectory()as root,patch.object(m,'OUTPUT_ROOT',Path(root).resolve()),uncached_sources(ctx),ctx.imports():
+                backend=ctx.backend()
+                public=m.OUTPUT_ROOT/'runtime-public';public.mkdir()
+                private=m.OUTPUT_ROOT/'runtime-private';private.mkdir()
+                digest=backend.write(public/'receipt.numeric.json',prior)
+                emitted=[]
+                def launch(code,a,b,**kwargs):
+                    self.assertEqual((code,kwargs['writer_file']),(1,True))
+                    self.assertEqual(b-a,3)
+                    self.assertEqual(backend.read(public/'receipt.numeric.json')[0],prior)
+                    self.assertFalse((public/'writer-file.numeric.json').exists())
+                    emitted.append(True)
+                    d=private/'writer-file';d.mkdir()
+                    item=dict(m._trial_row(),contained=1,fileVerified=1,ownerBefore=1,
+                        rpcAttempted=1,documentReturned=1,ownerAfter=1,contentMatched=1,
+                        closed=1,engineGraceful=1,engineErrorsKnown=1,engineRetired=1,
+                        inputUnchanged=1,observationComplete=1)
+                    backend.write(d/'trial.json',item)
+                    return object()
+                def retire(actor,a,b):
+                    return dict(deathProved=disposition!='unsafe',forced=False,timedOut=False,exitCode=0,handlesReleased=True,errors=[])
+                def finalize():
+                    if disposition=='drift':raise m.Rejected(16)
+                saved=m.publish_writer_control(prior,backend,digest,launch,retire,lambda:None,finalize)
+                self.assertEqual(backend.read(public/'receipt.numeric.json')[0],prior)
+                if disposition=='other':
+                    self.assertEqual(emitted,[])
+                    self.assertIsNone(saved);self.assertFalse((public/'writer-file.numeric.json').exists())
+                else:
+                    self.assertEqual(emitted,[True])
+                    result,raw=backend.read(public/'writer-file.numeric.json')
+                    self.assertEqual(result,saved)
+                    self.assertEqual(result['completed'],int(disposition=='known'))
+                    self.assertEqual(result['authority'],0)
+                    self.assertEqual(result['sourceCommitWords'],prior['sourceCommitWords'])
+                    self.assertEqual(result['runtimeFingerprintWords'],prior['runtimeFingerprintWords'])
+                    self.assertEqual(result['runId'],17)
+                    self.assertEqual(result['originalSha256Words'],[int(digest[i:i+8],16) for i in range(0,64,8)])
+                    self.assertNotIn(b'probe.odt',raw)
+
+    def test_control_failure_never_relabels_the_closed_original_outcome_or_republishes(self):
+        m=self.m;prior=self.prior_disposal();expected=copy.deepcopy(prior)
+        for error in (OSError('SYNTHETIC'),None):
+            with self.subTest(failed=error is not None),tempfile.TemporaryDirectory()as root,patch.object(m,'OUTPUT_ROOT',Path(root).resolve()):
+                out=m.OUTPUT_ROOT/'runtime-public';out.mkdir()
+                backend=types.SimpleNamespace()
+                def write(path,row):
+                    self.assertEqual(path,out/'receipt.numeric.json')
+                    raw=json.dumps(row).encode()
+                    with path.open('xb')as stream:stream.write(raw)
+                    return digest(raw)
+                backend.write=write
+                def attempt(report,b,sha,*rest):
+                    self.assertEqual(sha,digest((out/'receipt.numeric.json').read_bytes()))
+                    self.assertEqual(report,expected)
+                    if error:raise error
+                    return dict(completed=0)
+                with patch.object(m,'publish_writer_control',side_effect=attempt)as observer,patch('builtins.print',side_effect=BrokenPipeError):
+                    self.assertIs(m.publish_controls(prior,backend,None,None,None,None),prior)
+                    self.assertEqual(observer.call_count,1)
+                self.assertEqual(json.loads((out/'receipt.numeric.json').read_bytes()),expected)
+                self.assertEqual(prior,expected)
+
+    def test_full_controller_routes_distinct_file_child_only_after_all_three_v1_actors(self):
+        m=self.m;ctx=self.live_context();prior=self.prior_disposal()
+        sha='00000001'*5;ctx.expected=sha
+        with tempfile.TemporaryDirectory()as root,contextlib.ExitStack()as stack:
+            output=Path(root).resolve()/'control';suite=output.parent/'U'
+            stack.enter_context(uncached_sources(ctx));stack.enter_context(ctx.imports())
+            backend=ctx.backend()
+            calls=[];ends=[];attempts=[]
+            def original(engine,code,emit,**kwargs):
+                emit(prior['cases'][m.CASES.index(code)])
+            def compare(engine,backend,*,check,containment):
+                check()
+                self.assertTrue(containment())
+                attempts.append(engine)
+                return dict(m._trial_row(),contained=1,fileVerified=1,ownerBefore=1,rpcAttempted=1,
+                    engineRetired=1,inputUnchanged=1,observationComplete=1,rpcErrorCode=1,
+                    engineGraceful=1,engineErrorsKnown=1)
+            def launch(argv,program,*,environment,without_console):
+                self.assertTrue(without_console)
+                self.assertEqual(environment,{'SYNTHETIC':'1'})
+                get=lambda key:argv[argv.index(key)+1]
+                path=Path(get('--child-request'));calls.append(path.parent.name)
+                request=backend.read(path)[0]
+                ends.append((request['actionDeadline'],request['deadline']))
+                if path.parent.name=='writer-file':
+                    self.assertEqual((output/'runtime-public'/'receipt.numeric.json').is_file(),True)
+                self.assertEqual(m.child(m,backend,path,get('--request-sha256'),int(get('--request-nonce'))),0)
+                return path.parent.name
+            def retire(actor,a,b):
+                self.assertEqual((a,b),ends[-1]);self.assertEqual(actor,calls[-1]);self.assertEqual(b-a,3)
+                return dict(deathProved=True,forced=False,timedOut=False,exitCode=0,handlesReleased=True,errors=[])
+            def admit(*args):
+                return (dict(suite=suite,pins={},source=sha,sourceWords=[1]*5,runtimeWords=[2]*8,
+                    python=(Path('python.exe'),Path('program'),None),run=17),lambda:None,lambda:None)
+            branding=types.SimpleNamespace(context=lambda *args:None,layout=lambda run:run,adapter=lambda *args:suite)
+            stack.enter_context(patch.multiple(backend,source_pins=lambda:{},admission=admit,
+                python_environment=lambda *args:{'SYNTHETIC':'1'},immediate_job=lambda:True,
+                checkout=lambda *_:None,branding_module=lambda:branding))
+            stack.enter_context(patch.object(m.os,"environ",{"SYNTHETIC":"1"}))
+            stack.enter_context(patch.multiple(m,_context=ctx,SOURCE=sha,OUTPUT_ROOT=output,
+                sys=types.SimpleNamespace(modules=sys.modules,platform='win32'),
+                observe=original,writer_file_trial=compare))
+            stack.enter_context(patch.dict(sys.modules,{'calc_failure_actor':types.SimpleNamespace(ActorProcess=launch),
+                'engine_smoke':types.SimpleNamespace(Engine=lambda suite:object())}))
+            import calc_early_cleanup
+            stack.enter_context(patch.object(calc_early_cleanup,'await_actor',retire))
+            result=m.controller(m,backend,17)
+            self.assertEqual(calls,['case-1','case-4','case-5','writer-file'])
+            self.assertEqual(len(attempts),1)
+            self.assertEqual(result,prior)
+            self.assertEqual(backend.read(output/'runtime-public'/'receipt.numeric.json')[0],prior)
+            v=backend.read(output/'runtime-public'/'writer-file.numeric.json')[0]
+            self.assertEqual((v['completed'],v['trial']['rpcErrorCode'],v['authority']),(1,1,0))
+
     def test_unarmed_entry_never_admits_or_reads_environment(self):
         with patch.object(self.m,'ARMED',False),patch.object(self.m,'SourceContext',side_effect=RuntimeError('Unexpected admission')),patch.object(self.m.os,'environ',GetOnly()),patch('sys.stdout',new_callable=io.StringIO)as out,patch('sys.stderr',new_callable=io.StringIO)as err:
             self.assertEqual(self.m.main([]),1);self.assertEqual((out.getvalue(),err.getvalue()),('',''))

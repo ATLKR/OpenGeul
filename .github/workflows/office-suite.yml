@@ -1695,6 +1695,7 @@ jobs:
         path: |
           .work/suite-engine-factory-direct/runtime-public/binding.numeric.json
           .work/suite-engine-factory-direct/runtime-public/receipt.numeric.json
+          .work/suite-engine-factory-direct/runtime-public/writer-file.numeric.json
           .work/suite-engine-factory-direct-runner-public/runner-start.numeric.json
           .work/suite-engine-factory-direct-runner-public/runner-terminal.numeric.json
         retention-days: 1

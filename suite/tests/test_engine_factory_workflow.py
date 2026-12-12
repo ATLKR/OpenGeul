@@ -24,6 +24,8 @@ ADAPTER_SHA = 'd1f5d1e6288d7c5cfe1bc6219027f4089059112a734f8e9af46542496ded7f5a'
 TAIL_SHA = 'a9cf5f4c741a2aaaace926748440205d80bf563429126ea6e0d635aa8815ef9d'
 ORIGINAL_ORACLE_SHA = 'af42f45cd2930ffa6d7f322a7b1e561bd199c1c8374897f33598785d19f5566f'
 ORACLE_FIXTURE_SHA = '191eb38642ecdc5d885815cea9567c70cdd49c7950d325403e143db113b62e2c'
+WRITER_FILE = '.work/suite-engine-factory-direct/runtime-public/writer-file.numeric.json'
+WRITER_LINE = '          ' + WRITER_FILE + '\n'
 UPLOADS = (
     '.work/suite-engine-factory-direct/runtime-public/binding.numeric.json',
     '.work/suite-engine-factory-direct/runtime-public/receipt.numeric.json',
@@ -103,7 +105,10 @@ class DirectFactoryWorkflowTests(unittest.TestCase):
         return function
 
     def test_exact_tail_restores_whole_previous_workflow_and_original_oracle(self):
-        self.assertEqual(sha(self.tail.encode()), TAIL_SHA)
+        self.assertEqual(self.tail.count(WRITER_LINE), 1)
+        self.assertEqual(sha(self.source.replace(WRITER_LINE, '', 1).encode()),
+                         '37d48966519843902721d552c534470c7dd63ccc4bfb97841c89561940f885fd')
+        self.assertEqual(sha(self.tail.replace(WRITER_LINE, '', 1).encode()), TAIL_SHA)
         previous = self.inverse()(self.normal)
         self.assertEqual(previous, self.prefix[:-1])
         restored = self.source.replace(self.normal, previous, 1)
@@ -118,6 +123,10 @@ class DirectFactoryWorkflowTests(unittest.TestCase):
         first, second = self.tail.split('    - name: Preserve only ARM direct factory numeric receipts\n', 1)
         second = '    - name: Preserve only ARM direct factory numeric receipts\n' + second
         mutations = (
+            self.normal.replace(WRITER_LINE, '', 1),
+            self.normal.replace(WRITER_LINE, WRITER_LINE * 2, 1),
+            self.normal.replace(WRITER_FILE, '.work/suite-engine-factory-direct/runtime-private/'),
+            self.normal.replace(WRITER_FILE, '.work/suite-engine-factory-direct/runtime-public/*'),
             self.normal.replace("steps.fixtures.outcome == 'failure'", "steps.fixtures.outcome == 'success'"),
             self.prefix + self.tail.replace('github.run_attempt == 1', 'github.run_attempt == 2', 1),
             self.prefix + self.tail.replace("'--expected-source-commit', source", "'--expected-source-commit', '0'", 1),
@@ -155,7 +164,10 @@ class DirectFactoryWorkflowTests(unittest.TestCase):
         self.assertEqual(source.count(marker), 1)
         prefix, addition = source.split(marker, 1)
         addition = 'DIRECT_FACTORY_CONTROL_START = ' + addition
-        self.assertEqual(sha(addition.encode()), ADAPTER_SHA)
+        begin = addition.index('    # The single supplemental path')
+        end = addition.index('    if (not prefix.endswith', begin)
+        self.assertEqual(sha(addition[begin:end].encode()), '5372082c2ab6eec0edb9999cbc41cf05b29b21f38e92f80641c454a8336759b6')
+        self.assertEqual(sha((addition[:begin]+addition[end:]).encode()), ADAPTER_SHA)
         call = '    normal = _without_direct_factory_control(normal)\n'
         self.assertEqual(prefix.count(call), 1)
         previous = prefix.replace(call, '', 1)
@@ -258,7 +270,8 @@ class DirectFactoryWorkflowTests(unittest.TestCase):
     def test_literal_public_upload_and_child_io_never_publish_private_data(self):
         upload = self.tail.split('      id: arm-direct-factory-control-evidence\n', 1)[1]
         actual = upload.split('        path: |\n', 1)[1].split('        retention-days:', 1)[0]
-        self.assertEqual(tuple(line.strip() for line in actual.splitlines()), UPLOADS)
+        self.assertEqual(tuple(line.strip() for line in actual.splitlines()),
+                         (*UPLOADS[:2], WRITER_FILE, *UPLOADS[2:]))
         self.assertNotIn('*', actual)
         self.assertNotIn('runtime-private', upload)
         self.assertNotIn('include-hidden-files', upload)
