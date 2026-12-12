@@ -703,7 +703,62 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
                     if identity()!=bound_thread:
                         raise RuntimeError('Native filename dialog thread changed')
                     return selected
-                control=until(filename_ready,timeout=20)
+                # BEGIN OWNED_SAVE_EDIT_READINESS
+                # Visible shell children can precede the dialog's first layout.
+                # Wait only while this same foreground dialog covers its own Edit.
+                scoped_save=owner_scope is not None and owner_scope.picker_purpose=='save'
+                pinned=None
+                def ready_for_input():
+                    nonlocal pinned
+                    if not scoped_save:return filename_ready()
+                    if owner_scope.picker_purpose!='save':
+                        raise RuntimeError('Bound filename purpose changed')
+                    from native_document_policy import require_filename_control
+                    try:
+                        edit=filename_ready()
+                    except (AssertionError,OSError,ValueError) as error:
+                        if pinned is None:raise
+                        raise RuntimeError('Bound filename selection changed') from error
+                    if not edit:
+                        if pinned is not None:raise RuntimeError('Bound filename selection disappeared')
+                        return False
+                    try:
+                        probe=owner_scope.owner.probe
+                        row=owner_scope.bind_dialog(dialog)
+                        child=probe.window(edit.handle)
+                        parent=edit.parent().handle
+                        combo=probe.window(parent)
+                        require_filename_control(child,combo,row)
+                        if (child['hwnd']!=edit.handle or combo['hwnd']!=parent
+                                or probe.parent(edit.handle)!=parent or row['hwnd']!=hwnd):
+                            raise RuntimeError('Bound filename route differs')
+                        current=(row,child,combo)
+                        if pinned is not None and current!=pinned:
+                            raise RuntimeError('Bound filename route changed')
+                        pinned=current
+                        rect=edit.rectangle()
+                        client=dialog.client_rect()
+                        left,top=dialog.client_to_screen((client.left,client.top))
+                        right,bottom=dialog.client_to_screen((client.right,client.bottom))
+                        # Use the same visible intersection as both final reads.
+                        bounds=(rect.left,rect.top,rect.right,rect.bottom,left,top,right,bottom)
+                        if any(type(n)is not int or not -2**31<=n<2**31 for n in bounds):
+                            raise RuntimeError('Invalid bound filename coordinates')
+                        x0,y0=max(rect.left,left),max(rect.top,top)
+                        x1,y1=min(rect.right,right),min(rect.bottom,bottom)
+                        if x1<=x0 or y1<=y0:raise RuntimeError('Bound filename control is not visible')
+                        point=((x0+x1)//2,(y0+y1)//2)
+                        hit=probe.window(probe.hit(point))
+                        if identity()!=bound_thread or probe.foreground()!=hwnd:
+                            raise RuntimeError('Bound filename dialog lost ownership or foreground')
+                        if hit==row:return False
+                        if hit!=child:raise RuntimeError('Unexpected window covers the filename control')
+                        return edit
+                    except (AssertionError,OSError,ValueError) as error:
+                        # until retries those exceptions for initial enumeration only.
+                        raise RuntimeError('Bound filename readiness failed') from error
+                control=until(ready_for_input,timeout=20)
+                # END OWNED_SAVE_EDIT_READINESS
             except Exception:
                 self._record_picker_readiness_failure(dialog,hwnd)
                 raise

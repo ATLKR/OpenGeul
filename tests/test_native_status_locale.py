@@ -702,9 +702,19 @@ class ReviewedNativeErrorRecentInverseTests(unittest.TestCase):
             for damaged in (raw+b'\n', raw+''.join(contracts.NATIVE_ERROR_RECENT_LOCALE_INVERSE[name]['hunks'][0]['afterLines']).encode()):
                 with self.assertRaises(ValueError):contracts.without_reviewed_error_recent_locale(name,damaged)
 
-    def test_forged_postimage_still_cannot_change_literal_hunks_or_original_guards(self):
+    def test_save_edit_readiness_restores_only_original_filename_wait(self):
         import test_clipboard_callback_observation as contracts
         raw=(ROOT/'e2e/driver.py').read_bytes()
+        old=contracts.without_owned_save_edit_readiness(raw)
+        self.assertEqual(hashlib.sha256(old).hexdigest(),'0eb111e342b5093ea5354d104d8ceab6cd04720106f8ba79933fde3b8ce720e4')
+        for variant in (old,raw.replace(b'if hit!=child:',b'if False:',1),
+                        raw.replace(b'ready_for_input,timeout=20',b'ready_for_input,timeout=21',1),
+                        raw.replace(b'if hit==row:return False',b'if hit==row:return edit',1),raw+b'\n'):
+            with self.assertRaises(ValueError):contracts.without_owned_save_edit_readiness(variant)
+
+    def test_forged_postimage_still_cannot_change_literal_hunks_or_original_guards(self):
+        import test_clipboard_callback_observation as contracts
+        raw=contracts.without_owned_save_edit_readiness((ROOT/'e2e/driver.py').read_bytes())
         rows=copy.deepcopy(contracts.NATIVE_ERROR_RECENT_LOCALE_INVERSE)
         rows['driver.py']['hunks'][0]['afterLines'][0]+='# synthetic hunk drift'
         with patch.object(contracts,'NATIVE_ERROR_RECENT_LOCALE_INVERSE',rows):

@@ -213,11 +213,20 @@ class UnexpectedWebDialogTests(unittest.TestCase):
         with self.assertRaises(RuntimeError): owner._app()
 
 class FilenameInputBoundaryTests(unittest.TestCase):
-    def picker(self, *, second_child=None, second_bounds=None, second_hit=None, second_foreground=None):
+    def picker(self, *, second_child=None, second_bounds=None, second_hit=None, second_foreground=None,
+               preparing_hits=(), drift=None, bounds=None):
         """Exercise Session's real scoped filename dispatch with read-only Win32 fakes."""
         import driver
         from native_document_windows import BoundDocumentWindow
         events = []; state = {'visible': True, 'typed': None, 'reads': 0, 'hit_read': False}
+        # Keep the two actual pre-write reads independent of readiness samples.
+        pending=list(preparing_hits);preflight=[];state['writing']=False;self.points=[]
+        clock=[0.0]
+        def pause(seconds):
+            clock[0]+=seconds
+            if drift=='child':child['tid']+=1
+            if drift=='combo':combo['hwnd']+=1
+            if drift=='dialog':dialog_row['owners']=[21]
         parent = {**editor(20), 'pid': 321, 'enabled': False}
         dialog_row = {**editor(66), 'pid': 321, 'tid': 99, 'cls': '#32770', 'owners': [20]}
         child = {**dialog_row, 'hwnd': 67, 'root': 66, 'cls': 'Edit'}
@@ -227,6 +236,7 @@ class FilenameInputBoundaryTests(unittest.TestCase):
             if hwnd == 66: return copy.deepcopy(dialog_row)
             if hwnd == 68: return copy.deepcopy(combo)
             if hwnd == 67:
+                if not state['writing']:return copy.deepcopy(child)
                 if state['hit_read']:
                     state['hit_read'] = False; events.append('hit-read')
                 else:
@@ -234,7 +244,7 @@ class FilenameInputBoundaryTests(unittest.TestCase):
                 return {**child, **(second_child or {})} if state['reads'] >= 2 else copy.deepcopy(child)
             raise AssertionError('Unexpected fake HWND')
         def rectangle():
-            values = second_bounds if state['reads'] >= 2 and second_bounds is not None else [10, 10, 110, 30]
+            values = second_bounds if state['reads'] >= 2 and second_bounds is not None else (bounds or [10, 10, 110, 30])
             return SimpleNamespace(**dict(zip(('left', 'top', 'right', 'bottom'), values)))
         filename = SimpleNamespace(handle=67, class_name=lambda: 'Edit', process_id=lambda: 321,
             parent=lambda: SimpleNamespace(handle=68, class_name=lambda: 'ComboBox', process_id=lambda: 321),
@@ -250,16 +260,27 @@ class FilenameInputBoundaryTests(unittest.TestCase):
         desktop = SimpleNamespace(window=lambda **kw: SimpleNamespace(wait=lambda *args, **kw: None,
             wrapper_object=lambda: dialog))
         def hit(point):
+            self.points.append(point)
+            if not state['writing']:
+                preflight.append(point)
+                if drift=='timeout':return 66
+                return pending.pop(0) if pending else 67
             state['hit_read'] = True
             return second_hit if state['reads'] >= 2 and second_hit is not None else 67
         probe = SimpleNamespace(window=observe, hit=hit,
-            foreground=lambda: second_foreground if state['reads'] >= 2 and second_foreground is not None else 66,
+            foreground=lambda: 20 if drift=='foreground' and clock[0] else
+                second_foreground if state['reads'] >= 2 and second_foreground is not None else 66,
             parent=lambda hwnd: {67: 68, 68: 66}.get(hwnd, 0),
             user=SimpleNamespace(IsWindow=lambda hwnd: True, IsWindowVisible=lambda hwnd: state['visible']))
         owner = SimpleNamespace(probe=probe, windows={20: None}, dialogs={}, _app=lambda: None,
                                 _record=lambda *args: None)
         bound = BoundDocumentWindow(owner, 'A', None, parent)
         bound.picker_purpose = 'save'
+        original_write=bound.set_filename
+        def write(*args):
+            state['writing']=True
+            return original_write(*args)
+        bound.set_filename=write
         bound.click_dialog_button = lambda *args, **kw: state.update(visible=False)
         def thread_process(hwnd, pointer): pointer._obj.value = 321; return 99
         def class_name(hwnd, buffer, length): buffer.value = '#32770'; return len(buffer.value)
@@ -269,7 +290,10 @@ class FilenameInputBoundaryTests(unittest.TestCase):
             'pywinauto.controls': SimpleNamespace(), 'pywinauto.controls.hwndwrapper': SimpleNamespace(
                 InvalidWindowHandle=type('InvalidWindowHandle', (Exception,), {}))}
         session = driver.Session.__new__(driver.Session); session.proc = SimpleNamespace(pid=321)
-        with patch.dict(sys.modules, modules), patch.object(driver.ctypes, 'windll', SimpleNamespace(user32=user), create=True):
+        self.preflight=preflight;self.clock=clock;self.state=state
+        session._record_picker_readiness_failure=lambda *args:None
+        with patch.dict(sys.modules, modules), patch.object(driver.ctypes, 'windll', SimpleNamespace(user32=user), create=True), \
+                patch.object(driver,'time',SimpleNamespace(monotonic=lambda:clock[0],sleep=pause)):
             try: session.native_dialog(ROOT/'owned-target.hwpx', owner_scope=bound)
             except AssertionError as error:
                 error.input_events = [event for event in events if isinstance(event, tuple) and event[0] == 'filename']
@@ -280,6 +304,36 @@ class FilenameInputBoundaryTests(unittest.TestCase):
         events = self.picker()
         self.assertEqual(events, ['child-read', 'hit-read', 'child-read', 'hit-read',
                                  ('filename', str(ROOT/'owned-target.hwpx'))])
+
+    def test_owned_save_waits_only_for_the_bound_dialog_to_expose_its_edit(self):
+        events=self.picker(preparing_hits=(66,66,67))
+        self.assertEqual(self.preflight,[(60,20)]*3)
+        self.assertAlmostEqual(self.clock[0],0.2)
+        self.assertEqual(events,['child-read','hit-read','child-read','hit-read',
+                                 ('filename',str(ROOT/'owned-target.hwpx'))])
+
+    def test_save_readiness_and_both_final_checks_share_the_visible_edit_center(self):
+        self.picker(bounds=[-120,10,80,30])
+        self.assertEqual(self.points,[(40,20)]*3)
+        with self.assertRaises(RuntimeError):self.picker(bounds=[-120,10,-10,30])
+        self.assertEqual(self.points,[])
+        self.assertFalse(self.state['writing'])
+
+    def test_foreign_hit_or_changed_route_during_readiness_never_retries_input(self):
+        for kind in ('child','combo','foreground','dialog','foreign'):
+            with self.subTest(kind=kind):
+                with self.assertRaises(RuntimeError):
+                    self.picker(preparing_hits=(66,20 if kind=='foreign' else 67),drift=kind)
+                self.assertFalse(self.state['writing'])
+                self.assertIsNone(self.state['typed'])
+                self.assertAlmostEqual(self.clock[0],0.1)
+
+    def test_permanent_dialog_hit_stops_inside_original_filename_budget(self):
+        with self.assertRaises(AssertionError):self.picker(drift='timeout')
+        self.assertFalse(self.state['writing'])
+        self.assertIsNone(self.state['typed'])
+        self.assertLessEqual(self.clock[0],20.1)
+        self.assertGreaterEqual(self.clock[0],20)
 
     def test_second_filename_child_identity_change_sends_no_input(self):
         for key, value in [('hwnd', 69), ('root', 20), ('pid', 999), ('tid', 100),

@@ -1743,7 +1743,24 @@ NATIVE_ERROR_RECENT_LOCALE_INVERSE = {'driver.py': {'beforeBytes': 48642,
                                                           "        edit(self.page, ' "
                                                           "AFTER-INVALID-DROP')\n"]}]}}
 
+def without_owned_save_edit_readiness(raw):
+    begin=b'                # BEGIN OWNED_SAVE_EDIT_READINESS\n'
+    end=b'                # END OWNED_SAVE_EDIT_READINESS\n'
+    if (type(raw)is not bytes or len(raw)!=54874
+            or hashlib.sha256(raw).hexdigest()!='babd11489a8ef1bec652fd4c528ed611a98ce6249d592b06cdd7b10ac9054c7e'
+            or raw.count(begin)!=1 or raw.count(end)!=1):
+        raise ValueError('Owned Save As readiness postimage differs')
+    start=raw.index(begin);stop=raw.index(end)+len(end)
+    if hashlib.sha256(raw[start:stop]).hexdigest()!='0f26c2b7310c83a40aeca1df1683cbc82630b75a701b49caeec77440db600b57':
+        raise ValueError('Owned Save As readiness block differs')
+    restored=raw[:start]+b'                control=until(filename_ready,timeout=20)\n'+raw[stop:]
+    if hashlib.sha256(restored).hexdigest()!='0eb111e342b5093ea5354d104d8ceab6cd04720106f8ba79933fde3b8ce720e4':
+        raise ValueError('Owned Save As readiness original differs')
+    return restored
+
 def without_reviewed_error_recent_locale(name, raw):
+    if name=='driver.py' and type(raw)is bytes and b'# BEGIN OWNED_SAVE_EDIT_READINESS' in raw:
+        raw=without_owned_save_edit_readiness(raw)
     if name not in NATIVE_ERROR_RECENT_LOCALE_INVERSE:
         return raw
     row = NATIVE_ERROR_RECENT_LOCALE_INVERSE[name]
