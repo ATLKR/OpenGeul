@@ -1765,9 +1765,92 @@ def without_reviewed_error_recent_locale(name, raw):
         raise ValueError('Reviewed native error/recent locale original bytes differ')
     return restored
 
+# Exact additional numeric observation only; all earlier source oracles remain unchanged.
+FILENAME_POINT_FOREGROUND_INVERSE = {'native_document_windows.py': {'beforeBytes': 34951,
+                                'beforeSha256': 'd801783d9030cb70bc9f9323182f3cc23c70f88b1db42a890c67097e0025046d',
+                                'afterBytes': 35392,
+                                'afterSha256': '44e6a1da5f4e55fd22c4c9821fddda8ac4b502435c663c4206b15706293844cb',
+                                'hunks': [{'afterStart': 367,
+                                           'beforeLines': ['        if hit != child or foreground != '
+                                                           "row['hwnd']:\n"],
+                                           'afterLines': ['        def observed_failure(key, failed):\n',
+                                                          '            try:\n',
+                                                          '                if _numeric is not None and '
+                                                          'type(failed) is bool:\n',
+                                                          '                    _numeric[key] = int(not '
+                                                          'failed)\n',
+                                                          '            except BaseException:\n',
+                                                          '                pass\n',
+                                                          '            return failed\n',
+                                                          "        if (observed_failure('hitMatchesChild', "
+                                                          'hit != child)\n',
+                                                          '                or '
+                                                          "observed_failure('foregroundMatchesDialog', "
+                                                          "foreground != row['hwnd'])):\n"]},
+                                          {'afterStart': 395,
+                                           'beforeLines': ["            try: numeric = {'stageCode': 1, "
+                                                           "'knownMask': 0, 'passedMask': 0}\n"],
+                                           'afterLines': ["            try: numeric = {'stageCode': 1, "
+                                                          "'knownMask': 0, 'passedMask': 0,\n",
+                                                          "                            'hitMatchesChild': "
+                                                          "-1, 'foregroundMatchesDialog': -1}\n"]}]},
+ 'native_document_policy.py': {'beforeBytes': 18823,
+                               'beforeSha256': '22586b98854f4a174008a93f6481cf34f36278e598e7863251971adddd3417f3',
+                               'afterBytes': 19741,
+                               'afterSha256': 'c97769f7ea5eb4bb9f94ba294243707511b36873983e5bc5928e921e66c9d572',
+                               'hunks': [{'afterStart': 150,
+                                          'beforeLines': [],
+                                          'afterLines': ['    if (type(numeric) is dict and set(numeric) == '
+                                                         "{'stageCode', 'knownMask', 'passedMask',\n",
+                                                         "            'hitMatchesChild', "
+                                                         "'foregroundMatchesDialog'}):\n",
+                                                         '        hit, foreground = '
+                                                         "numeric['hitMatchesChild'], "
+                                                         "numeric['foregroundMatchesDialog']\n",
+                                                         '        if (type(hit) is not int or '
+                                                         'type(foreground) is not int\n',
+                                                         '                or hit not in (-1, 0, 1) or '
+                                                         'foreground not in (-1, 0, 1)):\n',
+                                                         '            return None\n',
+                                                         '        legacy = '
+                                                         'filename_identity_failure_observation(attempt,\n',
+                                                         '            {key: numeric[key] for key in '
+                                                         "('stageCode', 'knownMask', 'passedMask')})\n",
+                                                         "        if (legacy is None or legacy['stageCode'] "
+                                                         '< 6 and (hit, foreground) != (-1, -1)\n',
+                                                         '                or hit == 0 and foreground != -1\n',
+                                                         "                or legacy['stageCode'] == 7 and "
+                                                         '(hit == 0 or foreground == 0)):\n',
+                                                         '            return None\n',
+                                                         "        return {**legacy, 'schemaVersion': 2, "
+                                                         "'hitMatchesChild': hit,\n",
+                                                         "                'foregroundMatchesDialog': "
+                                                         'foreground}\n']}]}}
+
+def without_reviewed_filename_point_foreground(name, raw):
+    if name not in FILENAME_POINT_FOREGROUND_INVERSE:
+        return raw
+    row = FILENAME_POINT_FOREGROUND_INVERSE[name]
+    if (type(raw) is bytes and len(raw) == row['beforeBytes']
+            and hashlib.sha256(raw).hexdigest() == row['beforeSha256']):
+        return raw
+    if (type(raw) is not bytes or len(raw) != row['afterBytes']
+            or hashlib.sha256(raw).hexdigest() != row['afterSha256']):
+        raise ValueError('Reviewed filename point/foreground postimage differs')
+    lines = raw.splitlines(keepends=True)
+    for hunk in reversed(row['hunks']):
+        start = hunk['afterStart']; after = [line.encode('utf-8') for line in hunk['afterLines']]
+        if raw.count(b''.join(after)) != 1 or lines[start:start+len(after)] != after:
+            raise ValueError('Reviewed filename point/foreground hunk differs')
+        lines[start:start+len(after)] = [line.encode('utf-8') for line in hunk['beforeLines']]
+    restored = b''.join(lines)
+    if len(restored) != row['beforeBytes'] or hashlib.sha256(restored).hexdigest() != row['beforeSha256']:
+        raise ValueError('Reviewed filename point/foreground original bytes differ')
+    return restored
+
 def current_reviewed_source(name):
     # Normalize current files before legacy tests apply their original mutations.
-    return without_reviewed_status_locale(name, without_reviewed_native_pdf_status(name, without_reviewed_new_document_locale(name, without_reviewed_error_recent_locale(name, (E2E / name).read_bytes()))))
+    return without_reviewed_status_locale(name, without_reviewed_native_pdf_status(name, without_reviewed_new_document_locale(name, without_reviewed_error_recent_locale(name, without_reviewed_filename_point_foreground(name, (E2E / name).read_bytes())))))
 
 # Fixed public a64/V2 source contracts; expected values are never derived from the tested output.
 BASE_CLIPBOARD_PREFIX_BYTES = 24779

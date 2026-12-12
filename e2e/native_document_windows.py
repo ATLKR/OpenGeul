@@ -365,7 +365,15 @@ class BoundDocumentWindow:
         point = ((visible[0]+visible[2])//2, (visible[1]+visible[3])//2)
         hit = self.owner.probe.window(self.owner.probe.hit(point))
         foreground = self.owner.probe.foreground()
-        if hit != child or foreground != row['hwnd']:
+        def observed_failure(key, failed):
+            try:
+                if _numeric is not None and type(failed) is bool:
+                    _numeric[key] = int(not failed)
+            except BaseException:
+                pass
+            return failed
+        if (observed_failure('hitMatchesChild', hit != child)
+                or observed_failure('foregroundMatchesDialog', foreground != row['hwnd'])):
             raise AssertionError('Native filename screen point or foreground is outside the exact owned Edit')
         try:
             if _numeric is not None: _numeric['stageCode'] = 7
@@ -385,7 +393,8 @@ class BoundDocumentWindow:
             nonlocal attempt, numeric
             attempt += 1
             numeric = None
-            try: numeric = {'stageCode': 1, 'knownMask': 0, 'passedMask': 0}
+            try: numeric = {'stageCode': 1, 'knownMask': 0, 'passedMask': 0,
+                            'hitMatchesChild': -1, 'foregroundMatchesDialog': -1}
             except BaseException: pass
             return self.before_filename_input(dialog, control, _numeric=numeric)
         def write(observed):

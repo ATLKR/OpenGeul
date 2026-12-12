@@ -148,6 +148,20 @@ def filename_identity_failure_observation(attempt, numeric):
     conditions/policy success/adapter return. Prefix bits preserve short-circuit
     unknowns. Passing a condition cannot qualify the failed input action.
     """
+    if (type(numeric) is dict and set(numeric) == {'stageCode', 'knownMask', 'passedMask',
+            'hitMatchesChild', 'foregroundMatchesDialog'}):
+        hit, foreground = numeric['hitMatchesChild'], numeric['foregroundMatchesDialog']
+        if (type(hit) is not int or type(foreground) is not int
+                or hit not in (-1, 0, 1) or foreground not in (-1, 0, 1)):
+            return None
+        legacy = filename_identity_failure_observation(attempt,
+            {key: numeric[key] for key in ('stageCode', 'knownMask', 'passedMask')})
+        if (legacy is None or legacy['stageCode'] < 6 and (hit, foreground) != (-1, -1)
+                or hit == 0 and foreground != -1
+                or legacy['stageCode'] == 7 and (hit == 0 or foreground == 0)):
+            return None
+        return {**legacy, 'schemaVersion': 2, 'hitMatchesChild': hit,
+                'foregroundMatchesDialog': foreground}
     if (type(attempt) is not int or not 1 <= attempt <= 2
             or type(numeric) is not dict or set(numeric) != {'stageCode', 'knownMask', 'passedMask'}
             or any(type(value) is not int for value in numeric.values())):

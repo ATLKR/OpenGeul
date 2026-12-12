@@ -372,7 +372,7 @@ class ReviewedNativeStatusInverseTests(unittest.TestCase):
     def test_exact_current_sources_restore_only_the_fixed_b695_preimages(self):
         contracts = self.contracts()
         for name, expected in self.PREIMAGES.items():
-            raw = contracts.without_reviewed_native_pdf_status(name, contracts.without_reviewed_new_document_locale(name, contracts.without_reviewed_error_recent_locale(name, (ROOT / 'e2e' / name).read_bytes())))
+            raw = contracts.without_reviewed_native_pdf_status(name, contracts.without_reviewed_new_document_locale(name, contracts.without_reviewed_error_recent_locale(name, contracts.without_reviewed_filename_point_foreground(name, (ROOT / 'e2e' / name).read_bytes()))))
             restored = contracts.without_reviewed_status_locale(name, raw)
             self.assertEqual(hashlib.sha256(restored).hexdigest(), expected)
             self.assertEqual(contracts.current_reviewed_source(name), restored)
@@ -381,7 +381,7 @@ class ReviewedNativeStatusInverseTests(unittest.TestCase):
     def test_missing_duplicate_drift_and_other_save_guard_changes_are_rejected(self):
         contracts = self.contracts()
         for name in self.PREIMAGES:
-            raw = contracts.without_reviewed_native_pdf_status(name, contracts.without_reviewed_new_document_locale(name, contracts.without_reviewed_error_recent_locale(name, (ROOT / 'e2e' / name).read_bytes())))
+            raw = contracts.without_reviewed_native_pdf_status(name, contracts.without_reviewed_new_document_locale(name, contracts.without_reviewed_error_recent_locale(name, contracts.without_reviewed_filename_point_foreground(name, (ROOT / 'e2e' / name).read_bytes()))))
             before = contracts.without_reviewed_status_locale(name, raw)
             after_hunk = ''.join(contracts.NATIVE_STATUS_LOCALE_INVERSE[name]['hunks'][0]['afterLines']).encode()
             changed_guard = raw.replace(b'startsWith', b'endsWith', 1)
@@ -550,7 +550,7 @@ class ReviewedNewDocumentLocaleInverseTests(unittest.TestCase):
     def test_exact_current_locale_hunks_restore_only_the_fixed_e65_preimages(self):
         contracts, helper = self.helper()
         for name, expected in self.PREIMAGES.items():
-            raw = contracts.without_reviewed_error_recent_locale(name, (ROOT / 'e2e' / name).read_bytes())
+            raw = contracts.without_reviewed_error_recent_locale(name, contracts.without_reviewed_filename_point_foreground(name, (ROOT / 'e2e' / name).read_bytes()))
             prior = helper(name, raw)
             self.assertEqual(hashlib.sha256(prior).hexdigest(), expected)
             self.assertNotEqual(prior, raw)

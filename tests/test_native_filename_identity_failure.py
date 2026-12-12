@@ -33,7 +33,8 @@ CHANGES = (
 
 def exercise(change=None, *, attempt=2, query_error=False, input_error=False,
              writer_error=False, policy_error=False, changed_bounds=False,
-             after_write_error=False, methods=None):
+             after_write_error=False, methods=None, hit_mismatch=False,
+             foreground_mismatch=False, nonbool_comparisons=False):
     calls, records = [], []
     state = {'round': 0}
     primary = Poison()
@@ -44,6 +45,15 @@ def exercise(change=None, *, attempt=2, query_error=False, input_error=False,
     child = {**dialog_row, 'hwnd': 67, 'root': 66, 'cls': 'Edit'}
     combo = {**dialog_row, 'hwnd': 68, 'root': 66, 'cls': 'ComboBox'}
     rows = {20: parent, 66: dialog_row, 67: child, 68: combo}
+    class Condition:
+        def __bool__(self): calls.append(('comparison-bool',)); return False
+    class Hit(dict):
+        def __ne__(self, other): calls.append(('hit-comparison',)); return Condition()
+    class Foreground(int):
+        def __ne__(self, other): calls.append(('foreground-comparison',)); return Condition()
+    def hit(point):
+        calls.append(('hit',));state['hitRead']=True
+        return 20 if hit_mismatch and state['round']==attempt else 67
     def window(handle):
         calls.append(('window', handle))
         if handle == 66: state['round'] += 1
@@ -51,6 +61,7 @@ def exercise(change=None, *, attempt=2, query_error=False, input_error=False,
         result = copy.deepcopy(rows[handle])
         if change and state['round'] == attempt and handle == change[0]:
             result[change[1]] = copy.deepcopy(change[2])
+        if state.pop('hitRead',False) and nonbool_comparisons: result=Hit(result)
         return result
     def called(name, value):
         calls.append((name,))
@@ -62,7 +73,8 @@ def exercise(change=None, *, attempt=2, query_error=False, input_error=False,
     owner = SimpleNamespace(_app=lambda: calls.append(('app',)), windows={20: None},
         dialogs={}, _record=record, probe=SimpleNamespace(window=window,
             parent=lambda handle: called('parent', 68),
-            hit=lambda point: called('hit', 67), foreground=lambda: called('foreground', 66)))
+            hit=hit, foreground=lambda: called('foreground', Foreground(66)if nonbool_comparisons
+                else 20 if foreground_mismatch and state['round']==attempt else 66)))
     combo_wrapper = SimpleNamespace(handle=68, class_name=lambda: called('combo-class', 'ComboBox'))
     def rectangle():
         calls.append(('rectangle',))
@@ -101,10 +113,11 @@ class FilenameIdentityFailureTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         value = rows[0]
         self.assertEqual(set(value), {'schemaVersion', 'diagnosticOnly', 'acceptanceEligible',
-            'attempt', 'stageCode', 'knownMask', 'passedMask', 'observationAtomic'})
+            'attempt', 'stageCode', 'knownMask', 'passedMask', 'observationAtomic',
+            'hitMatchesChild', 'foregroundMatchesDialog'})
         self.assertTrue(all(type(item) is int for item in value.values()))
         self.assertEqual((value['schemaVersion'], value['diagnosticOnly'],
-                          value['acceptanceEligible'], value['observationAtomic']), (1, 1, 0, 0))
+                          value['acceptanceEligible'], value['observationAtomic']), (2, 1, 0, 0))
         self.assertNotIn(('input',), result.calls)
         return value
 
@@ -117,6 +130,7 @@ class FilenameIdentityFailureTests(unittest.TestCase):
                     value = self.numeric(result)
                     self.assertEqual((value['attempt'], value['stageCode'], value['knownMask'], value['passedMask']),
                         (attempt, 5, (1 << (index + 1)) - 1, (1 << index) - 1))
+                    self.assertEqual((-1,-1),(value['hitMatchesChild'],value['foregroundMatchesDialog']))
 
     def test_success_keeps_two_reads_one_input_and_no_new_record(self):
         result = exercise()
@@ -140,6 +154,7 @@ class FilenameIdentityFailureTests(unittest.TestCase):
         self.assertIs(type(result.error), AssertionError)
         value = self.numeric(result)
         self.assertEqual((value['attempt'], value['stageCode'], value['knownMask'], value['passedMask']), (2, 7, 4095, 4095))
+        self.assertEqual((1,1),(value['hitMatchesChild'],value['foregroundMatchesDialog']))
 
     def test_writer_or_projection_fault_keeps_original_exception_and_no_input(self):
         for options in ({'writer_error': True}, {'policy_error': True}):
@@ -168,12 +183,65 @@ class FilenameIdentityFailureTests(unittest.TestCase):
         cases = [dict(change=change, attempt=attempt) for attempt in (1, 2) for change in CHANGES]
         cases += [{}, {'query_error': True}, {'input_error': True}, {'changed_bounds': True},
                   {'after_write_error': True}]
+        cases += [dict(attempt=attempt,**change)for attempt in (1,2)for change in
+            ({'hit_mismatch':True},{'foreground_mismatch':True},
+             {'hit_mismatch':True,'foreground_mismatch':True},{'nonbool_comparisons':True})]
         for case in cases:
             with self.subTest(case=cases.index(case)):
                 original = exercise(methods=previous, **case)
                 current = exercise(**case)
                 self.assertEqual(current.calls, original.calls)
                 self.assertIs(type(current.error), type(original.error))
+
+    def test_point_or_foreground_first_failure_is_distinct_on_each_original_read(self):
+        for attempt in (1,2):
+            for options,expected in (({'hit_mismatch':True},(0,-1)),
+                    ({'foreground_mismatch':True},(1,0)),
+                    ({'hit_mismatch':True,'foreground_mismatch':True},(0,-1))):
+                with self.subTest(attempt=attempt,kind=expected):
+                    result=exercise(attempt=attempt,**options)
+                    self.assertIs(type(result.error),AssertionError)
+                    self.assertNotIn(('input',),result.calls)
+                    rows=[row for operation,row in result.records if operation=='filename-identity-failure-numeric']
+                    self.assertEqual(1,len(rows));row=rows[0]
+                    self.assertEqual((2,attempt,6,4095,4095),tuple(row[key]for key in
+                        ('schemaVersion','attempt','stageCode','knownMask','passedMask')))
+                    self.assertEqual(expected,(row['hitMatchesChild'],row['foregroundMatchesDialog']))
+                    self.assertEqual(attempt,result.calls.count(('hit',)))
+                    self.assertEqual(attempt,result.calls.count(('foreground',)))
+
+    def test_new_comparison_observer_does_not_coerce_nonbool_results_again(self):
+        result=exercise(nonbool_comparisons=True)
+        self.assertIsNone(result.error)
+        self.assertEqual(4,result.calls.count(('comparison-bool',)))
+        self.assertEqual(2,result.calls.count(('hit-comparison',)))
+        self.assertEqual(2,result.calls.count(('foreground-comparison',)))
+        self.assertEqual(1,result.calls.count(('input',)))
+
+    def test_schema2_is_closed_bounded_and_preserves_legacy_schema1_exactly(self):
+        collect=policy.filename_identity_failure_observation
+        legacy={'stageCode':6,'knownMask':4095,'passedMask':4095}
+        expected={'schemaVersion':1,'diagnosticOnly':1,'acceptanceEligible':0,'attempt':2,
+            'stageCode':6,'knownMask':4095,'passedMask':4095,'observationAtomic':0}
+        self.assertEqual(expected,collect(2,legacy))
+        self.assertEqual(json.dumps(expected,separators=(',',':')),
+            json.dumps(collect(2,legacy),separators=(',',':')))
+        for hit,foreground in ((-1,-1),(0,-1),(1,-1),(1,0),(1,1),(-1,0),(-1,1)):
+            numeric={**legacy,'hitMatchesChild':hit,'foregroundMatchesDialog':foreground}
+            result=collect(2,numeric)
+            self.assertIsNotNone(result)
+            self.assertEqual({**expected,'schemaVersion':2,'hitMatchesChild':hit,
+                'foregroundMatchesDialog':foreground},result)
+            self.assertTrue(all(type(item)is int for item in result.values()))
+            self.assertLessEqual(len(json.dumps(result,separators=(',',':')).encode('ascii')),256)
+        valid={**legacy,'hitMatchesChild':1,'foregroundMatchesDialog':0}
+        for change in ({'hitMatchesChild':True},{'foregroundMatchesDialog':False},
+                {'hitMatchesChild':2},{'foregroundMatchesDialog':-2},{'stageCode':5},
+                {'hitMatchesChild':0,'foregroundMatchesDialog':0},{'hitMatchesChild':0,'foregroundMatchesDialog':1},
+                {'stageCode':7},{'extra':0}):
+            self.assertIsNone(collect(2,{**valid,**change}))
+        self.assertIsNone(collect(2,{**legacy,'hitMatchesChild':1}))
+        self.assertIsNone(collect(2,{**legacy,'foregroundMatchesDialog':1}))
 
 
 ORIGINAL_FILENAME_POLICY = '''def require_filename_control(child, combo, dialog):
@@ -283,7 +351,9 @@ class FilenameIdentityPolicyTests(unittest.TestCase):
         self.assertEqual(counts, [1, 1])
 
     def test_original_window_and_reviewed_numeric_policy_ast_stay_pinned(self):
-        tree = ast.parse((ROOT/'e2e/native_document_policy.py').read_bytes())
+        import test_clipboard_callback_observation as ledger
+        tree = ast.parse(ledger.without_reviewed_filename_point_foreground('native_document_policy.py',
+            (ROOT/'e2e/native_document_policy.py').read_bytes()))
         expected = {'_window': 'd88ce6544884129da75555d9612392d120f40625c52d94378c046ba9331e0ec1',
             'require_filename_control': '309319b9916bd6c02d06b39c1ffef5ccf9a855f1d572f109637ec6e5685d5135',
             'filename_identity_failure_observation': '4bf313a198d9302f0858341cfbbdb3b81c8a82bf23e3b26cf0bad7bd0459068b'}
@@ -294,6 +364,38 @@ class FilenameIdentityPolicyTests(unittest.TestCase):
 
 
 class FilenameIdentityInverseTests(unittest.TestCase):
+    def test_point_foreground_layer_restores_exact_b2_sources_before_all_original_inverses(self):
+        import test_clipboard_callback_observation as ledger
+        expected={'native_document_windows.py':'d801783d9030cb70bc9f9323182f3cc23c70f88b1db42a890c67097e0025046d',
+            'native_document_policy.py':'22586b98854f4a174008a93f6481cf34f36278e598e7863251971adddd3417f3'}
+        self.assertEqual(set(expected),set(ledger.FILENAME_POINT_FOREGROUND_INVERSE))
+        for name,digest in expected.items():
+            raw=(ROOT/'e2e'/name).read_bytes();row=ledger.FILENAME_POINT_FOREGROUND_INVERSE[name]
+            self.assertEqual(hashlib.sha256(raw).hexdigest(),row['afterSha256'])
+            restored=ledger.without_reviewed_filename_point_foreground(name,raw)
+            self.assertEqual(hashlib.sha256(restored).hexdigest(),digest)
+            self.assertIs(restored,ledger.without_reviewed_filename_point_foreground(name,restored))
+            self.assertEqual(len(row['hunks']),2 if name=='native_document_windows.py'else 1)
+        marker=b'synthetic-nonowned'
+        self.assertIs(marker,ledger.without_reviewed_filename_point_foreground('driver.py',marker))
+
+    def test_point_foreground_inverse_rejects_missing_duplicate_and_unrelated_guard_drift(self):
+        import test_clipboard_callback_observation as ledger
+        for name in ledger.FILENAME_POINT_FOREGROUND_INVERSE:
+            raw=(ROOT/'e2e'/name).read_bytes();row=ledger.FILENAME_POINT_FOREGROUND_INVERSE[name]
+            variants=[raw+b'\n',raw.replace(b"'schemaVersion': 2",b"'schemaVersion': 1",1)
+                if name=='native_document_policy.py'else raw.replace(b'double_checked_action(read, write)',
+                    b'double_checked_action(read, lambda row: None)',1)]
+            for hunk in row['hunks']:
+                block=''.join(hunk['afterLines']).encode();before=''.join(hunk['beforeLines']).encode()
+                self.assertEqual(1,raw.count(block))
+                variants.append(raw.replace(block,block+block,1))
+                missing=raw.replace(block,before,1)
+                if hashlib.sha256(missing).hexdigest()!=row['beforeSha256']:variants.append(missing)
+            for index,variant in enumerate(variants):
+                with self.subTest(file=name,mutation=index),self.assertRaises(ValueError):
+                    ledger.without_reviewed_filename_point_foreground(name,variant)
+
     def test_exact_new_postimage_and_explicit_original_postimage_preserve_old_routes(self):
         import test_clipboard_callback_observation as ledger
         current = ledger.current_reviewed_source('native_document_windows.py')
