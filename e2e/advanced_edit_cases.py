@@ -13,7 +13,7 @@ import hashlib
 import math
 from contextlib import contextmanager
 from playwright.sync_api import expect
-from driver import digest, edit, menu, primary_modifier
+from driver import digest, edit, menu, primary_modifier, native_public_text
 from advanced_edit_oracle import (inspect_advanced_hwpx, assert_grid, assert_field,
     assert_equation, assert_equation_ink, assert_notes, assert_page, assert_textbox, require_body, assert_population, assert_checkpoint, checkpoint_diagnostic)
 from test_editor import FIXTURES
@@ -507,7 +507,7 @@ class AdvancedEditCases:
         self.area().focus(); self.page.keyboard.press('Escape')
         self.page.locator('#icon-toolbar button[data-cmd="format:object-properties"]').click()
         d=self.page.locator('.pp-dialog'); expect(d).to_be_visible(); panel=d.locator('.dialog-tab-panel[data-tab=basic]')
-        ratio=panel.get_by_label('비율 유지',exact=True); ratio.uncheck()
+        ratio=panel.get_by_label(native_public_text(self.page,'textboxKeepRatio'),exact=True); ratio.uncheck()
         panel.locator('input[type=number]').nth(0).fill('45'); panel.locator('input[type=number]').nth(1).fill('25')
         _textbox_preapply(panel,self.folder)
         d.locator('.cs-right-col .dialog-btn-primary').click()

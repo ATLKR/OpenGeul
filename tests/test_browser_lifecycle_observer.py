@@ -141,6 +141,7 @@ class DriverTests(unittest.TestCase):
             def wait_for_function(self,*a,**kw):
                 calls.append('wait-loaded');self.wait_timeout=kw.get('timeout')
                 if failure:self.emit(event,self);raise original
+                return types.SimpleNamespace(dispose=lambda:None)
             def screenshot(self,*a,**kw):calls.append('screenshot')
             def evaluate(self,*a,**kw):return {'platform':'synthetic','userAgent':'synthetic'}
         page=Page()

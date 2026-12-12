@@ -12,7 +12,7 @@ import re
 import shutil
 import subprocess
 from playwright.sync_api import expect
-from driver import Session, digest, edit, menu, primary_modifier, until
+from driver import Session, digest, edit, menu, primary_modifier, until, native_public_text
 from hwpx_oracle import inspect_hwpx
 from native_architecture import verify_process
 from supported_feature_oracle import (
@@ -107,7 +107,7 @@ class SupportedTests:
         inputs = dialog.locator('.find-dialog-input')
         self.assertEqual(inputs.count(), 2)
         inputs.nth(0).fill('FIND-OLD'); inputs.nth(1).fill('FIND-NEW')
-        dialog.get_by_role('button', name='모두 바꾸기', exact=True).click()
+        dialog.get_by_role('button', name=native_public_text(self.page,'replaceAll'), exact=True).click()
         dialog.locator('.dialog-close').click()
         text = inspect_hwpx(self.save())['text']
         self.assertEqual(text, 'PLAIN-HEAD FIND-NEW FIND-NEW FORMAT-MARKER'); self.checked('replace')

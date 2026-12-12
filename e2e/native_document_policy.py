@@ -202,13 +202,21 @@ def require_dialog_action(actual, expected):
         raise AssertionError('Native dialog action label, ID, title or document prompt changed')
     return actual
 
-def unsaved_dialog_action(choice, document_name):
-    if (choice not in UNSAVED_CHOICE_IDS or not isinstance(document_name, str)
+UNSAVED_LOCALE_LABELS = {
+    1: {'저장': '저장', '저장 안 함': '저장 안 함', '취소': '취소'},
+    2: {'저장': 'Save', '저장 안 함': 'Discard', '취소': 'Cancel'},
+}
+UNSAVED_LOCALE_TITLES = {1: '저장 확인', 2: 'Confirm save'}
+
+def unsaved_dialog_action(choice, document_name, *, locale_code=1):
+    if (type(locale_code) is not int or locale_code not in UNSAVED_LOCALE_LABELS
+            or choice not in UNSAVED_CHOICE_IDS or not isinstance(document_name, str)
             or not document_name or len(document_name) > 512
             or any(character in document_name for character in ('\r', '\n', '\0'))):
         raise AssertionError('Expected unsaved-document choice/name is invalid')
-    return {'sourceDefinedLogicalId': UNSAVED_CHOICE_IDS[choice], 'label': choice, 'title': '저장 확인',
-            'promptText': f'{document_name}의 변경 내용을 저장할까요?'}
+    return {'sourceDefinedLogicalId': UNSAVED_CHOICE_IDS[choice],
+            'label': UNSAVED_LOCALE_LABELS[locale_code][choice], 'title': UNSAVED_LOCALE_TITLES[locale_code],
+            'promptText': f'{document_name}의 변경 내용을 저장할까요?' if locale_code == 1 else f'Save changes to {document_name}?'}
 
 def require_unsaved_dialog_action(actual, expected):
     """Bind the source-defined action through the complete owned TaskDialog.
@@ -216,11 +224,14 @@ def require_unsaved_dialog_action(actual, expected):
     TaskDialog nButtonID is a return value. GWL_ID is only observed window data;
     this boundary does not claim to observe a native logical-command callback.
     """
+    locale_code = next((code for code, title in UNSAVED_LOCALE_TITLES.items()
+                        if type(expected) is dict and expected.get('title') == title), 0)
+    labels = {label: UNSAVED_CHOICE_IDS[choice] for choice, label in UNSAVED_LOCALE_LABELS.get(locale_code, {}).items()}
     if (type(expected) is not dict or set(expected)!={'sourceDefinedLogicalId','label','title','promptText'}
-            or expected.get('label') not in UNSAVED_CHOICE_IDS
+            or expected.get('label') not in labels
             or type(expected.get('sourceDefinedLogicalId')) is not int
-            or expected['sourceDefinedLogicalId']!=UNSAVED_CHOICE_IDS[expected['label']]
-            or expected.get('title')!='저장 확인'
+            or expected['sourceDefinedLogicalId']!=labels[expected['label']]
+            or locale_code == 0
             or not isinstance(expected.get('promptText'),str) or not 0<len(expected['promptText'])<=4096):
         raise AssertionError('Unsaved action differs from the locked logical definition')
     if (type(actual) is not dict or set(actual)!={'dialog','buttons','selectedHwnd','title','promptText'}
@@ -232,11 +243,11 @@ def require_unsaved_dialog_action(actual, expected):
     rows=actual['buttons']
     if type(rows) is not list or len(rows)!=3 or type(actual['selectedHwnd']) is not int:
         raise AssertionError('Unsaved dialog needs the complete source-defined button triplet')
-    labels=set();handles=set();selected=None
+    observed_labels=set();handles=set();selected=None
     for row in rows:
         if (type(row) is not dict or set(row)!={'window','wrapperHwnd','controlId','label'}
-                or type(row['label']) is not str or row['label'] not in UNSAVED_CHOICE_IDS
-                or row['label'] in labels or type(row['wrapperHwnd']) is not int
+                or type(row['label']) is not str or row['label'] not in labels
+                or row['label'] in observed_labels or type(row['wrapperHwnd']) is not int
                 or type(row['controlId']) is not int or not -2**31<=row['controlId']<2**31):
             raise AssertionError('Unsaved dialog button configuration is foreign or ambiguous')
         window=_window(row['window'])
@@ -245,11 +256,11 @@ def require_unsaved_dialog_action(actual, expected):
                 or any(window[key]!=dialog[key] for key in ('pid','tid','owners'))
                 or window['root']!=dialog['hwnd']):
             raise AssertionError('Unsaved button identity is outside the exact owned TaskDialog')
-        labels.add(row['label']);handles.add(window['hwnd'])
+        observed_labels.add(row['label']);handles.add(window['hwnd'])
         if window['hwnd']==actual['selectedHwnd']:selected=row
-    if labels!=set(UNSAVED_CHOICE_IDS) or selected is None:
+    if observed_labels!=set(labels) or selected is None:
         raise AssertionError('Unsaved dialog source configuration or selected HWND changed')
-    logical=UNSAVED_CHOICE_IDS[selected['label']]
+    logical=labels[selected['label']]
     if selected['label']!=expected['label'] or logical!=expected['sourceDefinedLogicalId']:
         raise AssertionError('Selected TaskDialog label has a different source-defined action')
     return {'sourceDefinedLogicalId':logical,'label':selected['label'],'title':actual['title'],

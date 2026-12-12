@@ -159,7 +159,8 @@ class RecentEmptyTaskDialogTests(unittest.TestCase):
             with self.assertRaises(ValueError):restore(damaged)
 
     def test_public_recent_profile_clear_and_restart_postconditions_are_unchanged(self):
-        raw=(ROOT/'e2e/test_supported_features.py').read_bytes()
+        from test_clipboard_callback_observation import current_reviewed_source
+        raw=current_reviewed_source('test_supported_features.py')
         after="self.session.acknowledge_native_information('최근 문서가 없습니다.', operation='file:open-recent-empty')".encode()
         before="self.session.acknowledge_native_information('최근 문서가 없습니다.')".encode()
         self.assertEqual(raw.count(after),1)

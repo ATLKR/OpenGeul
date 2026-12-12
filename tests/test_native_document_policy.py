@@ -1,5 +1,6 @@
 """Small Win32 observation boundary and independent ZIP/XML oracle tests."""
 import copy
+from contextlib import nullcontext
 import io
 import sys
 from pathlib import Path
@@ -295,7 +296,8 @@ class FilenameInputBoundaryTests(unittest.TestCase):
 
 class UnsavedChoiceBoundaryTests(unittest.TestCase):
     def choose(self, *, choice='저장', control_id=0, labels=('저장','저장 안 함','취소'),
-               prompt='창 B 문서.hwpx의 변경 내용을 저장할까요?', title='저장 확인', definition=None):
+               prompt='창 B 문서.hwpx의 변경 내용을 저장할까요?', title='저장 확인', definition=None,
+               locale_code=1, new_document=False):
         from native_document_windows import BoundDocumentWindow
         events = []; state = {'visible': True}
         native={66:{**editor(66),'pid':321,'tid':99,'cls':'#32770','owners':[20]}}
@@ -313,7 +315,8 @@ class UnsavedChoiceBoundaryTests(unittest.TestCase):
             probe=SimpleNamespace(window=lambda hwnd:copy.deepcopy(native[hwnd]),
                                  user=SimpleNamespace(IsWindow=lambda hwnd: True,
                                                       IsWindowVisible=lambda hwnd: state['visible'])))
-        bound = BoundDocumentWindow(owner, 'B', None, editor(20))
+        page = SimpleNamespace(evaluate=lambda expression: locale_code, wait_for_timeout=lambda milliseconds: None)
+        bound = BoundDocumentWindow(owner, 'B', page, editor(20))
         bound.bind_dialog = lambda dialog:copy.deepcopy(native[66])
         bound._prompt_text = lambda dialog: prompt
         def click(dialog, button, **expected):
@@ -323,9 +326,9 @@ class UnsavedChoiceBoundaryTests(unittest.TestCase):
         def once(check, **kw):
             if not check(): raise AssertionError('Read-only condition is not ready')
         from native_document_policy import unsaved_dialog_action
-        action=definition or unsaved_dialog_action(choice,'창 B 문서.hwpx')
-        with patch('driver.until', once),patch('native_document_windows.unsaved_dialog_action',return_value=action):
-            try: bound.choose_unsaved(choice, '창 B 문서.hwpx')
+        override = patch('native_document_windows.unsaved_dialog_action', return_value=definition) if definition is not None else nullcontext()
+        with patch('driver.until', once), override:
+            try: bound.choose_unsaved(choice, None if new_document else '창 B 문서.hwpx', new_document=new_document)
             except AssertionError as error:
                 error.input_events = events.copy()
                 raise
@@ -337,6 +340,27 @@ class UnsavedChoiceBoundaryTests(unittest.TestCase):
                 events = self.choose(choice=choice, control_id=0)
                 self.assertEqual(events, [{'expected_source_logical_id': control_id, 'expected_label': choice,
                     'expected_title': '저장 확인', 'expected_prompt': '창 B 문서.hwpx의 변경 내용을 저장할까요?'}])
+
+    def test_english_full_owned_configuration_keeps_the_same_logical_actions(self):
+        labels = ('Save', 'Discard', 'Cancel')
+        for choice, label, logical_id in (('저장', 'Save', 1004), ('저장 안 함', 'Discard', 1008), ('취소', 'Cancel', 1001)):
+            events = self.choose(choice=choice, locale_code=2, labels=labels,
+                                 title='Confirm save', prompt='Save changes to 창 B 문서.hwpx?')
+            self.assertEqual(events, [{'expected_source_logical_id': logical_id, 'expected_label': label,
+                'expected_title': 'Confirm save', 'expected_prompt': 'Save changes to 창 B 문서.hwpx?'}])
+        events = self.choose(choice='저장', locale_code=2, labels=labels, title='Confirm save',
+                             prompt='Save changes to New Document.hwp?', new_document=True)
+        self.assertEqual(events[0]['expected_prompt'], 'Save changes to New Document.hwp?')
+
+    def test_unknown_locale_or_mixed_source_labels_send_no_input(self):
+        for options in ({'locale_code': 0}, {'locale_code': 3},
+                        {'locale_code': 2, 'labels': ('Save', '저장 안 함', 'Cancel'),
+                         'title': 'Confirm save', 'prompt': 'Save changes to 창 B 문서.hwpx?'},
+                        {'locale_code': 2, 'labels': ('Save', 'Discard', 'Cancel'),
+                         'title': 'Confirm save', 'prompt': 'Save changes to another.hwpx?'}):
+            with self.subTest(code=options['locale_code']), self.assertRaises((AssertionError, ValueError)) as caught:
+                self.choose(**options)
+            self.assertEqual(getattr(caught.exception, 'input_events', []), [])
 
     def test_observed_gwl_id_is_not_falsely_used_as_the_taskdialog_return_id(self):
         for observed in (0,1,2,1000,1001,1008):
@@ -576,7 +600,7 @@ class UnsavedFailureObservationTests(unittest.TestCase):
                 IsWindowVisible=lambda hwnd:not state['closed'])))
         bound=SimpleNamespace(owner=owner,bind_dialog=bind,_prompt_text=prompt,click_dialog_button=click,
             finish_dialog=lambda hwnd:events.append('finish'),
-            page=SimpleNamespace(wait_for_timeout=lambda milliseconds:events.append('pump')))
+            page=SimpleNamespace(wait_for_timeout=lambda milliseconds:events.append('pump'), evaluate=lambda expression:1))
         def until(check,*,timeout,pump):
             events.append(('timeout',timeout));state['waits']+=1
             if state['waits']==1:
@@ -665,3 +689,37 @@ class UnsavedFailureObservationTests(unittest.TestCase):
         self.assertEqual(current.events.count('input'),1)
 
 if __name__ == '__main__': unittest.main()
+
+
+class UnsavedLocaleDefinitionTests(unittest.TestCase):
+    def test_source_defined_english_actions_keep_ids_and_exact_document_prompt(self):
+        from native_document_policy import unsaved_dialog_action
+        for choice, label, logical_id in (('저장', 'Save', 1004), ('저장 안 함', 'Discard', 1008), ('취소', 'Cancel', 1001)):
+            self.assertEqual(unsaved_dialog_action(choice, 'source.hwpx', locale_code=2),
+                {'sourceDefinedLogicalId': logical_id, 'label': label, 'title': 'Confirm save',
+                 'promptText': 'Save changes to source.hwpx?'})
+        for code in (0, True, 'en', None, 3):
+            with self.subTest(code=code), self.assertRaises(AssertionError):
+                unsaved_dialog_action('취소', 'source.hwpx', locale_code=code)
+
+    def test_english_and_korean_definitions_match_the_pinned_public_catalogues(self):
+        import hashlib,json,re
+        from native_document_policy import unsaved_dialog_action
+        from test_supported_selector_locale import SOURCE
+        for code, locale in ((1, 'ko'), (2, 'en')):
+            raw=(ROOT/f'tests/fixtures/rhwp-0.9.2-locale-{locale}.ts').read_bytes()
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), SOURCE['files'][locale]['sha256'])
+            hop=(ROOT/f'tests/fixtures/hop-0.5.6-locale-{locale}.ts').read_bytes()
+            self.assertEqual(hashlib.sha256(hop).hexdigest(), {'ko':'e604175926ca41a61d66d9ffc5d0953fff827e445159dfd0dcfc0daa137000b3','en':'3f98594a777a569e6995581ffdc8963820f5cb2874975050cec6383affa0c0dc'}[locale])
+            def text(data,key):
+                matches=re.findall(r'^\s*"'+re.escape(key)+r'": ("(?:[^"\\]|\\.)*"),?$', data.decode(), re.M)
+                self.assertEqual(len(matches),1);return json.loads(matches[0])
+            for choice,key in (('저장','command.file.save.label'),('저장 안 함','dialog.unsavedChanges.discardBtn.text')):
+                actual=unsaved_dialog_action(choice,'source.hwpx',locale_code=code)
+                self.assertEqual(actual['label'],text(raw,key))
+                self.assertEqual(actual['title'],text(raw,'dialog.unsavedChanges.title'))
+                self.assertEqual(actual['promptText'],text(hop,'hop.save.confirmPrompt').replace('{name}','source.hwpx'))
+            self.assertEqual(unsaved_dialog_action('취소','source.hwpx',locale_code=code)['label'],text(hop,'hop.common.cancel'))
+
+
+if __name__=='__main__':unittest.main()

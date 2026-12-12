@@ -55,6 +55,50 @@ def wait_native_status(page, key, *, timeout):
     status_handle.dispose()
 
 
+
+NATIVE_LOCALE_PREDICATE = "() => document.documentElement?.lang === 'ko' ? 1 : document.documentElement?.lang === 'en' ? 2 : 0"
+NATIVE_PUBLIC_TEXT = {
+    'newDocumentName': {1: '새 문서.hwp', 2: 'New Document.hwp'},
+    'textboxKeepRatio': {1: '비율 유지', 2: 'Keep ratio'},
+    'about': {1: '제품 정보', 2: 'About'},
+    'replaceAll': {1: '모두 바꾸기', 2: 'Replace All'},
+}
+NATIVE_LOADED_PREDICATE = r"""(request) => {
+    const nodes = document.querySelectorAll('#sb-message');
+    if (nodes.length !== 1) return false;
+    const text = nodes[0].textContent;
+    if (!request.newDocument) return typeof text === 'string' && text.includes(request.name);
+    const locale = document.documentElement?.lang;
+    if (locale === 'ko') return /^새 문서\.hwp — [1-9][0-9]*페이지$/.test(text);
+    if (locale === 'en') return /^New Document\.hwp — Pages: [1-9][0-9]*$/.test(text);
+    return false;
+}"""
+
+
+def native_locale_code(page):
+    code = page.evaluate(NATIVE_LOCALE_PREDICATE)
+    if type(code) is not int or code not in (0, 1, 2):
+        raise ValueError('Unknown public native locale code')
+    return code
+
+
+def native_public_text(page, key):
+    if type(key) is not str or key not in NATIVE_PUBLIC_TEXT:
+        raise ValueError('Unknown public native text key')
+    code = native_locale_code(page)
+    if code not in (1, 2):
+        raise ValueError('Unknown public native locale')
+    return NATIVE_PUBLIC_TEXT[key][code]
+
+
+def wait_native_loaded(page, name, *, new_document=False, timeout):
+    if (type(new_document) is not bool or type(timeout) is not int or not 0 < timeout <= 60000
+            or (name is not None if new_document else type(name) is not str or not 0 < len(name) <= 512)):
+        raise ValueError('Invalid explicit native document-load contract')
+    handle = page.wait_for_function(NATIVE_LOADED_PREDICATE,
+        arg={'name': name, 'newDocument': new_document}, timeout=timeout)
+    handle.dispose()
+
 def menu(page, command: str, *, category='file'):
     page.locator(f'[data-menu="{category}"] > .menu-title').click()
     page.locator(f'.md-item[data-cmd="{command}"]').click()
@@ -161,7 +205,10 @@ class Session:
                     expect(self.page.locator('#sb-message')).to_contain_text('HWP 파일을 선택',timeout=60000)
                 menu(self.page,'file:new-doc')
             self.lifecycle.phase(9)
-            self.wait_loaded(fixture.name if fixture else '새 문서.hwp')
+            if mode == 'native' and fixture is None:
+                self.wait_loaded(None, new_document=True)
+            else:
+                self.wait_loaded(fixture.name if fixture else '새 문서.hwp')
             self.lifecycle.phase(10)
             runtime={'mode':mode,'browser':self.browser.version,
                 'executableSha256':digest(executable) if executable else None,'fixtureSha256':digest(fixture) if fixture else None,
@@ -176,8 +223,13 @@ class Session:
             self.close()
             raise
 
-    def wait_loaded(self, name):
-        self.page.wait_for_function('(name) => document.querySelector("#sb-message")?.textContent.includes(name)',arg=name,timeout=60000)
+    def wait_loaded(self, name, *, new_document=False):
+        if self.mode == 'native':
+            wait_native_loaded(self.page, name, new_document=new_document, timeout=60000)
+        else:
+            if new_document:
+                raise ValueError('Explicit native new-document mode requires native UI')
+            self.page.wait_for_function('(name) => document.querySelector("#sb-message")?.textContent.includes(name)',arg=name,timeout=60000)
         # The filename is displayed before await canvasView.loadDocument().
         # Wait for observable editing readiness rather than adding an arbitrary delay.
         expect(self.page.locator('#style-bar')).to_have_css('pointer-events','auto',timeout=60000)

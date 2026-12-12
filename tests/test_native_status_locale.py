@@ -372,7 +372,7 @@ class ReviewedNativeStatusInverseTests(unittest.TestCase):
     def test_exact_current_sources_restore_only_the_fixed_b695_preimages(self):
         contracts = self.contracts()
         for name, expected in self.PREIMAGES.items():
-            raw = contracts.without_reviewed_native_pdf_status(name, (ROOT / 'e2e' / name).read_bytes())
+            raw = contracts.without_reviewed_native_pdf_status(name, contracts.without_reviewed_new_document_locale(name, (ROOT / 'e2e' / name).read_bytes()))
             restored = contracts.without_reviewed_status_locale(name, raw)
             self.assertEqual(hashlib.sha256(restored).hexdigest(), expected)
             self.assertEqual(contracts.current_reviewed_source(name), restored)
@@ -381,7 +381,7 @@ class ReviewedNativeStatusInverseTests(unittest.TestCase):
     def test_missing_duplicate_drift_and_other_save_guard_changes_are_rejected(self):
         contracts = self.contracts()
         for name in self.PREIMAGES:
-            raw = contracts.without_reviewed_native_pdf_status(name, (ROOT / 'e2e' / name).read_bytes())
+            raw = contracts.without_reviewed_native_pdf_status(name, contracts.without_reviewed_new_document_locale(name, (ROOT / 'e2e' / name).read_bytes()))
             before = contracts.without_reviewed_status_locale(name, raw)
             after_hunk = ''.join(contracts.NATIVE_STATUS_LOCALE_INVERSE[name]['hunks'][0]['afterLines']).encode()
             changed_guard = raw.replace(b'startsWith', b'endsWith', 1)
@@ -392,7 +392,7 @@ class ReviewedNativeStatusInverseTests(unittest.TestCase):
 
     def test_forged_postimage_pin_still_requires_literal_hunks_and_original_preimage(self):
         contracts = self.contracts()
-        raw = contracts.without_reviewed_native_pdf_status('driver.py', (ROOT / 'e2e/driver.py').read_bytes())
+        raw = contracts.without_reviewed_native_pdf_status('driver.py', contracts.without_reviewed_new_document_locale('driver.py', (ROOT / 'e2e/driver.py').read_bytes()))
         rows = copy.deepcopy(contracts.NATIVE_STATUS_LOCALE_INVERSE)
         rows['driver.py']['hunks'][0]['afterLines'][0] += '# synthetic hunk drift'
         with patch.object(contracts, 'NATIVE_STATUS_LOCALE_INVERSE', rows):
@@ -426,7 +426,7 @@ class ReviewedNativePdfStatusInverseTests(unittest.TestCase):
 
     def test_exact_pdf_status_hunks_restore_the_fixed_565_driver(self):
         contracts, helper = self.helper()
-        raw = (ROOT / 'e2e/driver.py').read_bytes()
+        raw = contracts.without_reviewed_new_document_locale('driver.py', (ROOT / 'e2e/driver.py').read_bytes())
         prior = helper('driver.py', raw)
         self.assertEqual(hashlib.sha256(prior).hexdigest(),
                          'a3beb5200f74beddc48f67406637ce4f0782c0c9f62227207ced9ba8d07c4666')
@@ -436,8 +436,8 @@ class ReviewedNativePdfStatusInverseTests(unittest.TestCase):
                          contracts.without_reviewed_status_locale('driver.py', prior))
 
     def test_pdf_status_missing_duplicate_drift_and_other_guard_changes_are_rejected(self):
-        _, helper = self.helper()
-        raw = (ROOT / 'e2e/driver.py').read_bytes()
+        contracts, helper = self.helper()
+        raw = contracts.without_reviewed_new_document_locale('driver.py', (ROOT / 'e2e/driver.py').read_bytes())
         for changed in (raw.replace(b"exportedPdf: 'PDF exported'", b"exportedPdf: 'Exporting PDF...'", 1),
                         raw + b'\n', raw + b"# exportedPdf\n",
                         raw.replace(b'startsWith', b'endsWith', 1)):
@@ -446,7 +446,7 @@ class ReviewedNativePdfStatusInverseTests(unittest.TestCase):
 
     def test_forged_pdf_postimage_pin_still_requires_literal_hunks_and_original_sha(self):
         contracts, helper = self.helper()
-        raw = (ROOT / 'e2e/driver.py').read_bytes()
+        raw = contracts.without_reviewed_new_document_locale('driver.py', (ROOT / 'e2e/driver.py').read_bytes())
         row = copy.deepcopy(contracts.NATIVE_PDF_STATUS_INVERSE)
         row['hunks'][0]['afterLines'][0] += '# synthetic hunk drift'
         with patch.object(contracts, 'NATIVE_PDF_STATUS_INVERSE', row):
@@ -463,6 +463,113 @@ class ReviewedNativePdfStatusInverseTests(unittest.TestCase):
         row.update(afterBytes=len(changed), afterSha256=hashlib.sha256(changed).hexdigest())
         with patch.object(contracts, 'NATIVE_PDF_STATUS_INVERSE', row):
             with self.assertRaisesRegex(ValueError, 'Reviewed native PDF status original bytes differ'):
+                helper('driver.py', changed)
+
+
+class NativeNewDocumentLocaleTests(unittest.TestCase):
+    def test_fixed_public_text_uses_only_exact_locale_and_closed_keys(self):
+        helper = getattr(driver, 'native_public_text', None)
+        self.assertTrue(callable(helper), 'Missing closed public native text observer')
+        expected = {'newDocumentName': ('새 문서.hwp', 'New Document.hwp'),
+                    'textboxKeepRatio': ('비율 유지', 'Keep ratio'),
+                    'about': ('제품 정보', 'About'), 'replaceAll': ('모두 바꾸기', 'Replace All')}
+        for key, pair in expected.items():
+            for code, text in enumerate(pair, 1):
+                page = SimpleNamespace(evaluate=lambda expression: code)
+                self.assertEqual(helper(page, key), text)
+        for code in (0, True, 'en', None, 3):
+            with self.subTest(code=code), self.assertRaises(ValueError):
+                helper(SimpleNamespace(evaluate=lambda expression: code), 'newDocumentName')
+        page = SimpleNamespace(evaluate=lambda expression: self.fail('Unknown key must not observe the page'))
+        with self.assertRaises(ValueError): helper(page, '__proto__')
+
+    def test_explicit_new_document_uses_public_source_name_without_aliasing_open_files(self):
+        helper = getattr(driver, 'wait_native_loaded', None)
+        self.assertTrue(callable(helper), 'Missing explicit native loaded observer')
+        for locale, text in (('ko', '새 문서.hwp — 1페이지'), ('en', 'New Document.hwp — Pages: 1')):
+            page = Page(locale, text)
+            helper(page, None, new_document=True, timeout=60000)
+            self.assertEqual(page.waits[0][1], {'name': None, 'newDocument': True})
+            self.assertEqual(page.waits[0][2], 60000)
+            self.assertEqual(page.handles[0].disposed, 1)
+            with self.assertRaises(AssertionError): helper(Page(locale, text), 'other.hwpx', timeout=60000)
+        for locale, text in (('en', '새 문서.hwp — 1페이지'), ('ko', 'New Document.hwp — Pages: 1'),
+                             ('en-US', 'New Document.hwp — Pages: 1'), ('', 'New Document.hwp — Pages: 1'),
+                             ('en', 'error New Document.hwp'), ('en', 'New Document.hwp — Pages: 0')):
+            with self.subTest(locale=locale), self.assertRaises(AssertionError):
+                helper(Page(locale, text), None, new_document=True, timeout=60000)
+        page = SimpleNamespace(wait_for_function=lambda *a, **k: self.fail('Invalid contract must not observe'))
+        for name, new in ((None, False), ('새 문서.hwp', True), ('', False), ('a.hwpx', 1)):
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                helper(page, name, new_document=new, timeout=60000)
+
+    def test_new_document_wait_keeps_duplicate_missing_and_explicit_file_guards(self):
+        helper = driver.wait_native_loaded
+        for statuses in ([], ['New Document.hwp — Pages: 1'] * 2):
+            page = Page('en', ''); page.state['statuses'] = statuses
+            with self.assertRaises(AssertionError): helper(page, None, new_document=True, timeout=60000)
+        with self.assertRaises(AssertionError):
+            helper(Page('en', 'New Document.hwp — Pages: 1'), '새 문서.hwp', timeout=60000)
+        page = Page('ko', 'New Document.hwp — 1페이지')
+        helper(page, 'New Document.hwp', timeout=60000)
+        self.assertEqual(page.waits[0][1], {'name': 'New Document.hwp', 'newDocument': False})
+
+    def test_loaded_observers_keep_editor_readiness_after_the_original_sixty_second_wait(self):
+        from native_document_windows import BoundDocumentWindow
+        for bound in (False, True):
+            page = Page('en', 'New Document.hwp — Pages: 1'); calls = []
+            page.locator = lambda selector: SimpleNamespace(wait_for=lambda **kwargs: calls.append((selector, kwargs)))
+            owner = SimpleNamespace(page=page, mode='native')
+            expectation = SimpleNamespace(to_have_css=lambda *args, **kwargs: calls.append((args, kwargs)))
+            with patch.object(driver, 'expect', return_value=expectation), \
+                    patch('playwright.sync_api.expect', return_value=expectation):
+                (BoundDocumentWindow.wait_loaded if bound else driver.Session.wait_loaded)(owner, None, new_document=True)
+            self.assertEqual(page.waits[0][2], 60000)
+            self.assertEqual(calls, [(('pointer-events', 'auto'), {'timeout': 60000}),
+                                    ('textarea[aria-label="문서 편집 입력"]', {'state': 'attached'})])
+
+    def test_all_owned_new_document_callers_use_the_explicit_contract(self):
+        for filename, count in (('native_document_lifecycle_cases.py', 3), ('native_ime_cases.py', 3)):
+            tree = ast.parse((ROOT / 'e2e' / filename).read_text())
+            calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                     and isinstance(node.func, ast.Attribute) and node.func.attr == 'wait_loaded']
+            self.assertEqual(len(calls), count)
+            for call in calls:
+                self.assertIsNone(ast.literal_eval(call.args[0]))
+                self.assertEqual([(key.arg, ast.literal_eval(key.value)) for key in call.keywords], [('new_document', True)])
+
+
+class ReviewedNewDocumentLocaleInverseTests(unittest.TestCase):
+    PREIMAGES = {'driver.py': 'f0efd9d7986bfaef54ab226be93f0951ee8d7114ae4fc4bbfc7cd28cfeaa89db', 'native_document_windows.py': '0dcd8a04684bb6231d3b4236fd1737a4e9089631e81bcaa13e8a4ac5142a123c', 'advanced_edit_cases.py': '20bf190ac3009372c4f68441fda6b8b2df106358a5b7280170fadcd10f7e8d5c', 'test_editor.py': '50f5ed6aee257c394c96da97de7b4c016c032b4a639f3cee26a6dfac91e25fa8', 'test_supported_features.py': 'db339393d18e610a7a9456d9b76702b6868384f87f1442c1a5e61f9d7cf898ae'}
+    def helper(self):
+        import test_clipboard_callback_observation as contracts
+        helper = getattr(contracts, 'without_reviewed_new_document_locale', None)
+        self.assertTrue(callable(helper), 'Missing exact new-document locale inverse')
+        return contracts, helper
+
+    def test_exact_current_locale_hunks_restore_only_the_fixed_e65_preimages(self):
+        _, helper = self.helper()
+        for name, expected in self.PREIMAGES.items():
+            raw = (ROOT / 'e2e' / name).read_bytes()
+            prior = helper(name, raw)
+            self.assertEqual(hashlib.sha256(prior).hexdigest(), expected)
+            self.assertNotEqual(prior, raw)
+            self.assertEqual(helper(name, prior), prior)
+            with self.assertRaises(ValueError): helper(name, raw + b'\n')
+
+    def test_postimage_forgery_cannot_bypass_literal_hunk_or_other_original_guards(self):
+        contracts, helper = self.helper()
+        raw = (ROOT / 'e2e/driver.py').read_bytes()
+        rows = copy.deepcopy(contracts.NATIVE_NEW_DOCUMENT_LOCALE_INVERSE)
+        rows['driver.py']['hunks'][0]['afterLines'][0] += '# synthetic hunk drift'
+        with patch.object(contracts, 'NATIVE_NEW_DOCUMENT_LOCALE_INVERSE', rows):
+            with self.assertRaisesRegex(ValueError, 'Reviewed new-document locale hunk differs'):
+                helper('driver.py', raw)
+        changed = raw.replace(b'startsWith', b'endsWith', 1)
+        rows = copy.deepcopy(contracts.NATIVE_NEW_DOCUMENT_LOCALE_INVERSE)
+        rows['driver.py'].update(afterBytes=len(changed), afterSha256=hashlib.sha256(changed).hexdigest())
+        with patch.object(contracts, 'NATIVE_NEW_DOCUMENT_LOCALE_INVERSE', rows):
+            with self.assertRaisesRegex(ValueError, 'Reviewed new-document locale original bytes differ'):
                 helper('driver.py', changed)
 
 

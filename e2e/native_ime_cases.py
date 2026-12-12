@@ -144,7 +144,7 @@ class NativeImeCases:
         # Real mode probe is confined to a fresh scratch document. Both accepted
         # results have exact persisted XML and trusted actual OS input receipts.
         # Event absence, undocumented getter 0, and layout alone are insufficient.
-        current.menu('file:new-doc');current.wait_loaded('새 문서.hwp');current.prepare()
+        current.menu('file:new-doc');current.wait_loaded(None, new_document=True);current.prepare()
         held_focus=keyboard.ready(language=0x0412)
         observer=CompositionObserver(current.page,keyboard)
         try:
@@ -166,7 +166,7 @@ class NativeImeCases:
                 'profile':active,'sourceQualified':False})
         finally:observer.close()
         if restore is None:
-            current.menu('file:new-doc');current.wait_loaded('새 문서.hwp')
+            current.menu('file:new-doc');current.wait_loaded(None, new_document=True)
         else:current.open(restore)
         current.prepare()
         after=keyboard.ready(language=0x0412)
@@ -198,7 +198,7 @@ class NativeImeCases:
         from driver import digest,until
         original=self.document;original_sha=digest(original)
         owner,current=self._ime_owner()
-        current.menu('file:new-doc');current.wait_loaded('새 문서.hwp');current.prepare()
+        current.menu('file:new-doc');current.wait_loaded(None, new_document=True);current.prepare()
         committed='ASCII BASE 한글 ENG'
         first_path=None
         with self._ime_keyboard(owner,current) as keyboard:

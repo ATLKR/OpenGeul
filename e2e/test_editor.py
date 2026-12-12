@@ -8,7 +8,7 @@ import unittest
 import zipfile
 import xml.etree.ElementTree as ET
 from playwright.sync_api import expect
-from driver import Session, digest, edit, menu, until, primary_modifier
+from driver import Session, digest, edit, menu, until, primary_modifier, native_public_text
 from hwpx_oracle import inspect_hwpx
 from native_controls import dismiss_error_dialog
 
@@ -50,7 +50,7 @@ class EditorTests(unittest.TestCase):
         self.page.locator('[data-menu="file"] > .menu-title').click()
         for command in ('file:open', 'file:save-as', 'file:about'):
             expect(self.page.locator(f'.md-item[data-cmd="{command}"]')).to_be_visible()
-        expect(self.page.locator('[data-cmd="file:about"] .md-label')).to_have_text('제품 정보')
+        expect(self.page.locator('[data-cmd="file:about"] .md-label')).to_have_text(native_public_text(self.page,'about'))
         if MODE == 'browser':
             for command in ('file:check-update', 'file:auto-check-update'):
                 item = self.page.locator(f'.md-item[data-cmd="{command}"]')

@@ -32,7 +32,8 @@ class ReconfigurationTests(unittest.TestCase):
         keyboard=SimpleNamespace(entries=[], prerequisites=lambda:{}, ready=lambda **unused:dict(focus),
             send=lambda keys,**unused:calls.append(('keys',tuple(keys))))
         current=SimpleNamespace(page=SimpleNamespace(wait_for_timeout=lambda unused:None),
-            menu=lambda command:calls.append(('menu',command)), wait_loaded=lambda unused:None,
+            menu=lambda command:calls.append(('menu',command)),
+            wait_loaded=lambda name, *, new_document=False:calls.append(('loaded',name,new_document)),
             prepare=lambda:None, open=lambda path:calls.append(('open',path)))
         class Harness(cases.NativeImeCases):
             def _ime_receipt(self,name,value):calls.append(('receipt',name,value))
@@ -63,6 +64,8 @@ class ReconfigurationTests(unittest.TestCase):
     def test_new_document_uses_current_mode_after_save_dialog(self):
         ime,calls=self.configure(None,False)
         self.assertIs(ime.last_requested_native,False)
+        self.assertTrue([row for row in calls if row[0]=='loaded'])
+        self.assertTrue(all(row==('loaded',None,True) for row in calls if row[0]=='loaded'))
         self.assertEqual([row for row in calls if row[0]=='profile'],[('profile',1),('profile',2),('profile',2)])
 
     def test_restored_document_uses_current_mode_after_save_dialog(self):

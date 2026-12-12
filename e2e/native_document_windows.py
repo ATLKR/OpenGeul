@@ -275,10 +275,10 @@ class BoundDocumentWindow:
             lambda observed: keyboard.send_keys('%{F4}', pause=.02, vk_packet=False))
         self.owner._record('native-Alt-F4-on-exact-editor', record)
 
-    def wait_loaded(self, name):
+    def wait_loaded(self, name, *, new_document=False):
         from playwright.sync_api import expect
-        self.page.wait_for_function('(name) => document.querySelector("#sb-message")?.textContent.includes(name)',
-                                    arg=name, timeout=60000)
+        from driver import wait_native_loaded
+        wait_native_loaded(self.page, name, new_document=new_document, timeout=60000)
         expect(self.page.locator('#style-bar')).to_have_css('pointer-events', 'auto', timeout=60000)
         self.page.locator('textarea[aria-label="문서 편집 입력"]').wait_for(state='attached')
 
@@ -524,9 +524,11 @@ class BoundDocumentWindow:
             raise
         self.owner._record('native-owned-dialog-button-once', record)
 
-    def choose_unsaved(self, choice, expected_name):
-        from driver import until
-        expected = unsaved_dialog_action(choice, expected_name)
+    def choose_unsaved(self, choice, expected_name, *, new_document=False):
+        from driver import until, native_locale_code, NATIVE_PUBLIC_TEXT
+        if type(new_document) is not bool or (new_document and expected_name is not None):
+            raise AssertionError('Invalid explicit unsaved new-document contract')
+        expected = unsaved_dialog_action(choice, NATIVE_PUBLIC_TEXT['newDocumentName'][1] if new_document else expected_name)
         observed = {}
         read_count = 0
         diagnostic = None
@@ -537,9 +539,14 @@ class BoundDocumentWindow:
             except BaseException:
                 diagnostic = None  # Never reuse a partial or previous attempt.
         def ready():
-            nonlocal read_count, diagnostic
+            nonlocal read_count, diagnostic, expected
             read_count = min(read_count + 1, 2147483647)
             diagnostic = None
+            locale_code = native_locale_code(self.page)
+            if locale_code == 0:
+                return False
+            document_name = NATIVE_PUBLIC_TEXT['newDocumentName'][locale_code] if new_document else expected_name
+            expected = unsaved_dialog_action(choice, document_name, locale_code=locale_code)
             try:
                 diagnostic = {'schemaVersion': 1, 'diagnosticOnly': 1, 'acceptanceEligible': 0,
                     'readCount': read_count, 'stageCode': 1, 'stageOutcomeKnown': 0, 'stagePassed': 0,
@@ -569,7 +576,7 @@ class BoundDocumentWindow:
             note(stageCode=6, stageOutcomeKnown=0, stagePassed=0)
             ready_buttons = [button for button in dialog.descendants(class_name='Button')
                              if button.is_visible() and button.is_enabled()]
-            buttons = [button for button in ready_buttons if button.window_text().replace('&', '').strip() == choice]
+            buttons = [button for button in ready_buttons if button.window_text().replace('&', '').strip() == expected['label']]
             note(stageCode=7, selectedButtonCountKnown=1, selectedButtonCount=len(buttons),
                  stageOutcomeKnown=int(len(buttons) != 1), stagePassed=0)
             if len(buttons) != 1: return False

@@ -857,9 +857,421 @@ def without_reviewed_native_pdf_status(name, raw):
         raise ValueError('Reviewed native PDF status original bytes differ')
     return restored
 
+
+NATIVE_NEW_DOCUMENT_LOCALE_INVERSE = {'driver.py': {'beforeBytes': 46262,
+               'beforeSha256': 'f0efd9d7986bfaef54ab226be93f0951ee8d7114ae4fc4bbfc7cd28cfeaa89db',
+               'afterBytes': 48642,
+               'afterSha256': 'a3fb7ef0e93252625a5e8000c9545f10e826d22855f2c468d43d9ad62bdc071f',
+               'hunks': [{'afterStart': 54,
+                          'beforeLines': ['    status_handle.dispose()\n',
+                                          '\n',
+                                          '\n',
+                                          "def menu(page, command: str, *, category='file'):\n"],
+                          'afterLines': ['    status_handle.dispose()\n',
+                                         '\n',
+                                         '\n',
+                                         '\n',
+                                         'NATIVE_LOCALE_PREDICATE = "() => '
+                                         "document.documentElement?.lang === 'ko' ? 1 : "
+                                         'document.documentElement?.lang === \'en\' ? 2 : 0"\n',
+                                         'NATIVE_PUBLIC_TEXT = {\n',
+                                         "    'newDocumentName': {1: '새 문서.hwp', 2: 'New "
+                                         "Document.hwp'},\n",
+                                         "    'textboxKeepRatio': {1: '비율 유지', 2: 'Keep ratio'},\n",
+                                         "    'about': {1: '제품 정보', 2: 'About'},\n",
+                                         "    'replaceAll': {1: '모두 바꾸기', 2: 'Replace All'},\n",
+                                         '}\n',
+                                         'NATIVE_LOADED_PREDICATE = r"""(request) => {\n',
+                                         "    const nodes = document.querySelectorAll('#sb-message');\n",
+                                         '    if (nodes.length !== 1) return false;\n',
+                                         '    const text = nodes[0].textContent;\n',
+                                         "    if (!request.newDocument) return typeof text === 'string' "
+                                         '&& text.includes(request.name);\n',
+                                         '    const locale = document.documentElement?.lang;\n',
+                                         "    if (locale === 'ko') return /^새 문서\\.hwp — "
+                                         '[1-9][0-9]*페이지$/.test(text);\n',
+                                         "    if (locale === 'en') return /^New Document\\.hwp — Pages: "
+                                         '[1-9][0-9]*$/.test(text);\n',
+                                         '    return false;\n',
+                                         '}"""\n',
+                                         '\n',
+                                         '\n',
+                                         'def native_locale_code(page):\n',
+                                         '    code = page.evaluate(NATIVE_LOCALE_PREDICATE)\n',
+                                         '    if type(code) is not int or code not in (0, 1, 2):\n',
+                                         "        raise ValueError('Unknown public native locale "
+                                         "code')\n",
+                                         '    return code\n',
+                                         '\n',
+                                         '\n',
+                                         'def native_public_text(page, key):\n',
+                                         '    if type(key) is not str or key not in '
+                                         'NATIVE_PUBLIC_TEXT:\n',
+                                         "        raise ValueError('Unknown public native text key')\n",
+                                         '    code = native_locale_code(page)\n',
+                                         '    if code not in (1, 2):\n',
+                                         "        raise ValueError('Unknown public native locale')\n",
+                                         '    return NATIVE_PUBLIC_TEXT[key][code]\n',
+                                         '\n',
+                                         '\n',
+                                         'def wait_native_loaded(page, name, *, new_document=False, '
+                                         'timeout):\n',
+                                         '    if (type(new_document) is not bool or type(timeout) is '
+                                         'not int or not 0 < timeout <= 60000\n',
+                                         '            or (name is not None if new_document else '
+                                         'type(name) is not str or not 0 < len(name) <= 512)):\n',
+                                         "        raise ValueError('Invalid explicit native "
+                                         "document-load contract')\n",
+                                         '    handle = '
+                                         'page.wait_for_function(NATIVE_LOADED_PREDICATE,\n',
+                                         "        arg={'name': name, 'newDocument': new_document}, "
+                                         'timeout=timeout)\n',
+                                         '    handle.dispose()\n',
+                                         '\n',
+                                         "def menu(page, command: str, *, category='file'):\n"]},
+                         {'afterStart': 205,
+                          'beforeLines': ["                menu(self.page,'file:new-doc')\n",
+                                          '            self.lifecycle.phase(9)\n',
+                                          "            self.wait_loaded(fixture.name if fixture else '새 "
+                                          "문서.hwp')\n",
+                                          '            self.lifecycle.phase(10)\n',
+                                          '            '
+                                          "runtime={'mode':mode,'browser':self.browser.version,\n"],
+                          'afterLines': ["                menu(self.page,'file:new-doc')\n",
+                                         '            self.lifecycle.phase(9)\n',
+                                         "            if mode == 'native' and fixture is None:\n",
+                                         '                self.wait_loaded(None, new_document=True)\n',
+                                         '            else:\n',
+                                         '                self.wait_loaded(fixture.name if fixture else '
+                                         "'새 문서.hwp')\n",
+                                         '            self.lifecycle.phase(10)\n',
+                                         '            '
+                                         "runtime={'mode':mode,'browser':self.browser.version,\n"]},
+                         {'afterStart': 223,
+                          'beforeLines': ['            raise\n',
+                                          '\n',
+                                          '    def wait_loaded(self, name):\n',
+                                          "        self.page.wait_for_function('(name) => "
+                                          'document.querySelector("#sb-message")?.textContent.includes(name)\',arg=name,timeout=60000)\n',
+                                          '        # The filename is displayed before await '
+                                          'canvasView.loadDocument().\n',
+                                          '        # Wait for observable editing readiness rather than '
+                                          'adding an arbitrary delay.\n'],
+                          'afterLines': ['            raise\n',
+                                         '\n',
+                                         '    def wait_loaded(self, name, *, new_document=False):\n',
+                                         "        if self.mode == 'native':\n",
+                                         '            wait_native_loaded(self.page, name, '
+                                         'new_document=new_document, timeout=60000)\n',
+                                         '        else:\n',
+                                         '            if new_document:\n',
+                                         "                raise ValueError('Explicit native "
+                                         "new-document mode requires native UI')\n",
+                                         "            self.page.wait_for_function('(name) => "
+                                         'document.querySelector("#sb-message")?.textContent.includes(name)\',arg=name,timeout=60000)\n',
+                                         '        # The filename is displayed before await '
+                                         'canvasView.loadDocument().\n',
+                                         '        # Wait for observable editing readiness rather than '
+                                         'adding an arbitrary delay.\n']}]},
+ 'native_document_windows.py': {'beforeBytes': 34327,
+                                'beforeSha256': '0dcd8a04684bb6231d3b4236fd1737a4e9089631e81bcaa13e8a4ac5142a123c',
+                                'afterBytes': 34951,
+                                'afterSha256': 'd801783d9030cb70bc9f9323182f3cc23c70f88b1db42a890c67097e0025046d',
+                                'hunks': [{'afterStart': 275,
+                                           'beforeLines': ['        '
+                                                           "self.owner._record('native-Alt-F4-on-exact-editor', "
+                                                           'record)\n',
+                                                           '\n',
+                                                           '    def wait_loaded(self, name):\n',
+                                                           '        from playwright.sync_api import '
+                                                           'expect\n',
+                                                           "        self.page.wait_for_function('(name) "
+                                                           '=> '
+                                                           'document.querySelector("#sb-message")?.textContent.includes(name)\',\n',
+                                                           '                                    '
+                                                           'arg=name, timeout=60000)\n',
+                                                           '        '
+                                                           "expect(self.page.locator('#style-bar')).to_have_css('pointer-events', "
+                                                           "'auto', timeout=60000)\n",
+                                                           '        '
+                                                           'self.page.locator(\'textarea[aria-label="문서 '
+                                                           '편집 입력"]\').wait_for(state=\'attached\')\n'],
+                                           'afterLines': ['        '
+                                                          "self.owner._record('native-Alt-F4-on-exact-editor', "
+                                                          'record)\n',
+                                                          '\n',
+                                                          '    def wait_loaded(self, name, *, '
+                                                          'new_document=False):\n',
+                                                          '        from playwright.sync_api import '
+                                                          'expect\n',
+                                                          '        from driver import '
+                                                          'wait_native_loaded\n',
+                                                          '        wait_native_loaded(self.page, name, '
+                                                          'new_document=new_document, timeout=60000)\n',
+                                                          '        '
+                                                          "expect(self.page.locator('#style-bar')).to_have_css('pointer-events', "
+                                                          "'auto', timeout=60000)\n",
+                                                          '        '
+                                                          'self.page.locator(\'textarea[aria-label="문서 '
+                                                          '편집 입력"]\').wait_for(state=\'attached\')\n']},
+                                          {'afterStart': 524,
+                                           'beforeLines': ['        '
+                                                           "self.owner._record('native-owned-dialog-button-once', "
+                                                           'record)\n',
+                                                           '\n',
+                                                           '    def choose_unsaved(self, choice, '
+                                                           'expected_name):\n',
+                                                           '        from driver import until\n',
+                                                           '        expected = '
+                                                           'unsaved_dialog_action(choice, '
+                                                           'expected_name)\n',
+                                                           '        observed = {}\n',
+                                                           '        read_count = 0\n'],
+                                           'afterLines': ['        '
+                                                          "self.owner._record('native-owned-dialog-button-once', "
+                                                          'record)\n',
+                                                          '\n',
+                                                          '    def choose_unsaved(self, choice, '
+                                                          'expected_name, *, new_document=False):\n',
+                                                          '        from driver import until, '
+                                                          'native_locale_code, NATIVE_PUBLIC_TEXT\n',
+                                                          '        if type(new_document) is not bool or '
+                                                          '(new_document and expected_name is not '
+                                                          'None):\n',
+                                                          "            raise AssertionError('Invalid "
+                                                          "explicit unsaved new-document contract')\n",
+                                                          '        expected = '
+                                                          'unsaved_dialog_action(choice, '
+                                                          "NATIVE_PUBLIC_TEXT['newDocumentName'][1] if "
+                                                          'new_document else expected_name)\n',
+                                                          '        observed = {}\n',
+                                                          '        read_count = 0\n']},
+                                          {'afterStart': 539,
+                                           'beforeLines': ['                diagnostic = None  # Never '
+                                                           'reuse a partial or previous attempt.\n',
+                                                           '        def ready():\n',
+                                                           '            nonlocal read_count, '
+                                                           'diagnostic\n',
+                                                           '            read_count = min(read_count + '
+                                                           '1, 2147483647)\n',
+                                                           '            diagnostic = None\n',
+                                                           '            try:\n',
+                                                           '                diagnostic = '
+                                                           "{'schemaVersion': 1, 'diagnosticOnly': 1, "
+                                                           "'acceptanceEligible': 0,\n"],
+                                           'afterLines': ['                diagnostic = None  # Never '
+                                                          'reuse a partial or previous attempt.\n',
+                                                          '        def ready():\n',
+                                                          '            nonlocal read_count, diagnostic, '
+                                                          'expected\n',
+                                                          '            read_count = min(read_count + 1, '
+                                                          '2147483647)\n',
+                                                          '            diagnostic = None\n',
+                                                          '            locale_code = '
+                                                          'native_locale_code(self.page)\n',
+                                                          '            if locale_code == 0:\n',
+                                                          '                return False\n',
+                                                          '            document_name = '
+                                                          "NATIVE_PUBLIC_TEXT['newDocumentName'][locale_code] "
+                                                          'if new_document else expected_name\n',
+                                                          '            expected = '
+                                                          'unsaved_dialog_action(choice, document_name, '
+                                                          'locale_code=locale_code)\n',
+                                                          '            try:\n',
+                                                          '                diagnostic = '
+                                                          "{'schemaVersion': 1, 'diagnosticOnly': 1, "
+                                                          "'acceptanceEligible': 0,\n"]},
+                                          {'afterStart': 576,
+                                           'beforeLines': ['            ready_buttons = [button for '
+                                                           'button in '
+                                                           "dialog.descendants(class_name='Button')\n",
+                                                           '                             if '
+                                                           'button.is_visible() and '
+                                                           'button.is_enabled()]\n',
+                                                           '            buttons = [button for button in '
+                                                           'ready_buttons if '
+                                                           "button.window_text().replace('&', "
+                                                           "'').strip() == choice]\n",
+                                                           '            note(stageCode=7, '
+                                                           'selectedButtonCountKnown=1, '
+                                                           'selectedButtonCount=len(buttons),\n',
+                                                           '                 '
+                                                           'stageOutcomeKnown=int(len(buttons) != 1), '
+                                                           'stagePassed=0)\n'],
+                                           'afterLines': ['            ready_buttons = [button for '
+                                                          'button in '
+                                                          "dialog.descendants(class_name='Button')\n",
+                                                          '                             if '
+                                                          'button.is_visible() and '
+                                                          'button.is_enabled()]\n',
+                                                          '            buttons = [button for button in '
+                                                          'ready_buttons if '
+                                                          "button.window_text().replace('&', "
+                                                          "'').strip() == expected['label']]\n",
+                                                          '            note(stageCode=7, '
+                                                          'selectedButtonCountKnown=1, '
+                                                          'selectedButtonCount=len(buttons),\n',
+                                                          '                 '
+                                                          'stageOutcomeKnown=int(len(buttons) != 1), '
+                                                          'stagePassed=0)\n']}]},
+ 'advanced_edit_cases.py': {'beforeBytes': 37157,
+                            'beforeSha256': '20bf190ac3009372c4f68441fda6b8b2df106358a5b7280170fadcd10f7e8d5c',
+                            'afterBytes': 37210,
+                            'afterSha256': 'b3e2eadedc0a4cc662495dabc494d414e69c71c6029431c10512bbd07dc264a6',
+                            'hunks': [{'afterStart': 13,
+                                       'beforeLines': ['from contextlib import contextmanager\n',
+                                                       'from playwright.sync_api import expect\n',
+                                                       'from driver import digest, edit, menu, '
+                                                       'primary_modifier\n',
+                                                       'from advanced_edit_oracle import '
+                                                       '(inspect_advanced_hwpx, assert_grid, '
+                                                       'assert_field,\n',
+                                                       '    assert_equation, assert_equation_ink, '
+                                                       'assert_notes, assert_page, assert_textbox, '
+                                                       'require_body, assert_population, '
+                                                       'assert_checkpoint, checkpoint_diagnostic)\n'],
+                                       'afterLines': ['from contextlib import contextmanager\n',
+                                                      'from playwright.sync_api import expect\n',
+                                                      'from driver import digest, edit, menu, '
+                                                      'primary_modifier, native_public_text\n',
+                                                      'from advanced_edit_oracle import '
+                                                      '(inspect_advanced_hwpx, assert_grid, '
+                                                      'assert_field,\n',
+                                                      '    assert_equation, assert_equation_ink, '
+                                                      'assert_notes, assert_page, assert_textbox, '
+                                                      'require_body, assert_population, '
+                                                      'assert_checkpoint, checkpoint_diagnostic)\n']},
+                                      {'afterStart': 507,
+                                       'beforeLines': ["        self.page.locator('#icon-toolbar "
+                                                       'button[data-cmd="format:object-properties"]\').click()\n',
+                                                       "        d=self.page.locator('.pp-dialog'); "
+                                                       'expect(d).to_be_visible(); '
+                                                       "panel=d.locator('.dialog-tab-panel[data-tab=basic]')\n",
+                                                       "        ratio=panel.get_by_label('비율 "
+                                                       "유지',exact=True); ratio.uncheck()\n",
+                                                       '        '
+                                                       "panel.locator('input[type=number]').nth(0).fill('45'); "
+                                                       "panel.locator('input[type=number]').nth(1).fill('25')\n",
+                                                       '        _textbox_preapply(panel,self.folder)\n'],
+                                       'afterLines': ["        self.page.locator('#icon-toolbar "
+                                                      'button[data-cmd="format:object-properties"]\').click()\n',
+                                                      "        d=self.page.locator('.pp-dialog'); "
+                                                      'expect(d).to_be_visible(); '
+                                                      "panel=d.locator('.dialog-tab-panel[data-tab=basic]')\n",
+                                                      '        '
+                                                      "ratio=panel.get_by_label(native_public_text(self.page,'textboxKeepRatio'),exact=True); "
+                                                      'ratio.uncheck()\n',
+                                                      '        '
+                                                      "panel.locator('input[type=number]').nth(0).fill('45'); "
+                                                      "panel.locator('input[type=number]').nth(1).fill('25')\n",
+                                                      '        '
+                                                      '_textbox_preapply(panel,self.folder)\n']}]},
+ 'test_editor.py': {'beforeBytes': 12831,
+                    'beforeSha256': '50f5ed6aee257c394c96da97de7b4c016c032b4a639f3cee26a6dfac91e25fa8',
+                    'afterBytes': 12873,
+                    'afterSha256': '962bf44fd48d2ce47a2807ae45f8ad3607c7b2c2a898f1b714902275552d8783',
+                    'hunks': [{'afterStart': 8,
+                               'beforeLines': ['import xml.etree.ElementTree as ET\n',
+                                               'from playwright.sync_api import expect\n',
+                                               'from driver import Session, digest, edit, menu, until, '
+                                               'primary_modifier\n',
+                                               'from hwpx_oracle import inspect_hwpx\n',
+                                               'from native_controls import dismiss_error_dialog\n'],
+                               'afterLines': ['import xml.etree.ElementTree as ET\n',
+                                              'from playwright.sync_api import expect\n',
+                                              'from driver import Session, digest, edit, menu, until, '
+                                              'primary_modifier, native_public_text\n',
+                                              'from hwpx_oracle import inspect_hwpx\n',
+                                              'from native_controls import dismiss_error_dialog\n']},
+                              {'afterStart': 50,
+                               'beforeLines': ["        for command in ('file:open', 'file:save-as', "
+                                               "'file:about'):\n",
+                                               '            '
+                                               'expect(self.page.locator(f\'.md-item[data-cmd="{command}"]\')).to_be_visible()\n',
+                                               '        '
+                                               'expect(self.page.locator(\'[data-cmd="file:about"] '
+                                               ".md-label')).to_have_text('제품 정보')\n",
+                                               "        if MODE == 'browser':\n",
+                                               "            for command in ('file:check-update', "
+                                               "'file:auto-check-update'):\n"],
+                               'afterLines': ["        for command in ('file:open', 'file:save-as', "
+                                              "'file:about'):\n",
+                                              '            '
+                                              'expect(self.page.locator(f\'.md-item[data-cmd="{command}"]\')).to_be_visible()\n',
+                                              '        '
+                                              'expect(self.page.locator(\'[data-cmd="file:about"] '
+                                              ".md-label')).to_have_text(native_public_text(self.page,'about'))\n",
+                                              "        if MODE == 'browser':\n",
+                                              "            for command in ('file:check-update', "
+                                              "'file:auto-check-update'):\n"]}]},
+ 'test_supported_features.py': {'beforeBytes': 22205,
+                                'beforeSha256': 'db339393d18e610a7a9456d9b76702b6868384f87f1442c1a5e61f9d7cf898ae',
+                                'afterBytes': 22249,
+                                'afterSha256': 'f3772e1946df6a78c1882ad7548cdede012b0757297fc484bd9173a59b6d7ef8',
+                                'hunks': [{'afterStart': 12,
+                                           'beforeLines': ['import subprocess\n',
+                                                           'from playwright.sync_api import expect\n',
+                                                           'from driver import Session, digest, edit, '
+                                                           'menu, primary_modifier, until\n',
+                                                           'from hwpx_oracle import inspect_hwpx\n',
+                                                           'from native_architecture import '
+                                                           'verify_process\n'],
+                                           'afterLines': ['import subprocess\n',
+                                                          'from playwright.sync_api import expect\n',
+                                                          'from driver import Session, digest, edit, '
+                                                          'menu, primary_modifier, until, '
+                                                          'native_public_text\n',
+                                                          'from hwpx_oracle import inspect_hwpx\n',
+                                                          'from native_architecture import '
+                                                          'verify_process\n']},
+                                          {'afterStart': 107,
+                                           'beforeLines': ['        self.assertEqual(inputs.count(), '
+                                                           '2)\n',
+                                                           "        inputs.nth(0).fill('FIND-OLD'); "
+                                                           "inputs.nth(1).fill('FIND-NEW')\n",
+                                                           "        dialog.get_by_role('button', "
+                                                           "name='모두 바꾸기', exact=True).click()\n",
+                                                           '        '
+                                                           "dialog.locator('.dialog-close').click()\n",
+                                                           '        text = '
+                                                           "inspect_hwpx(self.save())['text']\n"],
+                                           'afterLines': ['        self.assertEqual(inputs.count(), '
+                                                          '2)\n',
+                                                          "        inputs.nth(0).fill('FIND-OLD'); "
+                                                          "inputs.nth(1).fill('FIND-NEW')\n",
+                                                          "        dialog.get_by_role('button', "
+                                                          "name=native_public_text(self.page,'replaceAll'), "
+                                                          'exact=True).click()\n',
+                                                          '        '
+                                                          "dialog.locator('.dialog-close').click()\n",
+                                                          '        text = '
+                                                          "inspect_hwpx(self.save())['text']\n"]}]}}
+
+def without_reviewed_new_document_locale(name, raw):
+    if name not in NATIVE_NEW_DOCUMENT_LOCALE_INVERSE:
+        return raw
+    row = NATIVE_NEW_DOCUMENT_LOCALE_INVERSE[name]
+    if (type(raw) is bytes and len(raw) == row['beforeBytes']
+            and hashlib.sha256(raw).hexdigest() == row['beforeSha256']):
+        return raw
+    if (type(raw) is not bytes or len(raw) != row['afterBytes']
+            or hashlib.sha256(raw).hexdigest() != row['afterSha256']):
+        raise ValueError('Reviewed new-document locale postimage differs')
+    lines = raw.splitlines(keepends=True)
+    for hunk in reversed(row['hunks']):
+        start = hunk['afterStart']
+        after = [line.encode('utf-8') for line in hunk['afterLines']]
+        if raw.count(b''.join(after)) != 1 or lines[start:start+len(after)] != after:
+            raise ValueError('Reviewed new-document locale hunk differs')
+        lines[start:start+len(after)] = [line.encode('utf-8') for line in hunk['beforeLines']]
+    restored = b''.join(lines)
+    if len(restored) != row['beforeBytes'] or hashlib.sha256(restored).hexdigest() != row['beforeSha256']:
+        raise ValueError('Reviewed new-document locale original bytes differ')
+    return restored
+
 def current_reviewed_source(name):
     # Normalize current files before legacy tests apply their original mutations.
-    return without_reviewed_status_locale(name, without_reviewed_native_pdf_status(name, (E2E / name).read_bytes()))
+    return without_reviewed_status_locale(name, without_reviewed_native_pdf_status(name, without_reviewed_new_document_locale(name, (E2E / name).read_bytes())))
 
 # Fixed public a64/V2 source contracts; expected values are never derived from the tested output.
 BASE_CLIPBOARD_PREFIX_BYTES = 24779
