@@ -173,7 +173,7 @@ class UntrustedEndStackTests(unittest.TestCase):
         self.assertLessEqual(len(raw),4096)
         self.assertEqual((packet['cacheValid'],packet['cachedOnly'],packet['failureInstantObservation']),(1,1,0))
         self.assertEqual(packet['acceptanceEligible'],0)
-        with self.assertRaisesRegex(AssertionError,'Synthetic'):
+        with self.assertRaisesRegex(AssertionError,'^IME event trust was not verified$'):
             ime.inspect_live_composition([{'type':'compositionstart','isTrusted':True,'data':''},
                 {'type':'compositionend','isTrusted':False,'data':'SYNTHETIC_ONLY'}],'SYNTHETIC_ONLY')
 

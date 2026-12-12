@@ -212,7 +212,7 @@ class Projection(unittest.TestCase):
         self.assertEqual(rows,before)
         self.assertEqual((value['combinedExpectedMatch'],value['pendingExpectedMatch'],value['untrustedCount']),(1,0,1))
         self.assertEqual((value['startCount'],value['updateCount'],value['endCount']),(2,2,1))
-        with self.assertRaisesRegex(AssertionError,'Synthetic or unbounded'):
+        with self.assertRaisesRegex(AssertionError,'^IME event trust was not verified$'):
             IME.inspect_live_composition(rows,'한글')
 
     def test_nonbuiltin_or_oversized_events_do_not_coerce_values(self):

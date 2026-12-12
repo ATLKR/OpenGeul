@@ -78,13 +78,20 @@ def scancode_sequence(keys):
         result.extend(down);result.extend({**row,'up':True} for row in reversed(down))
     return result
 
+def _require_ime_event(row):
+    # The trust bit is required for every event, including compositionend.
+    # A false bit alone does not identify which component emitted the event.
+    if not isinstance(row,dict) or row.get('isTrusted') is not True:
+        raise AssertionError('IME event trust was not verified')
+    if not isinstance(row.get('data'),str) or len(row['data'])>256:
+        raise AssertionError('Invalid or oversized IME event data')
+
 def inspect_composition(events,expected):
     if not isinstance(events,list) or not 3<=len(events)<=256 or not isinstance(expected,str) or not 0<len(expected)<=256:
         raise AssertionError('Missing bounded actual composition receipt')
     composing=False;updates=0;commits=[]
     for row in events:
-        if not isinstance(row,dict) or row.get('isTrusted') is not True or not isinstance(row.get('data'),str) or len(row['data'])>256:
-            raise AssertionError('Synthetic or oversized composition observation')
+        _require_ime_event(row)
         kind=row.get('type')
         if kind=='compositionstart':
             if composing:raise AssertionError('Composition started twice without ending')
@@ -104,8 +111,7 @@ def inspect_cancelled_composition(events):
         raise AssertionError('Missing actual OS cancellation events')
     active=False;updated=False;cancelled=False
     for row in events:
-        if not isinstance(row,dict) or row.get('isTrusted') is not True or not isinstance(row.get('data'),str) or len(row['data'])>256:
-            raise AssertionError('Synthetic or unbounded cancellation event')
+        _require_ime_event(row)
         kind=row.get('type')
         if kind=='compositionstart':
             if active or cancelled:raise AssertionError('Unexpected additional cancellation transaction')
@@ -146,8 +152,7 @@ def inspect_live_composition(events,expected):
         raise AssertionError('Missing bounded actual live composition receipt')
     active=False;pending=None;committed=[]
     for row in events:
-        if not isinstance(row,dict) or row.get('isTrusted') is not True or not isinstance(row.get('data'),str) or len(row['data'])>256:
-            raise AssertionError('Synthetic or unbounded live composition observation')
+        _require_ime_event(row)
         kind=row.get('type')
         if kind=='compositionstart':
             if active:raise AssertionError('Live composition started twice')
@@ -287,10 +292,9 @@ trusted OS-originating input and a separate exact saved-document body oracle.
     if not isinstance(events,list) or not 1<=len(events)<=256 or body_text not in ('gks','한'):
         raise AssertionError('Actual initial keyboard mode is missing or unknown')
     for row in events:
-        if (not isinstance(row,dict) or row.get('isTrusted') is not True
-                or row.get('type') not in ('compositionstart','compositionupdate','compositionend','beforeinput','input')
-                or not isinstance(row.get('data'),str) or len(row['data'])>256):
-            raise AssertionError('Initial mode probe has synthetic/unbounded input')
+        _require_ime_event(row)
+        if row.get('type') not in ('compositionstart','compositionupdate','compositionend','beforeinput','input'):
+            raise AssertionError('Unexpected initial mode event type')
     if body_text=='한':
         observation=inspect_composition(events,'한')
         if observation['compositions']!=1:raise AssertionError('Initial native mode has an unexpected composition boundary')

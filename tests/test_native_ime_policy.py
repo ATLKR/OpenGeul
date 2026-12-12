@@ -50,6 +50,27 @@ class ImeProfileTests(unittest.TestCase):
                      [{**row,'data':'x'*257} for row in live]):
             with self.subTest(rows=rows),self.assertRaises(AssertionError):ime.inspect_live_composition(rows,'한글')
 
+    def test_unverified_ime_event_rejects_all_paths_without_inferring_its_origin(self):
+        start=dict(type='compositionstart',isTrusted=True,data='')
+        update=dict(type='compositionupdate',isTrusted=True,data='한')
+        good=[start,update,dict(type='compositionend',isTrusted=True,data='한')]
+        cases=((ime.inspect_live_composition,good+[start,update],('한한',)),
+               (ime.inspect_composition,good,('한',)),
+               (ime.inspect_cancelled_composition,[start,update,dict(good[-1],data='')],()),
+               (ime.inspect_mode_probe,good,('한',)))
+        for check,events,args in cases:
+            check(events,*args)
+            for flag in (False,None,1):
+                with self.subTest(operation=check.__name__,flag=flag):
+                    rows=copy.deepcopy(events)
+                    rows[2]['isTrusted']=flag
+                    with self.assertRaisesRegex(AssertionError,'^IME event trust was not verified$'):
+                        check(rows,*args)
+            rows=copy.deepcopy(events)
+            rows[2]['data']='x'*257
+            with self.assertRaisesRegex(AssertionError,'^Invalid or oversized IME event data$'):
+                check(rows,*args)
+
     def test_initial_mode_requires_real_keys_saved_body_and_matching_trusted_events(self):
         self.assertTrue(hasattr(ime,'inspect_mode_probe'),'Actual keyboard/body mode probe contract is missing')
         english=[{'type':'input','isTrusted':True,'data':value,'inputType':'insertText'} for value in 'gks']
