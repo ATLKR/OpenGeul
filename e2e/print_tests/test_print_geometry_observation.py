@@ -138,18 +138,21 @@ def _node_probe_environment(environment, *, platform):
 def bounded_bindings(module,*,error=None,bad_signature=False):
     calls=[];token=object()
     class Channel:
-        async def send(self,method,timeout_calculator,params=None,is_internal=False,title=None):
-            calls.append((method,timeout_calculator(None),deepcopy(params),is_internal,title))
-            if error is not None:raise error
-            return token
+        def evaluateExpression(self,expression,isFunction,arg,timeout=0):
+            if isFunction is not None:raise AssertionError('Unexpected function flag')
+            calls.append(('evaluateExpression',timeout,dict(expression=expression,arg=deepcopy(arg)),False,None))
+            async def result():
+                if error is not None:raise error
+                return {'value':token}
+            return result()
     if bad_signature:
-        async def send(self,method,params=None):raise AssertionError('Unsupported channel must not run')
-        Channel.send=send
+        def unsupported(self,expression,arg):raise AssertionError('Unsupported channel must not run')
+        Channel.evaluateExpression=unsupported
     class ImplPage:pass
     class ImplFrame:pass
     class Frame:
-        def _sync(self,coro):
-            iterator=coro.__await__()
+        def _sync(self,awaitable):
+            iterator=awaitable.__await__()
             try:next(iterator)
             except StopIteration as done:return done.value
             raise AssertionError('Synthetic RPC unexpectedly yielded')
@@ -158,11 +161,11 @@ def bounded_bindings(module,*,error=None,bad_signature=False):
     page=Page();frame=Frame();impl=ImplFrame();owner=ImplPage();channel=Channel()
     page._impl_obj=owner;page.main_frame=frame;frame._impl_obj=impl
     owner._main_frame=impl;impl._page=owner;impl._channel=channel;channel._object=impl
-    def serialize_argument(arg):
-        if arg is not None:raise AssertionError('Unexpected evaluator argument')
+    def serialize_argument(arg,register_callback=None):
+        if arg is not None or register_callback is not None:raise AssertionError('Unexpected evaluator argument')
         return {'value':{'v':'null'},'handles':[]}
-    def parse_result(result):
-        if result is not token:raise AssertionError('Unexpected response decoder boundary')
+    def parse_result(value):
+        if value is not token:raise AssertionError('Unexpected response decoder boundary')
         return snapshot()
     bindings=(Page,Frame,ImplPage,ImplFrame,Channel,serialize_argument,parse_result)
     with mock.patch.object(module,'_runtime_bindings',return_value=bindings,create=True):yield page,calls

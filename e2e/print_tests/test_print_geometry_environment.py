@@ -28,6 +28,44 @@ ENVIRONMENT_BLOCK=b'''def _node_probe_environment(environment, *, platform):
 
 '''
 
+# Reverse only the reviewed 1.65.1 fixture changes before the original byte check.
+def without_frame_channel_fixture(raw):
+    changes=(
+        (b'''        def evaluateExpression(self,expression,isFunction,arg,timeout=0):
+            if isFunction is not None:raise AssertionError('Unexpected function flag')
+            calls.append(('evaluateExpression',timeout,dict(expression=expression,arg=deepcopy(arg)),False,None))
+            async def result():
+                if error is not None:raise error
+                return {'value':token}
+            return result()
+    if bad_signature:
+        def unsupported(self,expression,arg):raise AssertionError('Unsupported channel must not run')
+        Channel.evaluateExpression=unsupported''',
+         b'''        async def send(self,method,timeout_calculator,params=None,is_internal=False,title=None):
+            calls.append((method,timeout_calculator(None),deepcopy(params),is_internal,title))
+            if error is not None:raise error
+            return token
+    if bad_signature:
+        async def send(self,method,params=None):raise AssertionError('Unsupported channel must not run')
+        Channel.send=send'''),
+        (b'''        def _sync(self,awaitable):
+            iterator=awaitable.__await__()''',
+         b'''        def _sync(self,coro):
+            iterator=coro.__await__()'''),
+        (b'''    def serialize_argument(arg,register_callback=None):
+        if arg is not None or register_callback is not None:''',
+         b'''    def serialize_argument(arg):
+        if arg is not None:'''),
+        (b'''    def parse_result(value):
+        if value is not token:''',
+         b'''    def parse_result(result):
+        if result is not token:'''),
+    )
+    for current,original in changes:
+        if raw.count(current)!=1:raise ValueError(1)
+        raw=raw.replace(current,original,1)
+    return raw
+
 def without_portable_environment(raw):
     if (type(raw) is not bytes or raw.count(ENVIRONMENT_BLOCK)!=1
             or raw.count(b'import os\n')!=1
@@ -37,6 +75,7 @@ def without_portable_environment(raw):
     restored=raw.replace(ENVIRONMENT_BLOCK,b'',1).replace(b'import os\n',b'',1)
     restored=restored.replace(b'from pathlib import Path, PureWindowsPath\n',b'from pathlib import Path\n',1)
     restored=restored.replace(b'env=_node_probe_environment(os.environ,platform=os.name)',b"env={'PATH':'/usr/bin:/bin'}",1)
+    restored=without_frame_channel_fixture(restored)
     if hashlib.sha256(restored).hexdigest()!=ORIGINAL_TEST_SHA256:
         raise ValueError(1)
     return restored

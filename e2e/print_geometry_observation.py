@@ -1,8 +1,7 @@
 """Closed numeric geometry for owned synthetic print fixtures; no print actions.
 
 The DOM expression and packet schema are independent of native print admission.
-The private transport is an explicitly version/feature-gated candidate; actual
-Windows binding remains unverified. It opens no new page/connection or input.
+The private transport requires the pinned version and frame channel. It opens no new page/connection or input.
 """
 import json
 import math
@@ -265,26 +264,17 @@ def read_packet(raw):
 
 
 def _runtime_bindings():
-    """Candidate private contract: unsupported versions never send a request.
-
-    The local 1.62 installation is deliberately unsupported. Python 1.65.1's
-    runtime signature is feature-detected; real binding/modal behavior still
-    needs Windows verification. Node 1.65.1 applies the requested server action
-    deadline, with separate instrumentation/transport time outside that deadline.
-    """
+    """Admit only the frame channel generated for the pinned Python package."""
     try:
         from playwright._repo_version import version
         _need(type(version)is str and version=='1.65.1',8)
         from playwright.sync_api import Page,Frame
-        from playwright._impl._page import Page as ImplPage
-        from playwright._impl._frame import Frame as ImplFrame
-        from playwright._impl._connection import Channel
-        from playwright._impl._js_handle import serialize_argument,parse_result
-        return Page,Frame,ImplPage,ImplFrame,Channel,serialize_argument,parse_result
+        from playwright._impl.page import Page as ImplPage
+        from playwright._impl.frame import Frame as ImplFrame
+        from playwright._impl.protocol_channels import FrameChannel
+        from playwright._impl.js_handle import serialize_argument,parse_result
+        return Page,Frame,ImplPage,ImplFrame,FrameChannel,serialize_argument,parse_result
     except Exception:raise GeometryError(8)from None
-
-
-def _server_timeout_ms(unused):return SERVER_TIMEOUT_MS
 
 
 def bounded_snapshot(page):
@@ -295,27 +285,27 @@ def bounded_snapshot(page):
     No extra connection, thread, asyncio waiter or task wrapper is introduced.
     """
     try:
-        Page,Frame,ImplPage,ImplFrame,Channel,serialize_argument,parse_result=_runtime_bindings()
+        Page,Frame,ImplPage,ImplFrame,FrameChannel,serialize_argument,parse_result=_runtime_bindings()
         _need(type(page)is Page and type(page._impl_obj)is ImplPage,8)
         frame=page.main_frame;_need(type(frame)is Frame and type(frame._impl_obj)is ImplFrame,8)
         impl=frame._impl_obj;channel=impl._channel
-        _need(type(channel)is Channel and channel._object is impl
+        _need(type(channel)is FrameChannel and channel._object is impl
             and impl._page is page._impl_obj and page._impl_obj._main_frame is impl,8)
-        parameters=tuple(inspect.signature(Channel.send).parameters.values())
-        _need(inspect.iscoroutinefunction(Channel.send)
-            and tuple(p.name for p in parameters)==('self','method','timeout_calculator','params','is_internal','title')
+        parameters=tuple(inspect.signature(FrameChannel.evaluateExpression).parameters.values())
+        _need(tuple(p.name for p in parameters)==('self','expression','isFunction','arg','timeout')
             and all(p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD for p in parameters)
-            and all(p.default is inspect.Parameter.empty for p in parameters[:3])
-            and parameters[3].default is None and parameters[4].default is False and parameters[5].default is None,8)
-        _need(tuple(inspect.signature(Frame._sync).parameters)==('self','coro')
-            and tuple(inspect.signature(serialize_argument).parameters)==('arg',)
-            and tuple(inspect.signature(parse_result).parameters)==('result',),8)
+            and all(p.default is inspect.Parameter.empty for p in parameters[:4])
+            and parameters[4].default==0,8)
+        _need(tuple(inspect.signature(Frame._sync).parameters)==('self','awaitable')
+            and tuple(inspect.signature(serialize_argument).parameters)==('arg','register_callback')
+            and inspect.signature(serialize_argument).parameters['register_callback'].default is None
+            and tuple(inspect.signature(parse_result).parameters)==('value',),8)
     except Exception:raise GeometryError(8)from None
     try:
-        # The same serialization and sync boundary as normal Frame.evaluate,
-        # with only this request's server timeout calculator supplied explicitly.
-        return parse_result(frame._sync(channel.send('evaluateExpression',_server_timeout_ms,
-            dict(expression=OBSERVATION_JS,arg=serialize_argument(None)))))
+        # Mirror Frame.evaluate in 1.65.1, with a finite server timeout.
+        result=frame._sync(channel.evaluateExpression(expression=OBSERVATION_JS,
+            isFunction=None,arg=serialize_argument(None),timeout=SERVER_TIMEOUT_MS))
+        return parse_result(result['value'])
     except Exception:raise GeometryError(9)from None
 
 
