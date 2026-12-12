@@ -163,13 +163,15 @@ def _project_timeout(record, primary):
             and all(type(word) is str for word in session['expectedProgram'])
             and session['expectedProgram']==['CTRL_F6','EDITOR_READY','CTRL_HOME','CTRL_1']
             and session.get('success') is False)
-        actions=session.get('actions');_need(type(actions) is list and len(actions)==2
+        actions=session.get('actions');_need(type(actions) is list and len(actions) in (2,3)
             and all(type(row) is dict for row in actions))
-        first,action=actions
+        first,action=actions[0],actions[-1]
+        home=actions[1] if len(actions)==3 else None
         _need(type(first.get('shortcut')) is str and first['shortcut']=='CTRL_F6'
             and all(type(first.get(key)) is int and first[key]==value for key,value in
                 (('inputCallAttempts',1),('requestedInputs',4),('insertedInputs',4))))
-        _need(type(action.get('shortcut')) is str and action['shortcut']=='CTRL_HOME'
+        expected='CTRL_1' if home is not None else 'CTRL_HOME'
+        _need(type(action.get('shortcut')) is str and action['shortcut']==expected
             and type(action.get('inputCallAttempts')) is int and action['inputCallAttempts']==0
             and type(action.get('requestedInputs')) is int and action['requestedInputs']==4
             and action.get('insertedInputs') is None and 'beforeInsertion' not in action and 'after' not in action)
@@ -260,6 +262,17 @@ def _project_timeout(record, primary):
         ready_scope=scope_of(proof.get('snapshot'))
         _need(ready_scope['capture']['hwnd']==0 and ready_scope['focus']['hwnd']==proof['focusHwnd']
             and ready_scope['queriedThreadId']==before['queriedThreadId'])
+        if home is not None:
+            # Ctrl+1 can time out before insertion only after a complete Ctrl+Home.
+            # Validate the whole prefix against the same editor and original budget.
+            _need(type(home.get('shortcut')) is str and home['shortcut']=='CTRL_HOME'
+                and all(type(home.get(key)) is int and home[key]==value for key,value in
+                    (('inputCallAttempts',1),('requestedInputs',4),('insertedInputs',4)))
+                and first['finishedAt']<=phases[0]['at']<=_time(home.get('finishedAt'))<deadline)
+            for edge in ('before','beforeInsertion','after'):
+                settled=scope_of(home.get(edge))
+                _need(settled['capture']['hwnd']==0
+                    and settled['queriedThreadId']==before['queriedThreadId'])
         observed,validated,pending=(current[key] for key in
             ('observationPresent','validationReturned','ownedPositiveCapturePending'))
         phase=current['timeoutPhase']
@@ -295,7 +308,9 @@ def project_timeout(record, primary):
         value=_project_timeout(record,primary)
         if value is not None:
             current=primary.opengeul_capture_invocation
-            _TIMEOUT_PROJECTIONS.append((record,primary,current,value,tuple(value),dict(current)))
+            session=record['editorShortcutSessions'][0]
+            prefix=tuple((row,row['shortcut']) for row in session['actions'])
+            _TIMEOUT_PROJECTIONS.append((record,primary,current,value,tuple(value),dict(current),session,prefix))
             del _TIMEOUT_PROJECTIONS[:-32]
         return value
     except BaseException:
@@ -309,12 +324,17 @@ def bound_timeout(record):
             from .capture_readiness import current_capture_invocation
         else:
             from capture_readiness import current_capture_invocation
-        for original,primary,current,value,frozen,metadata in reversed(_TIMEOUT_PROJECTIONS):
+        for original,primary,current,value,frozen,metadata,session,prefix in reversed(_TIMEOUT_PROJECTIONS):
             if record is original and record.get('numericCaptureGateSnapshot') is value:
                 sessions=record.get('editorShortcutSessions')
                 if (type(sessions) is not list or len(sessions)!=1 or type(sessions[0]) is not dict
                         or current_capture_invocation(sessions[0]) is not current
                         or type(value) is not list or any(type(item) is not int for item in value)):return None
+                actions=session.get('actions')
+                if (sessions[0] is not session or type(actions) is not list or len(actions)!=len(prefix)
+                        or any(row is not original_row or type(row.get('shortcut')) is not str
+                               or row['shortcut']!=name for row,(original_row,name) in zip(actions,prefix))):
+                    return None
                 fresh=_project_timeout(record,primary)
                 return list(value) if fresh is not None and tuple(value)==frozen and current==metadata and fresh==value else None
     except BaseException:

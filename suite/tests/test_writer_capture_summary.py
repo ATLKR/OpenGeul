@@ -43,7 +43,7 @@ def environment():
 
 
 class WriterCaptureSummaryTests(unittest.TestCase):
-    def fixture(self, folder, *, capture=33, thread=44, producer=True, timeout=None,monotonic_step=0):
+    def fixture(self, folder, *, capture=33, thread=44, producer=True, timeout=None,monotonic_step=0,timeout_step="CTRL_HOME"):
         f = scenarios.ScenarioEditorShortcutsTests.fixture(self, folder)
         process, binding, api, clock, probe, record, attachment = f
         from windows_smoke import Windows, prepare_editor_focus
@@ -67,7 +67,7 @@ class WriterCaptureSummaryTests(unittest.TestCase):
             retain=session._retain;original_scope=probe.scope_snapshot
             def retained(phase):
                 retain(phase)
-                if timeout and phase=='input-intent' and session.receipt['actions'][-1]['shortcut']=='CTRL_HOME':
+                if timeout and phase=='input-intent' and session.receipt['actions'][-1]['shortcut']==timeout_step:
                     if timeout=='before':
                         reads=[]
                         def edge_clock():
@@ -103,9 +103,12 @@ class WriterCaptureSummaryTests(unittest.TestCase):
         self.assertTrue(hasattr(caught[0], 'opengeul_capture_invocation' if timeout else 'opengeul_focus_rejection'), str(caught[0]))
         self.assertEqual(queries.calls, before_projection, 'Supplemental projection made another native query')
         if not timeout:self.assertEqual(len(queries.calls) - queries.calls.index('thread'), 3)
-        else:self.assertNotIn('gui',queries.calls)
-        self.assertEqual([a['shortcut'] for a in record['editorShortcutSessions'][-1]['actions']], ['CTRL_F6', 'CTRL_HOME'])
-        self.assertEqual([row[0] for row in probe.sent], [4] if timeout else [4,4], 'Original input was repeated or CTRL_1 was sent')
+        elif timeout_step == 'CTRL_HOME':self.assertNotIn('gui',queries.calls)
+        else:self.assertEqual(queries.calls.count('gui'),1)
+        expected = ['CTRL_F6', 'CTRL_HOME'] + (['CTRL_1'] if timeout_step == 'CTRL_1' else [])
+        self.assertEqual([a['shortcut'] for a in record['editorShortcutSessions'][-1]['actions']], expected)
+        self.assertEqual([row[0] for row in probe.sent], [4] if timeout and timeout_step == 'CTRL_HOME' else [4,4],
+                         'Original input was repeated or CTRL_1 was sent')
         self.assertEqual(sum(call == ('close', 2**41) for call in probe.calls), 1)
         self.assertTrue(record['editorShortcutSessions'][-1]['engineHandleReleased'])
         return record, caught[0]
@@ -133,6 +136,52 @@ class WriterCaptureSummaryTests(unittest.TestCase):
                 self.assertEqual(len(stream.getvalue().splitlines()),1)
                 decoded=notice.decode_notice(stream.getvalue().split('::',2)[-1].strip(),'a'*40,123)
                 self.assertEqual(decoded['captureGate'],expected)
+
+    def test_style_timeout_after_completed_home_binds_before_ctrl_1_insertion(self):
+        for mode, expected in (('before',[47,1,0,0,0,0,1]), ('pending',[63,1,1,1,1,3,1])):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
+                record, primary = self.fixture(folder, capture=0, timeout=mode, timeout_step='CTRL_1')
+                self.assertEqual(record.get('numericCaptureGateSnapshot'), expected)
+                value = notice.project_case_notice('writer-heading1', record, environ=environment())
+                self.assertEqual((value['schemaVersion'], value['captureGate']), (7, expected))
+                session = record['editorShortcutSessions'][0]
+                self.assertIs(primary.opengeul_capture_invocation, capture_gate.current_capture_invocation(session))
+                self.assertEqual(session['actions'][-1]['inputCallAttempts'], 0)
+                self.assertNotIn('beforeInsertion', session['actions'][-1])
+
+    def test_style_timeout_rejects_a_changed_home_prefix_or_inserted_ctrl_1(self):
+        for change in ('name', 'count', 'attempts', 'after', 'stamp', 'before', 'third', 'first', 'role'):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as folder:
+                record, primary = self.fixture(folder, capture=0, timeout='pending', timeout_step='CTRL_1', producer=False)
+                self.assertIsNotNone(summary.project_timeout(record, primary))
+                session = record['editorShortcutSessions'][0]
+                first, home, last = session['actions']
+                if change == 'name': home['shortcut'] = 'CTRL_1'
+                if change == 'count': home['insertedInputs'] = 3
+                if change == 'attempts': home['inputCallAttempts'] = True
+                if change == 'after': home.pop('after')
+                if change == 'stamp': home['finishedAt'] = session['inputDeadline']
+                if change == 'before': home['beforeInsertion']['scope']['capture']['hwnd'] = 12
+                if change == 'third': last['inputCallAttempts'] = 1
+                if change == 'first': first['insertedInputs'] = 3
+                if change == 'role': last['shortcut'] = 'CTRL_HOME'
+                self.assertIsNone(summary.project_timeout(record, primary))
+
+    def test_timeout_binding_never_relabels_or_replaces_the_original_ctrl_1_prefix(self):
+        for change in ('path', 'copy', 'replace'):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as folder:
+                record, primary = self.fixture(folder, capture=0, timeout='before', timeout_step='CTRL_1', producer=False)
+                record['numericCaptureGateSnapshot'] = summary.project_timeout(record, primary)
+                self.assertEqual(summary.bound_timeout(record), [47,1,0,0,0,0,1])
+                actions = record['editorShortcutSessions'][0]['actions']
+                if change == 'path':
+                    del actions[1]
+                    actions[-1]['shortcut'] = 'CTRL_HOME'
+                elif change == 'copy':
+                    actions[1] = copy.deepcopy(actions[1])
+                else:
+                    actions[-1] = dict(actions[-1])
+                self.assertIsNone(summary.bound_timeout(record))
 
     def test_timeout_projection_rejects_stale_primary_mutated_binding_and_unobserved_fields(self):
         for mutate in (lambda r,p:capture_gate._diagnostic_start(r['editorShortcutSessions'][0],p.opengeul_capture_invocation['deadline']),

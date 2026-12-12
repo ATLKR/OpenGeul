@@ -272,6 +272,76 @@ def closed_cached_compile_boundary():
     return _boundary_closed_cached(_LAST_COMPILE_BOUNDARY)
 # END OPTIONAL HOST SDK COMPILE BOUNDARY V1
 
+# BEGIN OPTIONAL HOST SDK COMPILE TAIL V1
+_BOUNDARY_TAIL = None
+
+
+def _boundary_tail(receipt, boundary):
+    """Classify one historical image path, never the identity of the last active member."""
+    if not (boundary['stageKind'] == 2 and boundary['rootExitKnown'] == 1
+            and boundary['rootExit'] == 0 and boundary['jobCountsKnown'] == 1
+            and boundary['jobActive'] > 0 and boundary['forcedOwnedCleanup'] == 1
+            and boundary['remainingIdentityComplete'] == 1 and len(boundary['memberRows']) == 1):
+        return None
+    member = boundary['memberRows'][0]
+    if not (member['identityConsistent'] and member['handleClosed']
+            and member['waitResult'] == 258 and member['exitCode'] == 259):
+        return None
+    row = receipt['stages'][-1]
+    diagnostic = row['remainingMemberDiagnostic']
+    trigger = diagnostic['triggerSample']
+    _boundary_need(type(trigger) is dict and type(trigger['root']) is dict)
+    _boundary_need(trigger['querySucceeded'] is True and _boundary_integer(trigger['returnLength'], 48, 48))
+    _boundary_need(all(_boundary_integer(trigger['root'][k], 0, 0) for k in ('waitResult', 'exitCode')))
+    _boundary_need(_boundary_integer(trigger['activeProcesses'], 1, 1))
+    _boundary_need(_boundary_integer(trigger['totalProcesses'], 1, boundary['jobTotal']))
+    start, end = trigger['observedAt'], row['samples'][-1]['observedAt']
+    _boundary_need(type(start) is float and type(end) is float and 0 <= start <= end and end - start <= 27)
+
+    def path(value):
+        _boundary_need(type(value) is str and 0 < len(value) <= 1024)
+        p = PureWindowsPath(value)
+        _boundary_need(len(p.drive) == 2 and p.is_absolute() and '..' not in p.parts and str(p) == value)
+        return p
+
+    _boundary_need(type(receipt['command']) is dict and type(receipt['compiler']) is dict)
+    tools = receipt['compiler']['before']
+    _boundary_need(type(tools) is dict and all(type(tools[k]) is dict for k in ('cl.exe', 'link.exe')))
+    cl, link = (path(tools[name]['path']) for name in ('cl.exe', 'link.exe'))
+    cmd = path(receipt['command']['path'])
+    _boundary_need(cl == link.with_name('cl.exe') and link.name.lower() == 'link.exe')
+    _boundary_need(cmd.name.lower() == 'cmd.exe' and cmd.parent.name.lower() == 'system32')
+    name = diagnostic['members'][0]['image']
+    _boundary_need(type(name) is str and 0 < len(name) <= 1024)
+    image = PureWindowsPath(name)
+    # These siblings are NOT pinned or trusted. Only a lexical match is reported.
+    roles = {cl.with_name('vctip.exe'): 1, cl.with_name('mspdbsrv.exe'): 2, cmd.with_name('conhost.exe'): 3}
+    code = roles.get(image, 0) if str(image) == name else 0
+    return code, boundary['jobActive'], int((end - start) * 1000)
+
+
+def _boundary_cache_tail(receipt):
+    global _BOUNDARY_TAIL
+    try:
+        _BOUNDARY_TAIL = _boundary_tail(receipt, _LAST_COMPILE_BOUNDARY)
+    except BaseException:
+        _BOUNDARY_TAIL = None
+
+
+def _boundary_closed_tail():
+    value = dict(schemaVersion=1, diagnosticOnly=1, authority=0, acceptanceEligible=0,
+                 sampleKnown=0, reportedPathCode=0, firstActive=0, lastActive=0, elapsedMs=0)
+    row = _BOUNDARY_TAIL
+    if (type(row) is tuple and len(row) == 3 and _boundary_integer(row[0], 0, 3)
+            and _boundary_integer(row[1], 1, (1 << 32) - 1) and _boundary_integer(row[2], 0, 27000)):
+        value.update(sampleKnown=1, reportedPathCode=row[0], firstActive=1, lastActive=row[1], elapsedMs=row[2])
+    return value
+
+
+def closed_cached_compile_tail():
+    return _boundary_closed_tail()
+# END OPTIONAL HOST SDK COMPILE TAIL V1
+
 
 def _numeric():
     return dict(schemaVersion=1,diagnosticOnly=1,authority=0,acceptanceEligible=0,cacheValid=0,
@@ -592,6 +662,7 @@ def _prepare(output_folder,python_executable,fixture,*,budget=None,numeric=None)
         # BEGIN OPTIONAL HOST SDK COMPILE BOUNDARY CAPTURE V1
         _cache_compile_boundary(receipt,primary)
         # END OPTIONAL HOST SDK COMPILE BOUNDARY CAPTURE V1
+        _boundary_cache_tail(receipt)
         _capture_numeric(numeric,receipt,folder,lambda:budget.now(cleanup=primary is not None))
         try:
             budget.now(cleanup=primary is not None);shared._write_json(folder/'preparation.json',receipt)

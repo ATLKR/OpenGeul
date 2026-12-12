@@ -1426,6 +1426,8 @@ def run_modules(suite, fixtures, output, *, session_factory=WindowsSession, poin
     from native_uia_sdk_preparation import closed_cached_compile_boundary
     report['hostSdkCompileBoundary']=closed_cached_compile_boundary()
     # END OPTIONAL HOST SDK COMPILE BOUNDARY REPORT V1
+    from native_uia_sdk_preparation import closed_cached_compile_tail
+    report['hostSdkCompileTail']=closed_cached_compile_tail()
     with (output / 'results.json').open('x', encoding='utf-8') as stream:
         json.dump(report, stream, ensure_ascii=False, allow_nan=False, indent=2)
     return report
