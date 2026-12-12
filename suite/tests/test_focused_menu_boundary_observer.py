@@ -53,7 +53,113 @@ def without_pre_uia_win32(tree):
     return tree
 
 
+def without_source_primary_capture(tree):
+    """Reverse only the reviewed cache-only source capture in its original handler."""
+    tree=copy.deepcopy(tree)
+    probes=[n for n in tree.body if isinstance(n,ast.ClassDef)and n.name=='NativeMenuProbe']
+    if len(probes)!=1:raise ValueError('Unexpected source capture owner')
+    probe=probes[0]
+    reviewed={
+        'capture_source_primary_failure':'cc43de4603c2e84d349b59aa407ed962a6f40dbcc598329b5db51643c1864395',
+        'capture_primary_failure':'66a4b391860ef59aebe2f34f8a4916d898642aefd7f5825599eb82423159354e',
+        'observe_failure_context':'ad052c6d3642b37aa76e278f6fa55b53c91be8e70bc300e8dba8dc70b6d2b06f',
+    }
+    for name,digest in reviewed.items():
+        nodes=[n for n in probe.body if isinstance(n,ast.FunctionDef)and n.name==name]
+        all_nodes=[n for n in ast.walk(tree)if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef))and n.name==name]
+        if (len(nodes)!=1 or len(all_nodes)!=1
+                or hashlib.sha256(ast.dump(nodes[0],include_attributes=False).encode()).hexdigest()!=digest):
+            raise ValueError('Unreviewed source capture helper or original observer')
+    imports=[n for n in ast.walk(tree)if isinstance(n,ast.ImportFrom)and n.module=='types']
+    expected_import=ast.parse('from types import SimpleNamespace, MemberDescriptorType, GetSetDescriptorType').body[0]
+    if (len(imports)!=1 or imports[0]not in tree.body
+            or ast.dump(imports[0],include_attributes=False)!=ast.dump(expected_import,include_attributes=False)):
+        raise ValueError('Unreviewed source capture descriptor import')
+    runs=[n for n in tree.body if isinstance(n,ast.FunctionDef)and n.name=='_run']
+    if len(runs)!=1:raise ValueError('Unexpected source capture entry')
+    handlers=[h for n in runs[0].body if isinstance(n,ast.Try)for h in n.handlers
+        if h.name=='exc'and isinstance(h.type,ast.Name)and h.type.id=='BaseException']
+    if len(handlers)!=1:raise ValueError('Unexpected original failure handler')
+    handler=handlers[0]
+    prefix=ast.parse("primary=exc;value['failureType']=type(exc).__name__").body
+    if (len(handler.body)!=8
+            or [ast.dump(n,include_attributes=False)for n in handler.body[:2]]!=[ast.dump(n,include_attributes=False)for n in prefix]
+            or ast.dump(handler.body[-1],include_attributes=False)!=ast.dump(ast.Raise(),include_attributes=False)):
+        raise ValueError('Unreviewed source capture handler position or exception preservation')
+    capture=ast.parse(
+        "try:\n"
+        "    capture=getattr(probe,'capture_primary_failure',None)\n"
+        "    if capture and not diagnostic and getattr(process,'opengeul_source_menu_selection',None) is None and getattr(probe,'source_selection',None) is None:capture(exc)\n"
+        "    elif not diagnostic and source_admission is not None and type(probe) is NativeMenuProbe:\n"
+        "        NativeMenuProbe.capture_source_primary_failure(probe,exc,process,value,source_admission)\n"
+        "except BaseException:value['numericPrimaryCaptureFailed']=1").body[0]
+    observer=ast.parse(
+        "try:\n"
+        "    observer=getattr(probe,'observe_failure_context',None)\n"
+        "    if observer and not diagnostic and getattr(process,'opengeul_source_menu_selection',None) is None and getattr(probe,'source_selection',None) is None:observer(value.get('binding'))\n"
+        "except BaseException:value['numericContextCaptureFailed']=1").body[0]
+    calls=[n for n in ast.walk(tree)if isinstance(n,ast.Call)and isinstance(n.func,ast.Attribute)
+        and n.func.attr=='capture_source_primary_failure']
+    if (len(calls)!=1
+            or ast.dump(handler.body[2],include_attributes=False)!=ast.dump(capture,include_attributes=False)
+            or ast.dump(handler.body[5],include_attributes=False)!=ast.dump(observer,include_attributes=False)):
+        raise ValueError('Unreviewed guarded source capture or original observer context')
+    handler.body[2].body[1].orelse=[]
+    return tree
+
+
 class FocusedBoundaryTests(unittest.TestCase):
+    def test_source_primary_inverse_rejects_unreviewed_helper_guard_and_capture_context(self):
+        source=(BASE/'suite/e2e/owned_native_menu.py').read_text()
+        original_tree=ast.parse(source)
+        original_dump=ast.dump(original_tree,include_attributes=False)
+        normalized=without_source_primary_capture(original_tree)
+        self.assertEqual(ast.dump(original_tree,include_attributes=False),original_dump)
+        def contexts(tree):
+            probe,=[n for n in tree.body if isinstance(n,ast.ClassDef)and n.name=='NativeMenuProbe']
+            helper,=[n for n in probe.body if isinstance(n,ast.FunctionDef)and n.name=='capture_source_primary_failure']
+            run,=[n for n in tree.body if isinstance(n,ast.FunctionDef)and n.name=='_run']
+            handler,=[n for n in ast.walk(run)if isinstance(n,ast.ExceptHandler)and n.name=='exc'
+                and any(isinstance(x,ast.Call)and isinstance(x.func,ast.Attribute)
+                    and x.func.attr=='capture_source_primary_failure'for child in n.body for x in ast.walk(child))]
+            capture=handler.body[2];branch=capture.body[1].orelse[0]
+            return probe,helper,run,handler,capture,branch
+        damages=('missinghelper','duplicatehelper','helperquery','helperreturn','helperguard',
+            'missingimport','duplicateimport','importalias','missinghook','duplicatehook',
+            'weakguard','extraquery','captureguard','observerguard','capturemethod','observermethod','placement')
+        for damage in damages+tuple('arg'+str(i)for i in range(5)):
+            with self.subTest(damage=damage):
+                tree=ast.parse(source);probe,helper,run,handler,capture,branch=contexts(tree)
+                if damage=='missinghelper':probe.body.remove(helper)
+                elif damage=='duplicatehelper':probe.body.append(copy.deepcopy(helper))
+                elif damage=='helperquery':helper.body.insert(0,ast.parse('self._uia_call(8,lambda:0)').body[0])
+                elif damage=='helperreturn':helper.body.insert(0,ast.Return(value=ast.Constant(None)))
+                elif damage=='helperguard':helper.body[0].body[0].test=ast.Constant(False)
+                elif damage in('missingimport','duplicateimport','importalias'):
+                    index=next(i for i,n in enumerate(tree.body)if isinstance(n,ast.ImportFrom)and n.module=='types')
+                    if damage=='missingimport':tree.body.pop(index)
+                    elif damage=='duplicateimport':tree.body.insert(index,copy.deepcopy(tree.body[index]))
+                    else:tree.body[index].names[-1].asname='UnreviewedDescriptor'
+                elif damage=='missinghook':capture.body[1].orelse=[]
+                elif damage=='duplicatehook':capture.body[1].orelse.append(copy.deepcopy(branch))
+                elif damage=='weakguard':branch.test=ast.Constant(True)
+                elif damage=='extraquery':branch.body.append(ast.parse('probe._uia_call(8,lambda:0)').body[0])
+                elif damage=='captureguard':capture.body[1].test=ast.Constant(True)
+                elif damage=='observerguard':handler.body[5].body[1].test=ast.Constant(True)
+                elif damage in('capturemethod','observermethod'):
+                    name='capture_primary_failure'if damage=='capturemethod'else'observe_failure_context'
+                    method=next(n for n in probe.body if isinstance(n,ast.FunctionDef)and n.name==name)
+                    method.body.insert(0,ast.parse('self.clock()').body[0])
+                elif damage=='placement':handler.body[2],handler.body[3]=handler.body[3],handler.body[2]
+                else:branch.body[0].value.args[int(damage[-1])]=ast.Name(id='unreviewed',ctx=ast.Load())
+                with self.assertRaises(ValueError):without_source_primary_capture(tree)
+        tree=ast.parse(source);_,_,run,_,_,_=contexts(tree)
+        run.body.insert(0,ast.parse('probe._uia_call(8,lambda:0)').body[0])
+        changed=without_source_primary_capture(tree)
+        restored_run=next(n for n in normalized.body if isinstance(n,ast.FunctionDef)and n.name=='_run')
+        changed_run=next(n for n in changed.body if isinstance(n,ast.FunctionDef)and n.name=='_run')
+        self.assertNotEqual(ast.dump(changed_run,include_attributes=False),ast.dump(restored_run,include_attributes=False))
+
     def test_compiled_runtime_inverse_rejects_missing_duplicate_or_changed_guards(self):
         source=(BASE/'suite/e2e/owned_native_menu.py').read_text()
         for damage in ('missing','duplicate','typeguard','extraquery'):
@@ -278,7 +384,7 @@ class FocusedBoundaryTests(unittest.TestCase):
                     if isinstance(child,ast.FunctionDef) and child.name in names:
                         result['.'.join(path)]=hashlib.sha256(ast.dump(child,include_attributes=False).encode()).hexdigest()
                     visit(child,path)
-            tree=without_pre_uia_win32(without_compiled_runtime(ast.parse(text)))
+            tree=without_pre_uia_win32(without_compiled_runtime(without_source_primary_capture(ast.parse(text))))
             probe,=[node for node in tree.body if isinstance(node,ast.ClassDef) and node.name=='NativeMenuProbe']
             # Independently reviewed final Base source 441b2892. These are new
             # boundaries, not replacements for any of the immutable 14 hashes.

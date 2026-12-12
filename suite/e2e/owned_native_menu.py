@@ -12,7 +12,7 @@ import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import time
-from types import SimpleNamespace
+from types import SimpleNamespace, MemberDescriptorType, GetSetDescriptorType
 
 from owned_control_actions import CAP, GuiThreadInfo, NativeControlProbe, _original_attachment
 from suite_window_activation import NativeActivationProbe, Rect
@@ -1181,6 +1181,8 @@ def _run(api,process,document,record,operation,*,gesture=False,probe=None,clock=
         try:
             capture=getattr(probe,'capture_primary_failure',None)
             if capture and not diagnostic and getattr(process,'opengeul_source_menu_selection',None) is None and getattr(probe,'source_selection',None) is None:capture(exc)
+            elif not diagnostic and source_admission is not None and type(probe) is NativeMenuProbe:
+                NativeMenuProbe.capture_source_primary_failure(probe,exc,process,value,source_admission)
         except BaseException:value['numericPrimaryCaptureFailed']=1
         try:
             import numeric_notice
@@ -2116,6 +2118,86 @@ class NativeMenuProbe(NativeControlProbe):
         self.interop['primaryFailureCall']=copy.deepcopy(self.interop.get('lastCall',{}))
         self.interop['primaryFailureFromApi']=getattr(self,'_last_call_exception',None) is exc
         self.interop['primaryFailure']=self._exception_numbers(exc)
+    def capture_source_primary_failure(self,exc,process,value,admission):
+        try:
+            if type(self) is not NativeMenuProbe or admission is None or type(value) is not dict:return False
+            if len(value)>128 or any(type(key) is not str for key in value):return False
+            state=object.__getattribute__(self,'__dict__')
+            if type(state) is not dict or len(state)>128 or any(type(key) is not str for key in state):return False
+            if state.get('_source_process') is not process:return False
+            hierarchy=type.__getattribute__(type(process),'__mro__')
+            if type(hierarchy) is not tuple or len(hierarchy)>16:return False
+            process_state=None
+            for owner in hierarchy:
+                descriptor=type.__getattribute__(owner,'__dict__').get('__dict__')
+                if descriptor is None:continue
+                if type(descriptor) not in (MemberDescriptorType,GetSetDescriptorType):return False
+                process_state=descriptor.__get__(process,type(process));break
+            if type(process_state) is not dict:return False
+            selection=state.get('source_selection')
+            if (selection is None or state.get('_source_bound_selection') is not selection
+                    or state.get('_source_process') is not process
+                    or process_state.get('opengeul_source_menu_selection') is not selection):return False
+            descriptor=type.__getattribute__(type(selection),'__dict__').get('prepared')
+            if type(descriptor) is not MemberDescriptorType:return False
+            prepared=descriptor.__get__(selection,type(selection))
+            descriptor=type.__getattribute__(type(prepared),'__dict__').get('admission')
+            if type(descriptor) is not MemberDescriptorType or descriptor.__get__(prepared,type(prepared)) is not admission:return False
+            interop=state.get('interop');scope=state.get('_identity_scope')
+            if (type(interop) is not dict or len(interop)>128 or any(type(key) is not str for key in interop)
+                    or value.get('uiaInterop') is not interop
+                    or type(scope) is not dict or len(scope)>16
+                    or any(type(key) is not str for key in scope)
+                    or state.get('_last_call_exception') is not exc
+                    or state.get('_diagnostic_sink') is not None
+                    or type(state.get('_native_point_profile_version')) is not int
+                    or state['_native_point_profile_version']!=4
+                    or type(state.get('_native_identity_diagnostic')) is not int
+                    or state['_native_identity_diagnostic']!=0):return False
+            for key in ('startedAt','deadline'):
+                left,right=scope.get(key),value.get(key)
+                if (type(left) not in (int,float) or type(right) not in (int,float)
+                        or not math.isfinite(left) or not math.isfinite(right) or left!=right):return False
+            if (type(scope.get('operation')) is not str or type(value.get('command')) is not str
+                    or scope['operation']!=value['command']
+                    or type(scope.get('gesture')) is not bool or type(value.get('gesture')) is not bool
+                    or scope['gesture'] is not value['gesture']):return False
+            record=interop.get('lastCall')
+            required={'apiCode','targetCode','phaseCode','providerStep','calleeEntered','callCompleted','failed','hresultObserved','exceptionCode'}
+            optional={'getterSiteCode','hresult','providerBudget'}
+            if (type(record) is not dict or len(record)>12 or any(type(key) is not str for key in record)
+                    or not required<=set(record)<=required|optional):return False
+            bounds={'apiCode':(0,18),'targetCode':(0,len(LABELS)),'phaseCode':(0,4),
+                'providerStep':(0,4),'exceptionCode':(1,3)}
+            if any(type(record[key]) is not int or not low<=record[key]<=high for key,(low,high) in bounds.items()):return False
+            if any(type(record[key]) is not bool for key in ('calleeEntered','callCompleted','failed','hresultObserved')):return False
+            if not record['failed'] or record['callCompleted'] and not record['calleeEntered']:return False
+            if 'getterSiteCode' in record and (record['apiCode'] not in (7,8)
+                    or type(record['getterSiteCode']) is not int or not 0<=record['getterSiteCode']<=18):return False
+            if ('hresult' in record) is not record['hresultObserved']:return False
+            if 'hresult' in record and (type(record['hresult']) is not int or not -(1<<31)<=record['hresult']<1<<31):return False
+            budget=record.get('providerBudget')
+            if 'providerBudget' in record:
+                fields={'schemaVersion','remainingMicros','requestedMs','connectionReadbackMs',
+                    'transactionReadbackMs','observedMask','verifiedMask','setupComplete'}
+                if (type(budget) is not dict or len(budget)!=8 or any(type(key) is not str for key in budget)
+                        or set(budget)!=fields or any(type(number) is not int for number in budget.values())):return False
+                if (budget['schemaVersion']!=1 or any(not -(1<<63)<=budget[key]<1<<63 for key in ('remainingMicros','requestedMs'))
+                        or any(not -(1<<31)<=budget[key]<1<<31 for key in ('connectionReadbackMs','transactionReadbackMs'))
+                        or not 0<=budget['observedMask']<=15 or budget['observedMask']&3!=3
+                        or not 0<=budget['verifiedMask']<=3 or budget['setupComplete'] not in (0,1)):return False
+                mask,verified=budget['observedMask'],budget['verifiedMask']
+                if (mask&12 or verified or budget['setupComplete']) and not 1<=budget['requestedMs']<=1250:return False
+                for key,bit,flag in (('connectionReadbackMs',4,1),('transactionReadbackMs',8,2)):
+                    if (not mask&bit and budget[key]!=0) or (verified&flag and (not mask&bit or budget[key]!=budget['requestedMs'])):return False
+                if budget['setupComplete'] and (mask!=15 or verified!=3):return False
+            copied={key:record[key] for key in record if key!='providerBudget'}
+            if 'providerBudget' in record:copied['providerBudget']={key:budget[key] for key in budget}
+            primary={key:record[key] for key in ('exceptionCode','hresultObserved')}
+            if 'hresult' in record:primary['hresult']=record['hresult']
+            interop.update(primaryFailureCall=copied,primaryFailureFromApi=True,primaryFailure=primary)
+            return True
+        except BaseException:return False
     def close_provider(self):
         if self._provider_pending():
             self.interop['providerRetainedForPending']=True

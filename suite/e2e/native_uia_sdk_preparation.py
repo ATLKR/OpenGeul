@@ -24,6 +24,254 @@ _ATTEMPTED=False
 _TERMINAL=False
 _LAST_NUMERIC=None
 
+# BEGIN OPTIONAL HOST SDK COMPILE BOUNDARY V1
+_LAST_COMPILE_BOUNDARY=None
+_BOUNDARY_CAP = 8192
+_BOUNDARY_COUNTERS = {'stageKind': (1, 2), 'queryCount': (0, 4096), 'droppedSamples': (0, 4096), 'natural': (0, 1), 'handlesClosed': (0, 1), 'forcedOwnedCleanup': (0, 1), 'cleanupErrorCount': (0, 2), 'rootWait': (0, 258), 'rootExit': (-(1 << 31), (1 << 32) - 1), 'jobQuerySucceeded': (0, 1), 'jobReturnLength': (0, (1 << 32) - 1), 'remainingCensusClass': (1, 2), 'remainingCensusCallCount': (0, 3), 'remainingIdentityComplete': (0, 1), 'remainingNaturalExitProved': (0, 0), 'remainingIdentityCap': (8, 8), 'remainingMemberCount': (0, 8), 'primaryCategory': (0, 8)}
+_BOUNDARY_MEMBER_NUMBERS = {'classificationCode': (1, 2), 'handlePresent': (0, 1), 'handleClosed': (0, 1), 'membershipBeforeSucceeded': (0, 1), 'membershipBeforeInOwnedJob': (0, 1), 'membershipAfterSucceeded': (0, 1), 'membershipAfterInOwnedJob': (0, 1), 'waitResult': (0, 258), 'exitCode': (0, (1 << 32) - 1), 'reportedPinnedPathRole': (1, 3)}
+
+class _boundary_BoundaryError(ValueError):
+
+    def __init__(self):
+        super().__init__(1)
+
+def _boundary_need(value):
+    if not value:
+        raise _boundary_BoundaryError()
+
+def _boundary_integer(value, low, high):
+    return type(value) is int and low <= value <= high
+
+def _boundary_unknown():
+    value = dict(schemaVersion=1, diagnosticOnly=1, sourceReportedOnly=1, authority=0, acceptanceEligible=0, naturalExitQualified=0, historicalIdentityOnly=1, mappedImageByteIdentityKnown=0, observationAttempted=0, stageKnown=0, sampleKnown=0, jobCountsKnown=0, jobActive=0, jobTotal=0, jobTerminated=0, remainingKnown=0, invalidFieldCount=0, memberRows=[])
+    for name in _BOUNDARY_COUNTERS:
+        value[name + 'Known'] = value[name] = 0
+    return value
+
+def _boundary__member():
+    value = dict(ordinal=0, sourceScopeKnown=0, creationTimeKnown=0, identityConsistent=0)
+    for name in _BOUNDARY_MEMBER_NUMBERS:
+        value[name + 'Known'] = value[name] = 0
+    return value
+
+def _boundary__consistent(row):
+    fields = ('handlePresent', 'membershipBeforeSucceeded', 'membershipBeforeInOwnedJob', 'membershipAfterSucceeded', 'membershipAfterInOwnedJob')
+    return int(row['sourceScopeKnown'] == row['creationTimeKnown'] == 1 and row['classificationCodeKnown'] == 1 and (row['classificationCode'] == 2) and all((row[name + 'Known'] == row[name] == 1 for name in fields)) and (row['waitResultKnown'] == row['exitCodeKnown'] == 1))
+
+def _boundary_validate(value):
+    template = _boundary_unknown()
+    _boundary_need(type(value) is dict and value.keys() == template.keys())
+    fixed = ('schemaVersion', 'diagnosticOnly', 'sourceReportedOnly', 'authority', 'acceptanceEligible', 'naturalExitQualified', 'historicalIdentityOnly', 'mappedImageByteIdentityKnown')
+    _boundary_need(all((type(value[k]) is int and value[k] == template[k] for k in fixed)))
+    for name in ('observationAttempted', 'stageKnown', 'sampleKnown', 'jobCountsKnown', 'remainingKnown'):
+        _boundary_need(_boundary_integer(value[name], 0, 1))
+    _boundary_need(_boundary_integer(value['invalidFieldCount'], 0, 256))
+    for name, (low, high) in _BOUNDARY_COUNTERS.items():
+        _boundary_need(_boundary_integer(value[name + 'Known'], 0, 1))
+        _boundary_need(_boundary_integer(value[name], low, high) if value[name + 'Known'] else type(value[name]) is int and value[name] == 0)
+    stage_fields = ('stageKind', 'queryCount', 'droppedSamples', 'natural', 'handlesClosed', 'forcedOwnedCleanup', 'cleanupErrorCount')
+    if not value['stageKnown']:
+        _boundary_need(not any((value[name + 'Known'] for name in stage_fields)) and value['sampleKnown'] == value['remainingKnown'] == 0)
+    if not value['sampleKnown']:
+        _boundary_need(not any((value[name + 'Known'] for name in ('rootWait', 'rootExit', 'jobQuerySucceeded', 'jobReturnLength'))) and value['jobCountsKnown'] == 0)
+    if not value['remainingKnown']:
+        _boundary_need(not any((value[name + 'Known'] for name in _BOUNDARY_COUNTERS if name.startswith('remaining'))))
+    _boundary_need(not value['rootWaitKnown'] or value['rootWait'] in (0, 258))
+    _boundary_need(not value['rootExitKnown'] or (value['rootWaitKnown'] == 1 and value['rootWait'] == 0))
+    _boundary_need(all((_boundary_integer(value[name], 0, (1 << 32) - 1) for name in ('jobActive', 'jobTotal', 'jobTerminated'))))
+    if value['jobCountsKnown']:
+        _boundary_need(value['jobQuerySucceededKnown'] == value['jobQuerySucceeded'] == 1 and value['jobReturnLengthKnown'] == 1 and (value['jobReturnLength'] == 48) and (value['jobActive'] <= value['jobTotal']))
+    else:
+        _boundary_need(value['jobActive'] == value['jobTotal'] == value['jobTerminated'] == 0)
+    if value['naturalKnown'] and value['natural']:
+        _boundary_need(value['sampleKnown'] == value['rootWaitKnown'] == value['rootExitKnown'] == value['jobCountsKnown'] == 1 and value['rootWait'] == value['rootExit'] == value['jobActive'] == 0)
+    rows = value['memberRows']
+    _boundary_need(type(rows) is list and len(rows) <= 8)
+    _boundary_need(len(rows) == value['remainingMemberCount'] if value['remainingMemberCountKnown'] else not rows)
+    for ordinal, row in enumerate(rows, 1):
+        template = _boundary__member()
+        _boundary_need(type(row) is dict and row.keys() == template.keys() and (type(row['ordinal']) is int) and (row['ordinal'] == ordinal))
+        for name in ('sourceScopeKnown', 'creationTimeKnown', 'identityConsistent'):
+            _boundary_need(_boundary_integer(row[name], 0, 1))
+        for name, (low, high) in _BOUNDARY_MEMBER_NUMBERS.items():
+            _boundary_need(_boundary_integer(row[name + 'Known'], 0, 1))
+            _boundary_need(_boundary_integer(row[name], low, high) if row[name + 'Known'] else type(row[name]) is int and row[name] == 0)
+        _boundary_need(not row['waitResultKnown'] or row['waitResult'] in (0, 258))
+        _boundary_need(row['identityConsistent'] == _boundary__consistent(row))
+    if value['remainingIdentityCompleteKnown'] and value['remainingIdentityComplete']:
+        _boundary_need(value['remainingCensusClassKnown'] == 1 and value['remainingCensusClass'] == 1 and (value['remainingMemberCountKnown'] == 1) and all((row['identityConsistent'] == row['handleClosedKnown'] == row['handleClosed'] == 1 for row in rows)))
+    _boundary_need(len(json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(',', ':')).encode('ascii')) <= _BOUNDARY_CAP)
+    return {**value, 'memberRows': [dict(row) for row in rows]}
+
+def _boundary_closed_cached(value):
+    try:
+        return _boundary_validate(value)
+    except BaseException:
+        return _boundary_unknown()
+
+def _boundary_capture(receipt, primary, preparation_error_type):
+    """Only fixed keys in already-retained built-in containers are inspected."""
+    value = _boundary_unknown()
+    value['observationAttempted'] = 1
+    missing = object()
+
+    def invalid():
+        value['invalidFieldCount'] = min(256, value['invalidFieldCount'] + 1)
+
+    def put(target, name, item, low=0, high=1, boolean=False):
+        if item is missing:
+            return
+        if type(item) is bool if boolean else _boundary_integer(item, low, high):
+            target[name + 'Known'] = 1
+            target[name] = int(item)
+        else:
+            invalid()
+
+    def primary_category():
+        if primary is None:
+            return 0
+        if type(preparation_error_type) is type and type(primary) is preparation_error_type:
+            return 3
+        for code, kind in ((2, TimeoutError), (1, AssertionError), (4, OSError), (5, RuntimeError), (6, ValueError), (7, TypeError)):
+            if isinstance(primary, kind):
+                return code
+        return 8
+    try:
+        value['primaryCategoryKnown'] = 1
+        value['primaryCategory'] = primary_category()
+        if type(receipt) is not dict:
+            return _boundary_validate(value)
+        stages = receipt.get('stages')
+        if type(stages) is not list or not 0 < len(stages) <= 2:
+            return _boundary_validate(value)
+        row = stages[-1]
+        if type(row) is not dict:
+            invalid()
+            return _boundary_validate(value)
+        value['stageKnown'] = 1
+        kind = row.get('stage')
+        if type(kind) is str and kind in ('discover', 'compile'):
+            value['stageKindKnown'] = 1
+            value['stageKind'] = 1 if kind == 'discover' else 2
+        else:
+            invalid()
+        for name in ('queryCount', 'droppedSamples'):
+            put(value, name, row.get(name, missing), 0, 4096)
+        for name, key in (('natural', 'natural'), ('handlesClosed', 'handlesClosed'), ('forcedOwnedCleanup', 'forcedOwnedJobCleanup')):
+            put(value, name, row.get(key, missing), boolean=True)
+        errors = row.get('cleanupErrors', missing)
+        if errors is not missing:
+            if type(errors) is list and len(errors) <= 2:
+                put(value, 'cleanupErrorCount', len(errors), 0, 2)
+            else:
+                invalid()
+        samples = row.get('samples')
+        if type(samples) is list and 0 < len(samples) <= 64 and (type(samples[-1]) is dict):
+            sample = samples[-1]
+            value['sampleKnown'] = 1
+            root = sample.get('root')
+            if type(root) is dict:
+                wait = root.get('waitResult', missing)
+                if type(wait) is int and wait in (0, 258):
+                    put(value, 'rootWait', wait, 0, 258)
+                elif wait is not missing:
+                    invalid()
+                if value['rootWaitKnown'] and value['rootWait'] == 0:
+                    put(value, 'rootExit', root.get('exitCode', missing), -(1 << 31), (1 << 32) - 1)
+            put(value, 'jobQuerySucceeded', sample.get('querySucceeded', missing), boolean=True)
+            put(value, 'jobReturnLength', sample.get('returnLength', missing), 0, (1 << 32) - 1)
+            counts = [sample.get(name) for name in ('activeProcesses', 'totalProcesses', 'terminatedProcesses')]
+            if value['jobQuerySucceededKnown'] == value['jobQuerySucceeded'] == 1 and value['jobReturnLengthKnown'] and (value['jobReturnLength'] == 48):
+                if all((_boundary_integer(n, 0, (1 << 32) - 1) for n in counts)) and counts[0] <= counts[1]:
+                    value.update(jobCountsKnown=1, jobActive=counts[0], jobTotal=counts[1], jobTerminated=counts[2])
+                else:
+                    invalid()
+        if value['naturalKnown'] and value['natural']:
+            if not (value['sampleKnown'] == value['rootWaitKnown'] == value['rootExitKnown'] == value['jobCountsKnown'] == 1 and value['rootWait'] == value['rootExit'] == value['jobActive'] == 0):
+                value['naturalKnown'] = value['natural'] = 0
+                invalid()
+        diagnostic = row.get('remainingMemberDiagnostic')
+        if type(diagnostic) is dict:
+            value['remainingKnown'] = 1
+            put(value, 'remainingIdentityCap', diagnostic.get('identityCap', missing), 8, 8)
+            put(value, 'remainingIdentityComplete', diagnostic.get('identityEnumerationComplete', missing), boolean=True)
+            proved = diagnostic.get('naturalExitProved', missing)
+            if proved is False:
+                put(value, 'remainingNaturalExitProved', 0, 0, 0)
+            elif proved is not missing:
+                invalid()
+            census = diagnostic.get('census')
+            if type(census) is dict:
+                classification = census.get('classification')
+                if type(classification) is str and classification in ('complete', 'failed'):
+                    put(value, 'remainingCensusClass', 1 if classification == 'complete' else 2, 1, 2)
+                calls = census.get('calls')
+                if type(calls) is list and len(calls) <= 3:
+                    put(value, 'remainingCensusCallCount', len(calls), 0, 3)
+            members = diagnostic.get('members')
+            if type(members) is list and len(members) <= 8:
+                put(value, 'remainingMemberCount', len(members), 0, 8)
+                command = receipt.get('command')
+                compiler = receipt.get('compiler')
+                command = command if type(command) is dict else {}
+                compiler = compiler if type(compiler) is dict else {}
+                before = compiler.get('before')
+                before = before if type(before) is dict else {}
+                roles = [command] + [before.get(name) for name in ('cl.exe', 'link.exe')]
+                paths = [p.get('path') if type(p) is dict else None for p in roles]
+                for ordinal, item in enumerate(members, 1):
+                    member = _boundary__member()
+                    member['ordinal'] = ordinal
+                    value['memberRows'].append(member)
+                    if type(item) is not dict:
+                        invalid()
+                        continue
+                    scope = item.get('identityScope')
+                    member['sourceScopeKnown'] = int(type(scope) is str and scope == 'newly-retained-diagnostic-samples-only')
+                    classification = item.get('classification')
+                    if type(classification) is str and classification in ('racy-or-unavailable', 'consistent-at-separate-diagnostic-samples'):
+                        put(member, 'classificationCode', 1 if classification == 'racy-or-unavailable' else 2, 1, 2)
+                    handle = item.get('handleValue')
+                    if _boundary_integer(handle, 0, (1 << 64) - 1):
+                        put(member, 'handlePresent', int(bool(handle)))
+                    member['creationTimeKnown'] = int(_boundary_integer(item.get('creationTime'), 1, (1 << 64) - 1))
+                    put(member, 'handleClosed', item.get('handleClosed', missing), boolean=True)
+                    for prefix in ('membershipBefore', 'membershipAfter'):
+                        membership = item.get(prefix)
+                        if type(membership) is dict:
+                            put(member, prefix + 'Succeeded', membership.get('apiSucceeded', missing), boolean=True)
+                            put(member, prefix + 'InOwnedJob', membership.get('inOwnedJob', missing), boolean=True)
+                    state = item.get('state')
+                    if type(state) is dict:
+                        waited = state.get('waitResult')
+                        if type(waited) is int and waited in (0, 258):
+                            put(member, 'waitResult', waited, 0, 258)
+                        put(member, 'exitCode', state.get('exitCode', missing), 0, (1 << 32) - 1)
+                    image = item.get('image')
+                    if type(image) is str and 0 < len(image) <= 1024:
+                        matches = [index for index, path in enumerate(paths, 1) if type(path) is str and 0 < len(path) <= 32768 and (PureWindowsPath(image) == PureWindowsPath(path))]
+                        if len(matches) == 1:
+                            put(member, 'reportedPinnedPathRole', matches[0], 1, 3)
+                    member['identityConsistent'] = _boundary__consistent(member)
+            elif members is not None:
+                invalid()
+            if value['remainingIdentityCompleteKnown'] and value['remainingIdentityComplete']:
+                if not (value['remainingCensusClassKnown'] == 1 and value['remainingCensusClass'] == 1 and (value['remainingMemberCountKnown'] == 1) and all((r['identityConsistent'] == r['handleClosedKnown'] == r['handleClosed'] == 1 for r in value['memberRows']))):
+                    value['remainingIdentityCompleteKnown'] = value['remainingIdentityComplete'] = 0
+                    invalid()
+        return _boundary_validate(value)
+    except BaseException:
+        return _boundary_unknown()
+
+def _cache_compile_boundary(receipt,primary):
+    global _LAST_COMPILE_BOUNDARY
+    try:_LAST_COMPILE_BOUNDARY=_boundary_capture(receipt,primary,PreparationError)
+    except BaseException:_LAST_COMPILE_BOUNDARY=None
+
+def closed_cached_compile_boundary():
+    return _boundary_closed_cached(_LAST_COMPILE_BOUNDARY)
+# END OPTIONAL HOST SDK COMPILE BOUNDARY V1
+
 
 def _numeric():
     return dict(schemaVersion=1,diagnosticOnly=1,authority=0,acceptanceEligible=0,cacheValid=0,
@@ -341,6 +589,9 @@ def _prepare(output_folder,python_executable,fixture,*,budget=None,numeric=None)
         receipt['failureCode']=1
         raise
     finally:
+        # BEGIN OPTIONAL HOST SDK COMPILE BOUNDARY CAPTURE V1
+        _cache_compile_boundary(receipt,primary)
+        # END OPTIONAL HOST SDK COMPILE BOUNDARY CAPTURE V1
         _capture_numeric(numeric,receipt,folder,lambda:budget.now(cleanup=primary is not None))
         try:
             budget.now(cleanup=primary is not None);shared._write_json(folder/'preparation.json',receipt)
