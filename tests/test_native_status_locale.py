@@ -1,0 +1,400 @@
+"""Public native status observations; no browser, app launch or document input."""
+import ast
+import copy
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'e2e'))
+import driver
+
+CATALOGUE_SHA = {
+    'ko': 'e604175926ca41a61d66d9ffc5d0953fff827e445159dfd0dcfc0daa137000b3',
+    'en': '3f98594a777a569e6995581ffdc8963820f5cb2874975050cec6383affa0c0dc',
+}
+NODE_PROBE = r"""
+const vm = require('node:vm');
+const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+let nodes = [];
+const document = {documentElement: null, title: '', querySelectorAll(selector) {
+  if (selector !== '#sb-message') throw new Error('Unexpected public selector');
+  return nodes;
+}};
+const context = vm.createContext({document});
+const probe = vm.runInContext(input.expression, context);
+const results = input.states.map(state => {
+  document.documentElement = state.root === false ? null : {lang: state.locale};
+  document.title = state.title || '';
+  nodes = state.statuses.map(textContent => ({textContent}));
+  const value = typeof probe === 'function' ? probe(input.arg) :
+    vm.runInContext(input.expression, context);
+  if (typeof value !== 'boolean') throw new Error('Status observation must be boolean');
+  return value;
+});
+process.stdout.write(JSON.stringify(results));
+"""
+
+
+def catalogue():
+    values = {}
+    for locale, expected_hash in CATALOGUE_SHA.items():
+        raw = (ROOT / f'tests/fixtures/hop-0.5.6-locale-{locale}.ts').read_bytes()
+        if hashlib.sha256(raw).hexdigest() != expected_hash:
+            raise AssertionError('Pinned upstream catalogue changed')
+        values[locale] = {}
+        for key in ('chooseFile', 'saved'):
+            matches = re.findall(r'^\s*"hop\.status\.' + key + r'": ("(?:[^"\\]|\\.)*"),?$',
+                                 raw.decode(), re.M)
+            if len(matches) != 1:
+                raise AssertionError('Pinned catalogue key differs')
+            values[locale][key] = json.loads(matches[0])
+    return values
+
+
+def evaluate(expression, states, arg=None):
+    node = shutil.which('node')
+    if node is None:
+        raise AssertionError('Node is required for actual JavaScript predicate tests')
+    result = subprocess.run([node, '-e', NODE_PROBE], input=json.dumps({
+        'expression': expression, 'states': states, 'arg': arg}), text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
+        env={'PATH': '/usr/bin:/bin'})
+    if result.returncode != 0:
+        raise AssertionError('JavaScript public DOM predicate failed')
+    return json.loads(result.stdout)
+
+
+class Page:
+    def __init__(self, locale, status, *, dirty=False):
+        self.state = {'locale': locale, 'statuses': [status], 'title': '• synthetic' if dirty else 'synthetic'}
+        self.waits = []
+        self.handles = []
+
+    def wait_for_function(self, expression, *, arg=None, timeout=None):
+        self.waits.append((expression, arg, timeout))
+        if evaluate(expression, [self.state], arg) != [True]:
+            raise AssertionError('Synthetic public DOM condition is not satisfied')
+        handle = Handle()
+        self.handles.append(handle)
+        return handle
+
+    def locator(self, selector):
+        if selector != '#sb-message':
+            raise AssertionError('Unexpected public selector')
+        return SimpleNamespace(selector=selector)
+
+
+class Handle:
+    def __init__(self): self.disposed = 0
+    def dispose(self): self.disposed += 1
+    def json_value(self): raise AssertionError('No status value RPC is permitted')
+
+
+class NativeStatusLocaleTests(unittest.TestCase):
+    def helper(self):
+        function = getattr(driver, 'wait_native_status', None)
+        self.assertTrue(callable(function), 'Missing public native status observer')
+        return function
+
+    def predicate(self):
+        page = SimpleNamespace(wait_for_function=lambda expression, **kwargs:
+                               (calls.append((expression, kwargs)), Handle())[1])
+        calls = []
+        self.helper()(page, 'saved', timeout=30000)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1], {'arg': 'saved', 'timeout': 30000})
+        return calls[0][0]
+
+    def test_success_disposes_the_exact_wait_handle_without_reading_its_value(self):
+        handle = Handle()
+        page = SimpleNamespace(wait_for_function=lambda *args, **kwargs: handle)
+        self.helper()(page, 'saved', timeout=30000)
+        self.assertEqual(handle.disposed, 1)
+
+    def test_wait_failure_preserves_the_original_error_without_handle_cleanup(self):
+        original = RuntimeError('Synthetic original wait failure')
+        def wait(*args, **kwargs): raise original
+        with self.assertRaises(RuntimeError) as captured:
+            self.helper()(SimpleNamespace(wait_for_function=wait), 'saved', timeout=30000)
+        self.assertIs(captured.exception, original)
+
+    def test_real_js_accepts_only_each_exact_pinned_locale_and_status(self):
+        predicate = self.predicate()
+        for key in ('chooseFile', 'saved'):
+            for locale, messages in catalogue().items():
+                text = messages[key]
+                states = [{'locale': locale, 'statuses': [text]}]
+                states += [{'locale': locale, 'statuses': [wrong]} for wrong in
+                           ('prefix ' + text, text + ' suffix', text + ' ', ' ' + text, text + '\t',
+                            catalogue()['en' if locale == 'ko' else 'ko'][key], '', None)]
+                states += [{'locale': wrong, 'statuses': [text]} for wrong in
+                           ('', 'EN', 'KO', 'en-US', 'ko-KR', ' en', 'ko ', '__proto__', None)]
+                states += [{'locale': locale, 'statuses': []},
+                           {'locale': locale, 'statuses': [text, text]},
+                           {'locale': locale, 'statuses': [text], 'root': False}]
+                self.assertEqual(evaluate(predicate, states, key), [True] + [False] * (len(states) - 1))
+
+    def test_same_js_predicate_reobserves_locale_and_status_during_startup_transition(self):
+        messages = catalogue()
+        states = [{'locale': '', 'statuses': [messages['en']['chooseFile']]},
+                  {'locale': 'ko', 'statuses': [messages['en']['chooseFile']]},
+                  {'locale': 'en', 'statuses': [messages['en']['chooseFile']]},
+                  {'locale': 'en', 'statuses': [messages['ko']['chooseFile']]},
+                  {'locale': 'ko', 'statuses': [messages['ko']['chooseFile']]}]
+        self.assertEqual(evaluate(self.predicate(), states, 'chooseFile'), [False, False, True, False, True])
+
+    def test_unknown_status_keys_are_rejected_before_any_page_observation(self):
+        page = SimpleNamespace(wait_for_function=lambda *args, **kwargs: self.fail('Unexpected page observation'))
+        for key in ('unknown', '__proto__', None, True):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.helper()(page, key, timeout=30000)
+        self.assertEqual(evaluate(self.predicate(), [{'locale': 'en', 'statuses': ['Saved']}], 'unknown'), [False])
+
+    def test_real_native_save_and_save_as_keep_dirty_and_actual_file_checks(self):
+        for locale in ('ko', 'en'):
+            for save_as in (False, True):
+                with self.subTest(locale=locale, save_as=save_as), tempfile.TemporaryDirectory() as folder:
+                    source, output = Path(folder) / 'source.hwpx', Path(folder) / 'output.hwpx'
+                    target = output if save_as else source
+                    target.touch()
+                    session = driver.Session.__new__(driver.Session)
+                    session.mode = 'native'; session.page = Page(locale, catalogue()[locale]['saved'])
+                    dialogs = []; session.native_dialog = dialogs.append
+                    with patch.object(driver, 'menu') as menu, patch.object(driver, 'expect',
+                            side_effect=AssertionError('Native success must use the public locale observer')), \
+                            patch.object(driver, 'until', wraps=driver.until) as until:
+                        self.assertEqual(session.save(source, output, save_as=save_as), target)
+                    menu.assert_called_once_with(session.page, 'file:save-as' if save_as else 'file:save')
+                    self.assertEqual(dialogs, [output] if save_as else [])
+                    self.assertEqual([(arg, timeout) for _, arg, timeout in session.page.waits],
+                                     [('saved', 30000), (None, 30000)])
+                    self.assertEqual(session.page.waits[1][0], '!document.title.startsWith("• ")')
+                    self.assertEqual([handle.disposed for handle in session.page.handles], [1, 0])
+                    until.assert_called_once()
+
+    def test_dirty_title_still_fails_before_file_validation(self):
+        session = driver.Session.__new__(driver.Session)
+        session.mode = 'native'; session.page = Page('en', catalogue()['en']['saved'], dirty=True)
+        with patch.object(driver, 'menu'), patch.object(driver, 'until') as until, \
+                patch.object(driver, 'expect', side_effect=AssertionError('Old language assumption')):
+            with self.assertRaisesRegex(AssertionError, 'Synthetic public DOM condition'):
+                session.save(Path('synthetic-source.hwpx'), Path('synthetic-output.hwpx'))
+        until.assert_not_called()
+
+    def test_missing_file_still_fails_the_original_until_predicate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'missing.hwpx'
+            session = driver.Session.__new__(driver.Session)
+            session.mode = 'native'; session.page = Page('en', catalogue()['en']['saved'])
+            with patch.object(driver, 'menu'), patch.object(driver, 'expect',
+                    side_effect=AssertionError('Old language assumption')), \
+                    patch.object(driver.time, 'monotonic', side_effect=(0., 0., 26.)), \
+                    patch.object(driver.time, 'sleep') as sleep:
+                with self.assertRaisesRegex(AssertionError, 'Condition timed out after 25s'):
+                    session.save(source, source)
+            self.assertFalse(source.is_file())
+            sleep.assert_called_once_with(.1)
+
+    def test_cancel_keeps_the_exact_original_korean_status_and_skips_success_checks(self):
+        session = driver.Session.__new__(driver.Session)
+        session.mode = 'native'; session.page = Page('en', '다른 이름으로 저장 취소')
+        dialogs = []; session.native_dialog = dialogs.append
+        with patch.object(driver, 'menu'), patch.object(driver, 'expect') as expect, \
+                patch.object(driver, 'wait_native_status', create=True) as status, \
+                patch.object(driver, 'until') as until:
+            self.assertIsNone(session.save(Path('source.hwpx'), Path('output.hwpx'), save_as=True, cancel=True))
+        expect.return_value.to_have_text.assert_called_once_with('다른 이름으로 저장 취소', timeout=30000)
+        status.assert_not_called(); until.assert_not_called()
+        self.assertEqual(dialogs, [None]); self.assertEqual(session.page.waits, [])
+
+    def test_real_browser_save_keeps_download_and_native_only_operation_guards(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / 'output.hwpx'
+            downloads = []
+            download = SimpleNamespace(suggested_filename='synthetic.hwpx',
+                                       save_as=lambda name: downloads.append(name))
+            class DownloadEvent:
+                value = download
+                def __enter__(self): return self
+                def __exit__(self, *args): return False
+            timeouts = []
+            page = SimpleNamespace(expect_download=lambda *, timeout: (timeouts.append(timeout) or DownloadEvent()))
+            session = driver.Session.__new__(driver.Session)
+            session.mode = 'browser'; session.page = page
+            with patch.object(driver, 'menu') as menu, \
+                    patch.object(driver, 'wait_native_status', create=True) as status:
+                self.assertEqual(session.save(Path('source.hwpx'), output), output)
+                for options in ({'save_as': True}, {'cancel': True}):
+                    with self.assertRaises(ValueError):
+                        session.save(Path('source.hwpx'), output, **options)
+            menu.assert_called_once_with(page, 'file:save')
+            status.assert_not_called()
+            self.assertEqual(timeouts, [30000]); self.assertEqual(downloads, [str(output)])
+
+    def test_native_new_document_uses_choose_file_observer_but_browser_keeps_korean_path(self):
+        tree = ast.parse((ROOT / 'e2e/driver.py').read_text())
+        session = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'Session')
+        init = next(node for node in session.body if isinstance(node, ast.FunctionDef) and node.name == '__init__')
+        branch = next(node for node in ast.walk(init) if isinstance(node, ast.If)
+                      and ast.unparse(node.test) == 'fixture is None')
+        code = compile(ast.fix_missing_locations(ast.Module(body=[branch], type_ignores=[])), '<real-init-branch>', 'exec')
+        for mode in ('native', 'browser'):
+            page = Page('en', catalogue()['en']['chooseFile'])
+            owner = SimpleNamespace(page=page)
+            with patch.object(driver, 'expect') as expect, patch.object(driver, 'menu') as menu:
+                exec(code, dict(self=owner, fixture=None, mode=mode, expect=expect, menu=menu,
+                               wait_native_status=self.helper()))
+            menu.assert_called_once_with(page, 'file:new-doc')
+            if mode == 'native':
+                self.assertEqual([(arg, timeout) for _, arg, timeout in page.waits], [('chooseFile', 60000)])
+                expect.assert_not_called()
+            else:
+                expect.return_value.to_contain_text.assert_called_once_with('HWP 파일을 선택', timeout=60000)
+                self.assertEqual(page.waits, [])
+
+    def test_known_native_save_callers_use_the_same_observer_and_original_dirty_file_guards(self):
+        for filename, methods in (
+                ('native_document_windows.py', ('save_existing', 'save_first')),
+                ('native_clipboard_cases.py', ('_clipboard_save_as',)),
+                ('native_ime_cases.py', ('_ime_save_as',))):
+            tree = ast.parse((ROOT / 'e2e' / filename).read_text())
+            for method in methods:
+                node = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == method)
+                calls = [n for n in ast.walk(node) if isinstance(n, ast.Call)]
+                status = [n for n in calls if isinstance(n.func, ast.Name) and n.func.id == 'wait_native_status']
+                self.assertEqual(len(status), 1)
+                self.assertEqual(ast.literal_eval(status[0].args[1]), 'saved')
+                self.assertEqual([(k.arg, ast.literal_eval(k.value)) for k in status[0].keywords], [('timeout', 30000)])
+                dirty = [n for n in calls if isinstance(n.func, ast.Attribute) and n.func.attr == 'wait_for_function']
+                self.assertEqual(len(dirty), 1)
+                self.assertEqual(ast.literal_eval(dirty[0].args[0]), '!document.title.startsWith("• ")')
+                self.assertEqual([(k.arg, ast.literal_eval(k.value)) for k in dirty[0].keywords], [('timeout', 30000)])
+                files = [n for n in calls if isinstance(n.func, ast.Name) and n.func.id == 'until'
+                         and isinstance(n.args[0], ast.Attribute) and n.args[0].attr == 'is_file']
+                self.assertEqual(len(files), 1)
+                self.assertLess(status[0].lineno, dirty[0].lineno)
+                self.assertLess(dirty[0].lineno, files[0].lineno)
+
+    def test_shared_toolbar_reload_selects_native_observer_only_for_native_mode(self):
+        tree = ast.parse((ROOT / 'e2e/test_hop_followups.py').read_text())
+        method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+                      and n.name == 'test_toolbar_label_preference_persists_without_changing_document')
+        branch = next((n for n in ast.walk(method) if isinstance(n, ast.If)
+                       and ast.unparse(n.test) == "MODE == 'native'"), None)
+        self.assertIsNotNone(branch, 'Shared reload needs an explicit native-only status path')
+        code = compile(ast.fix_missing_locations(ast.Module(body=[branch], type_ignores=[])), '<real-reload-branch>', 'exec')
+        for mode in ('native', 'browser'):
+            page = Page('en', catalogue()['en']['chooseFile'])
+            with patch.object(driver, 'expect') as expect:
+                exec(code, dict(self=SimpleNamespace(page=page), MODE=mode, expect=expect,
+                               wait_native_status=self.helper()))
+            if mode == 'native':
+                self.assertEqual([(arg, timeout) for _, arg, timeout in page.waits], [('chooseFile', 60000)])
+                expect.assert_not_called()
+            else:
+                expect.return_value.to_contain_text.assert_called_once_with('HWP 파일을 선택', timeout=60000)
+                self.assertEqual(page.waits, [])
+
+    def test_runtime_locale_code_keeps_the_single_navigator_rpc_and_original_fields(self):
+        tree = ast.parse((ROOT / 'e2e/driver.py').read_text())
+        session = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'Session')
+        init = next(n for n in session.body if isinstance(n, ast.FunctionDef) and n.name == '__init__')
+        runtime = next(n.value for n in ast.walk(init) if isinstance(n, ast.Assign)
+                       and any(isinstance(t, ast.Name) and t.id == 'runtime' for t in n.targets))
+        expression = dict(zip((ast.literal_eval(k) for k in runtime.keys), runtime.values))['navigator']
+        self.assertEqual(ast.unparse(expression.func), 'self.page.evaluate')
+        self.assertEqual(len(expression.args), 1); self.assertEqual(expression.keywords, [])
+        self.assertEqual(sum(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                             and n.func.attr == 'evaluate' for n in ast.walk(init)), 1)
+        probe = r"""
+const vm = require('node:vm');
+const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const values = input.states.map(state => {
+  const navigator = Object.freeze({platform: 'SYNTHETIC_PLATFORM', userAgent: 'SYNTHETIC_USER_AGENT'});
+  const document = Object.freeze({documentElement: state.root === false ? null : Object.freeze({lang: state.locale})});
+  return vm.runInNewContext(input.expression, {document, navigator});
+});
+process.stdout.write(JSON.stringify(values));
+"""
+        states = [{'locale': key} for key in ('ko', 'en', 'en-US', 'KO', '', ' ko', '__proto__', None)]
+        states.append({'root': False})
+        result = subprocess.run([shutil.which('node'), '-e', probe], input=json.dumps({
+            'expression': ast.literal_eval(expression.args[0]), 'states': states}), text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10, env={'PATH': '/usr/bin:/bin'})
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout), [dict(platform='SYNTHETIC_PLATFORM',
+                         userAgent='SYNTHETIC_USER_AGENT', uiLocaleCode=code) for code in (1, 2, 0, 0, 0, 0, 0, 0, 0)])
+
+
+class ReviewedNativeStatusInverseTests(unittest.TestCase):
+    PREIMAGES = {
+        'driver.py': '7d68ae42b9cbb53a5377ef79e506bba5f884239e9f83072508b269047c5e2b8b',
+        'native_document_windows.py': 'fd07ea26972f2ed5bd2135ba3d261b8a648d057915e6d9320c376aed66bc567c',
+        'native_clipboard_cases.py': 'd70fc6ef8f4392f981486c3e9ceb497ed2244f90ce1f777f29187aba5b0254dd',
+    }
+
+    def contracts(self):
+        import test_clipboard_callback_observation as contracts
+        self.assertTrue(callable(getattr(contracts, 'without_reviewed_status_locale', None)))
+        return contracts
+
+    def test_exact_current_sources_restore_only_the_fixed_b695_preimages(self):
+        contracts = self.contracts()
+        for name, expected in self.PREIMAGES.items():
+            raw = (ROOT / 'e2e' / name).read_bytes()
+            restored = contracts.without_reviewed_status_locale(name, raw)
+            self.assertEqual(hashlib.sha256(restored).hexdigest(), expected)
+            self.assertEqual(contracts.current_reviewed_source(name), restored)
+            self.assertNotEqual(raw, restored)
+
+    def test_missing_duplicate_drift_and_other_save_guard_changes_are_rejected(self):
+        contracts = self.contracts()
+        for name in self.PREIMAGES:
+            raw = (ROOT / 'e2e' / name).read_bytes()
+            before = contracts.without_reviewed_status_locale(name, raw)
+            after_hunk = ''.join(contracts.NATIVE_STATUS_LOCALE_INVERSE[name]['hunks'][0]['afterLines']).encode()
+            changed_guard = raw.replace(b'startsWith', b'endsWith', 1)
+            self.assertNotEqual(changed_guard, raw)
+            for changed in (before, raw + after_hunk, raw + b'\n# synthetic drift\n', changed_guard):
+                with self.subTest(file=name), self.assertRaises(ValueError):
+                    contracts.without_reviewed_status_locale(name, changed)
+
+    def test_forged_postimage_pin_still_requires_literal_hunks_and_original_preimage(self):
+        contracts = self.contracts()
+        raw = (ROOT / 'e2e/driver.py').read_bytes()
+        rows = copy.deepcopy(contracts.NATIVE_STATUS_LOCALE_INVERSE)
+        rows['driver.py']['hunks'][0]['afterLines'][0] += '# synthetic hunk drift'
+        with patch.object(contracts, 'NATIVE_STATUS_LOCALE_INVERSE', rows):
+            with self.assertRaisesRegex(ValueError, 'Reviewed native status hunk differs'):
+                contracts.without_reviewed_status_locale('driver.py', raw)
+        changed = raw.replace(b'self._clipboard_callback_sink=None', b'self._clipboard_callback_sink=False', 1)
+        self.assertNotEqual(changed, raw)
+        rows = copy.deepcopy(contracts.NATIVE_STATUS_LOCALE_INVERSE)
+        rows['driver.py'].update(afterBytes=len(changed), afterSha256=hashlib.sha256(changed).hexdigest())
+        with patch.object(contracts, 'NATIVE_STATUS_LOCALE_INVERSE', rows):
+            with self.assertRaisesRegex(ValueError, 'Reviewed native status original bytes differ'):
+                contracts.without_reviewed_status_locale('driver.py', changed)
+
+    def test_original_cdp_mutator_runs_after_locale_normalization_without_the_new_front_gate(self):
+        contracts = self.contracts()
+        raw = contracts.current_reviewed_source('driver.py')
+        changed = raw.replace(b'connect_over_cdp(endpoint,no_defaults=True)',
+                              b'connect_over_cdp(endpoint,no_defaults=False)', 1)
+        self.assertNotEqual(changed, raw)
+        with patch.object(contracts, 'without_reviewed_status_locale',
+                          side_effect=AssertionError('Original mutations must bypass the new current-source gate')):
+            with self.assertRaisesRegex(ValueError, 'Unreviewed native CDP context'):
+                contracts.without_reviewed_native_cdp_defaults('driver.py', changed)
+
+
+if __name__ == '__main__':
+    unittest.main()

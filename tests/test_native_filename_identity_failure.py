@@ -296,7 +296,7 @@ class FilenameIdentityPolicyTests(unittest.TestCase):
 class FilenameIdentityInverseTests(unittest.TestCase):
     def test_exact_new_postimage_and_explicit_original_postimage_preserve_old_routes(self):
         import test_clipboard_callback_observation as ledger
-        current = (ROOT/'e2e/native_document_windows.py').read_bytes()
+        current = ledger.current_reviewed_source('native_document_windows.py')
         previous = ledger.before_filename_identity_failure_source()
         self.assertEqual(hashlib.sha256(previous).hexdigest(),
             'a219d55a38e473e4a59a4e5971ebb524da8a8c78209302ec3a481f6cd82e3092')
@@ -321,7 +321,7 @@ class FilenameIdentityInverseTests(unittest.TestCase):
 
     def test_missing_duplicate_guard_or_input_changes_and_unknown_bytes_reject(self):
         import test_clipboard_callback_observation as ledger
-        current = (ROOT/'e2e/native_document_windows.py').read_bytes()
+        current = ledger.current_reviewed_source('native_document_windows.py')
         block = ''.join(json.loads(ledger.FILENAME_IDENTITY_FAILURE_INVERSE_PATH.read_bytes())['hunks'][0]['afterLines']).encode()
         self.assertEqual(current.count(block), 1)
         variants = (b'pass\n', current+b'\n', current.replace(block, block+block, 1),
@@ -333,7 +333,7 @@ class FilenameIdentityInverseTests(unittest.TestCase):
 
     def test_rehashed_fixture_cannot_change_preimage_scope_position_or_hunk_count(self):
         import test_clipboard_callback_observation as ledger
-        current = (ROOT/'e2e/native_document_windows.py').read_bytes()
+        current = ledger.current_reviewed_source('native_document_windows.py')
         original = json.loads(ledger.FILENAME_IDENTITY_FAILURE_INVERSE_PATH.read_bytes())
         for kind in ('preimage', 'scope', 'position', 'duplicate', 'extra'):
             candidate = copy.deepcopy(original)

@@ -519,6 +519,288 @@ class ObservationTests(unittest.TestCase):
 
 E2E = ROOT / 'e2e'
 
+
+# Exact locale-only addendum before the unchanged historical source inverses.
+NATIVE_STATUS_LOCALE_INVERSE = {'driver.py': {'beforeBytes': 45011,
+               'beforeSha256': '7d68ae42b9cbb53a5377ef79e506bba5f884239e9f83072508b269047c5e2b8b',
+               'afterBytes': 46127,
+               'afterSha256': 'a3beb5200f74beddc48f67406637ce4f0782c0c9f62227207ced9ba8d07c4666',
+               'hunks': [{'afterStart': 32,
+                          'beforeLines': ["    raise AssertionError(f'Condition timed out after {timeout}s; "
+                                          "last error: {error}')\n",
+                                          '\n',
+                                          'def digest(path: Path) -> str: return '
+                                          'hashlib.sha256(path.read_bytes()).hexdigest()\n',
+                                          '\n',
+                                          "def menu(page, command: str, *, category='file'):\n",
+                                          '    page.locator(f\'[data-menu="{category}"] > '
+                                          ".menu-title').click()\n"],
+                          'afterLines': ["    raise AssertionError(f'Condition timed out after {timeout}s; "
+                                         "last error: {error}')\n",
+                                         '\n',
+                                         'def digest(path: Path) -> str: return '
+                                         'hashlib.sha256(path.read_bytes()).hexdigest()\n',
+                                         '\n',
+                                         '\n',
+                                         'NATIVE_STATUS_PREDICATE = """(key) => {\n',
+                                         '    const locale = document.documentElement?.lang;\n',
+                                         "    if ((locale !== 'ko' && locale !== 'en') || (key !== "
+                                         "'chooseFile' && key !== 'saved')) return false;\n",
+                                         '    const messages = {\n',
+                                         "        ko: {chooseFile: 'HWP 파일을 선택해주세요.', saved: '저장 완료'},\n",
+                                         "        en: {chooseFile: 'Choose an HWP file.', saved: 'Saved'}\n",
+                                         '    };\n',
+                                         "    const nodes = document.querySelectorAll('#sb-message');\n",
+                                         '    return nodes.length === 1 && nodes[0].textContent === '
+                                         'messages[locale][key];\n',
+                                         '}"""\n',
+                                         '\n',
+                                         '\n',
+                                         'def wait_native_status(page, key, *, timeout):\n',
+                                         "    if type(key) is not str or key not in ('chooseFile', "
+                                         "'saved'):\n",
+                                         "        raise ValueError('Unknown native public status key')\n",
+                                         '    # Reobserve the effective locale within the original wait, '
+                                         'including startup transitions.\n',
+                                         '    status_handle = '
+                                         'page.wait_for_function(NATIVE_STATUS_PREDICATE, arg=key, '
+                                         'timeout=timeout)\n',
+                                         '    status_handle.dispose()\n',
+                                         '\n',
+                                         '\n',
+                                         "def menu(page, command: str, *, category='file'):\n",
+                                         '    page.locator(f\'[data-menu="{category}"] > '
+                                         ".menu-title').click()\n"]},
+                         {'afterStart': 154,
+                          'beforeLines': ['                    self.lifecycle.phase(8)\n',
+                                          '                    '
+                                          "self.page.locator('#file-input').set_input_files(str(fixture))\n",
+                                          '            if fixture is None:\n',
+                                          '                '
+                                          "expect(self.page.locator('#sb-message')).to_contain_text('HWP 파일을 "
+                                          "선택',timeout=60000)\n",
+                                          "                menu(self.page,'file:new-doc')\n",
+                                          '            self.lifecycle.phase(9)\n',
+                                          "            self.wait_loaded(fixture.name if fixture else '새 "
+                                          "문서.hwp')\n",
+                                          '            self.lifecycle.phase(10)\n',
+                                          '            '
+                                          "runtime={'mode':mode,'browser':self.browser.version,\n",
+                                          "                'executableSha256':digest(executable) if "
+                                          "executable else None,'fixtureSha256':digest(fixture) if fixture "
+                                          'else None,\n',
+                                          '                '
+                                          "'navigator':self.page.evaluate('({platform:navigator.platform,userAgent:navigator.userAgent})')}\n",
+                                          "            if mode=='native':\n",
+                                          '                '
+                                          "runtime['nativeArchitecture']=self.native_architecture\n",
+                                          '                '
+                                          "runtime['webview2Native']=verify_webview2(self.proc.pid,architecture)\n"],
+                          'afterLines': ['                    self.lifecycle.phase(8)\n',
+                                         '                    '
+                                         "self.page.locator('#file-input').set_input_files(str(fixture))\n",
+                                         '            if fixture is None:\n',
+                                         "                if mode=='native':\n",
+                                         '                    '
+                                         "wait_native_status(self.page,'chooseFile',timeout=60000)\n",
+                                         '                else:\n',
+                                         '                    '
+                                         "expect(self.page.locator('#sb-message')).to_contain_text('HWP 파일을 "
+                                         "선택',timeout=60000)\n",
+                                         "                menu(self.page,'file:new-doc')\n",
+                                         '            self.lifecycle.phase(9)\n',
+                                         "            self.wait_loaded(fixture.name if fixture else '새 "
+                                         "문서.hwp')\n",
+                                         '            self.lifecycle.phase(10)\n',
+                                         "            runtime={'mode':mode,'browser':self.browser.version,\n",
+                                         "                'executableSha256':digest(executable) if "
+                                         "executable else None,'fixtureSha256':digest(fixture) if fixture "
+                                         'else None,\n',
+                                         '                '
+                                         '\'navigator\':self.page.evaluate("({platform:navigator.platform,userAgent:navigator.userAgent,uiLocaleCode:document.documentElement?.lang===\'ko\'?1:document.documentElement?.lang===\'en\'?2:0})")}\n',
+                                         "            if mode=='native':\n",
+                                         '                '
+                                         "runtime['nativeArchitecture']=self.native_architecture\n",
+                                         '                '
+                                         "runtime['webview2Native']=verify_webview2(self.proc.pid,architecture)\n"]},
+                         {'afterStart': 722,
+                          'beforeLines': ['                    '
+                                          "expect(self.page.locator('#sb-message')).to_have_text('다른 이름으로 저장 "
+                                          "취소',timeout=30000)\n",
+                                          '                    return None\n',
+                                          '            result=output if save_as else source\n',
+                                          '            '
+                                          "expect(self.page.locator('#sb-message')).to_contain_text('저장 "
+                                          "완료',timeout=30000)\n",
+                                          '            '
+                                          'self.page.wait_for_function(\'!document.title.startsWith("• '
+                                          '")\',timeout=30000)\n',
+                                          '            until(lambda: result.is_file())\n',
+                                          '            return result\n'],
+                          'afterLines': ['                    '
+                                         "expect(self.page.locator('#sb-message')).to_have_text('다른 이름으로 저장 "
+                                         "취소',timeout=30000)\n",
+                                         '                    return None\n',
+                                         '            result=output if save_as else source\n',
+                                         "            wait_native_status(self.page,'saved',timeout=30000)\n",
+                                         '            '
+                                         'self.page.wait_for_function(\'!document.title.startsWith("• '
+                                         '")\',timeout=30000)\n',
+                                         '            until(lambda: result.is_file())\n',
+                                         '            return result\n']}]},
+ 'native_document_windows.py': {'beforeBytes': 34455,
+                                'beforeSha256': 'fd07ea26972f2ed5bd2135ba3d261b8a648d057915e6d9320c376aed66bc567c',
+                                'afterBytes': 34327,
+                                'afterSha256': '0dcd8a04684bb6231d3b4236fd1737a4e9089631e81bcaa13e8a4ac5142a123c',
+                                'hunks': [{'afterStart': 619,
+                                           'beforeLines': ['        remaining()  # A late event or native '
+                                                           'read cannot qualify after the deadline.\n',
+                                                           '\n',
+                                                           '    def save_existing(self, path):\n',
+                                                           '        from driver import until\n',
+                                                           '        from playwright.sync_api import expect\n',
+                                                           "        self.menu('file:save')\n",
+                                                           '        '
+                                                           "expect(self.page.locator('#sb-message')).to_contain_text('저장 "
+                                                           "완료', timeout=30000)\n",
+                                                           '        '
+                                                           'self.page.wait_for_function(\'!document.title.startsWith("• '
+                                                           '")\', timeout=30000)\n',
+                                                           '        until(path.is_file)\n',
+                                                           '        return path\n',
+                                                           '\n',
+                                                           '    def save_first(self, path, *, '
+                                                           'cancel=False):\n',
+                                                           '        from driver import until\n',
+                                                           '        from playwright.sync_api import expect\n',
+                                                           "        self.menu('file:save')\n",
+                                                           '        self.picker(path, cancel=cancel)\n',
+                                                           '        if cancel:\n',
+                                                           '            # Picker disappearance alone is not '
+                                                           'bridge-lock-release success.\n',
+                                                           '            return None\n',
+                                                           '        '
+                                                           "expect(self.page.locator('#sb-message')).to_contain_text('저장 "
+                                                           "완료', timeout=30000)\n",
+                                                           '        '
+                                                           'self.page.wait_for_function(\'!document.title.startsWith("• '
+                                                           '")\', timeout=30000)\n',
+                                                           '        until(path.is_file)\n',
+                                                           '        return path\n'],
+                                           'afterLines': ['        remaining()  # A late event or native '
+                                                          'read cannot qualify after the deadline.\n',
+                                                          '\n',
+                                                          '    def save_existing(self, path):\n',
+                                                          '        from driver import until, '
+                                                          'wait_native_status\n',
+                                                          "        self.menu('file:save')\n",
+                                                          '        '
+                                                          "wait_native_status(self.page,'saved',timeout=30000)\n",
+                                                          '        '
+                                                          'self.page.wait_for_function(\'!document.title.startsWith("• '
+                                                          '")\', timeout=30000)\n',
+                                                          '        until(path.is_file)\n',
+                                                          '        return path\n',
+                                                          '\n',
+                                                          '    def save_first(self, path, *, '
+                                                          'cancel=False):\n',
+                                                          '        from driver import until, '
+                                                          'wait_native_status\n',
+                                                          "        self.menu('file:save')\n",
+                                                          '        self.picker(path, cancel=cancel)\n',
+                                                          '        if cancel:\n',
+                                                          '            # Picker disappearance alone is not '
+                                                          'bridge-lock-release success.\n',
+                                                          '            return None\n',
+                                                          '        '
+                                                          "wait_native_status(self.page,'saved',timeout=30000)\n",
+                                                          '        '
+                                                          'self.page.wait_for_function(\'!document.title.startsWith("• '
+                                                          '")\', timeout=30000)\n',
+                                                          '        until(path.is_file)\n',
+                                                          '        return path\n']}]},
+ 'native_clipboard_cases.py': {'beforeBytes': 11778,
+                               'beforeSha256': 'd70fc6ef8f4392f981486c3e9ceb497ed2244f90ce1f777f29187aba5b0254dd',
+                               'afterBytes': 11714,
+                               'afterSha256': 'a0bf25248bfe62a6a231ee90db9f4adac1edb0a3655369a05b7c576208f927de',
+                               'hunks': [{'afterStart': 29,
+                                          'beforeLines': ['        return keyboard,current,owner\n',
+                                                          '\n',
+                                                          '    def _clipboard_save_as(self,name,current):\n',
+                                                          '        from driver import menu,until\n',
+                                                          '        from native_document_policy import '
+                                                          'double_checked_action\n',
+                                                          '        from playwright.sync_api import expect\n',
+                                                          '        target=self.folder/name\n',
+                                                          '        '
+                                                          "self.assertFalse(target.exists(),'Clipboard Save "
+                                                          "As target must be fresh')\n",
+                                                          '        # Save As must not activate the canvas, '
+                                                          'which would move selection/caret.\n',
+                                                          '        '
+                                                          'double_checked_action(current._ready,lambda '
+                                                          "observed:menu(current.page,'file:save-as'))\n",
+                                                          "        current.picker(target,purpose='save')\n",
+                                                          '        '
+                                                          "expect(current.page.locator('#sb-message')).to_contain_text('저장 "
+                                                          "완료',timeout=30000)\n",
+                                                          '        '
+                                                          'current.page.wait_for_function(\'!document.title.startsWith("• '
+                                                          '")\',timeout=30000)\n',
+                                                          '        '
+                                                          'until(target.is_file);self.document=target\n',
+                                                          '        return target\n'],
+                                          'afterLines': ['        return keyboard,current,owner\n',
+                                                         '\n',
+                                                         '    def _clipboard_save_as(self,name,current):\n',
+                                                         '        from driver import '
+                                                         'menu,until,wait_native_status\n',
+                                                         '        from native_document_policy import '
+                                                         'double_checked_action\n',
+                                                         '        target=self.folder/name\n',
+                                                         '        '
+                                                         "self.assertFalse(target.exists(),'Clipboard Save "
+                                                         "As target must be fresh')\n",
+                                                         '        # Save As must not activate the canvas, '
+                                                         'which would move selection/caret.\n',
+                                                         '        '
+                                                         'double_checked_action(current._ready,lambda '
+                                                         "observed:menu(current.page,'file:save-as'))\n",
+                                                         "        current.picker(target,purpose='save')\n",
+                                                         '        '
+                                                         "wait_native_status(current.page,'saved',timeout=30000)\n",
+                                                         '        '
+                                                         'current.page.wait_for_function(\'!document.title.startsWith("• '
+                                                         '")\',timeout=30000)\n',
+                                                         '        '
+                                                         'until(target.is_file);self.document=target\n',
+                                                         '        return target\n']}]}}
+
+
+def without_reviewed_status_locale(name, raw):
+    if name not in NATIVE_STATUS_LOCALE_INVERSE:
+        return raw
+    row = NATIVE_STATUS_LOCALE_INVERSE[name]
+    if (type(raw) is not bytes or not 0 < len(raw) <= 1024*1024
+            or len(raw) != row['afterBytes'] or hashlib.sha256(raw).hexdigest() != row['afterSha256']):
+        raise ValueError('Reviewed native status postimage differs')
+    lines = raw.splitlines(keepends=True)
+    for hunk in reversed(row['hunks']):
+        start = hunk['afterStart']
+        after = [line.encode('utf-8') for line in hunk['afterLines']]
+        if raw.count(b''.join(after)) != 1 or lines[start:start+len(after)] != after:
+            raise ValueError('Reviewed native status hunk differs')
+        lines[start:start+len(after)] = [line.encode('utf-8') for line in hunk['beforeLines']]
+    restored = b''.join(lines)
+    if len(restored) != row['beforeBytes'] or hashlib.sha256(restored).hexdigest() != row['beforeSha256']:
+        raise ValueError('Reviewed native status original bytes differ')
+    return restored
+
+
+def current_reviewed_source(name):
+    # Normalize current files before legacy tests apply their original mutations.
+    return without_reviewed_status_locale(name, (E2E / name).read_bytes())
+
 # Fixed public a64/V2 source contracts; expected values are never derived from the tested output.
 BASE_CLIPBOARD_PREFIX_BYTES = 24779
 BASE_CLIPBOARD_PREFIX_SHA256 = '289c753ef727d5973424d34fdbb66d46398bf046a3d9be018949f3d1ab33628d'
@@ -543,7 +825,7 @@ LEGACY_APPEND = {
 
 
 def source_tree(name):
-    return ast.parse((E2E / name).read_bytes())
+    return ast.parse(current_reviewed_source(name))
 
 
 def ast_shape(value):
@@ -733,7 +1015,7 @@ def without_reviewed_filename_identity_failure(name, raw):
 
 def before_filename_identity_failure_source():
     return without_reviewed_filename_identity_failure('native_document_windows.py',
-        (E2E/'native_document_windows.py').read_bytes())
+        current_reviewed_source('native_document_windows.py'))
 
 
 def without_reviewed_dialog_point_failure(name, raw):
@@ -744,7 +1026,7 @@ def without_reviewed_dialog_point_failure(name, raw):
 
 def before_dialog_point_failure_source():
     return without_reviewed_dialog_point_failure('native_document_windows.py',
-        (E2E/'native_document_windows.py').read_bytes())
+        current_reviewed_source('native_document_windows.py'))
 
 
 def previous_document_source():
@@ -814,7 +1096,7 @@ def without_reviewed_native_cdp_defaults(name,raw):
 
 
 def before_native_cdp_defaults_source():
-    return without_reviewed_native_cdp_defaults('driver.py',(E2E/'driver.py').read_bytes())
+    return without_reviewed_native_cdp_defaults('driver.py',current_reviewed_source('driver.py'))
 
 
 def without_reviewed_recent_information(name,raw):
@@ -1035,7 +1317,7 @@ class SourceContractTests(unittest.TestCase):
             'test_supported_external_os_html_menu_keyboard_atomic_roundtrip')
         self.assertTrue(ast_digest(html) == BASE_HTML_METHOD_AST_SHA256)
         for name, expected_sha in V2_UNCHANGED_FILE_SHA256.items():
-            self.assertTrue(hashlib.sha256(without_reviewed_document_changes(name, (E2E / name).read_bytes())).hexdigest() == expected_sha)
+            self.assertTrue(hashlib.sha256(without_reviewed_document_changes(name, current_reviewed_source(name))).hexdigest() == expected_sha)
         normalized_helper = without_warning_location_sidecar(source_tree('native_clipboard.py'))
         init = method(normalized_helper, 'ClipboardCallbackObservation', '__init__')
         index = next(i for i, argument in enumerate(init.args.kwonlyargs) if argument.arg == 'enabled')
@@ -1231,7 +1513,7 @@ class ReviewedInformationFailureInverseTests(unittest.TestCase):
         raw=before_recent_information_source()
         restored=without_reviewed_information_failure('driver.py',raw)
         self.assertEqual(hashlib.sha256(restored).hexdigest(),V2_UNCHANGED_FILE_SHA256['driver.py'])
-        self.assertEqual(without_reviewed_document_changes('driver.py',(E2E/'driver.py').read_bytes()),restored)
+        self.assertEqual(without_reviewed_document_changes('driver.py',current_reviewed_source('driver.py')),restored)
         self.assertNotEqual(raw,restored)
         for block in INFORMATION_FAILURE_ADDITIONS:self.assertEqual(raw.count(block),1)
 
@@ -1260,7 +1542,7 @@ class ReviewedInformationFailureInverseTests(unittest.TestCase):
                 with self.assertRaises(ValueError):without_reviewed_information_failure('driver.py',changed)
 
     def test_information_inverse_does_not_change_other_reviewed_source_routes(self):
-        raw=(E2E/'native_document_windows.py').read_bytes()
+        raw=current_reviewed_source('native_document_windows.py')
         self.assertIs(without_reviewed_information_failure('native_document_windows.py',raw),raw)
         restored=without_reviewed_document_changes('native_document_windows.py',raw)
         self.assertEqual(hashlib.sha256(restored).hexdigest(),V2_UNCHANGED_FILE_SHA256['native_document_windows.py'])
@@ -1354,7 +1636,7 @@ class ReviewedFocusSnapshotInverseTests(unittest.TestCase):
                 without_reviewed_focus_snapshot('native_document_windows.py', changed)
 
     def test_new_inverse_remains_narrow_and_other_source_routes_are_unchanged(self):
-        raw = (E2E/'driver.py').read_bytes()
+        raw = current_reviewed_source('driver.py')
         self.assertIs(without_reviewed_focus_snapshot('driver.py', raw), raw)
         self.assertEqual(hashlib.sha256(without_reviewed_document_changes('driver.py', raw)).hexdigest(),
             V2_UNCHANGED_FILE_SHA256['driver.py'])
@@ -1407,7 +1689,7 @@ class ReviewedUnsavedFailureInverseTests(unittest.TestCase):
                     hashlib.sha256(encoded).hexdigest(),UNSAVED_FAILURE_PREIMAGE_SHA256)
 
     def test_other_files_do_not_gain_an_unsaved_inverse_path(self):
-        raw=(E2E/'driver.py').read_bytes()
+        raw=current_reviewed_source('driver.py')
         self.assertIs(without_reviewed_unsaved_failure('driver.py',raw),raw)
         self.assertEqual(hashlib.sha256(without_reviewed_document_changes('driver.py',raw)).hexdigest(),
             '97ba96f985037a715cbf0df36782b75bdab4c4829b12583f56f047a846b456a6')
@@ -1418,7 +1700,7 @@ class ReviewedTaskDialogSemanticsInverseTests(unittest.TestCase):
         prior=without_reviewed_taskdialog_semantics('native_document_windows.py',raw)
         self.assertEqual(hashlib.sha256(prior).hexdigest(),TASKDIALOG_SEMANTICS_PREIMAGE_SHA256)
         self.assertEqual(hashlib.sha256(without_reviewed_document_changes('native_document_windows.py',
-                         (E2E/'native_document_windows.py').read_bytes())).hexdigest(),
+                         current_reviewed_source('native_document_windows.py'))).hexdigest(),
                          V2_UNCHANGED_FILE_SHA256['native_document_windows.py'])
         fixture=json.loads(TASKDIALOG_SEMANTICS_INVERSE_PATH.read_bytes())
         self.assertEqual(len(fixture['hunks']),1)
@@ -1468,7 +1750,7 @@ class ReviewedTaskDialogSemanticsInverseTests(unittest.TestCase):
 
 class ReviewedRecentInformationInverseTests(unittest.TestCase):
     def test_exact_driver_addendum_restores_original_information_and_v2(self):
-        raw=(E2E/'driver.py').read_bytes()
+        raw=current_reviewed_source('driver.py')
         prior=without_reviewed_recent_information('driver.py',without_reviewed_native_cdp_defaults('driver.py',raw))
         self.assertEqual(hashlib.sha256(prior).hexdigest(),INFORMATION_FAILURE_POSTIMAGE_SHA256)
         self.assertEqual(hashlib.sha256(without_reviewed_document_changes('driver.py',raw)).hexdigest(),
@@ -1476,7 +1758,7 @@ class ReviewedRecentInformationInverseTests(unittest.TestCase):
         self.assertEqual(len(json.loads(RECENT_INFORMATION_INVERSE_PATH.read_bytes())['hunks']),1)
 
     def test_missing_duplicate_operation_guard_or_unreviewed_source_is_rejected(self):
-        raw=(E2E/'driver.py').read_bytes();prior=before_recent_information_source()
+        raw=current_reviewed_source('driver.py');prior=before_recent_information_source()
         block=''.join(json.loads(RECENT_INFORMATION_INVERSE_PATH.read_bytes())['hunks'][0]['afterLines']).encode()
         self.assertEqual(raw.count(block),1)
         for changed in (prior,raw.replace(block,block+block,1),raw+b'\n',
@@ -1507,7 +1789,7 @@ class ReviewedRecentInformationInverseTests(unittest.TestCase):
 
 class ReviewedNativeCdpDefaultsInverseTests(unittest.TestCase):
     def test_exact_single_keyword_restores_original_driver_and_all_previous_guards(self):
-        raw=(E2E/'driver.py').read_bytes();original=bytes(raw)
+        raw=current_reviewed_source('driver.py');original=bytes(raw)
         restored=without_reviewed_native_cdp_defaults('driver.py',raw)
         self.assertEqual(hashlib.sha256(restored).hexdigest(),NATIVE_CDP_DEFAULTS_PREIMAGE_SHA256)
         self.assertEqual(hashlib.sha256(without_reviewed_document_changes('driver.py',raw)).hexdigest(),
@@ -1517,7 +1799,7 @@ class ReviewedNativeCdpDefaultsInverseTests(unittest.TestCase):
         self.assertEqual((len(row['hunks']),len(row['hunks'][0]['beforeLines']),len(row['hunks'][0]['afterLines'])),(1,1,1))
 
     def test_missing_false_duplicate_or_changed_browser_route_is_rejected(self):
-        raw=(E2E/'driver.py').read_bytes()
+        raw=current_reviewed_source('driver.py')
         line=b'                self.browser=self.pw.chromium.connect_over_cdp(endpoint,no_defaults=True)\n'
         for changed in (before_native_cdp_defaults_source(),raw.replace(b'no_defaults=True',b'no_defaults=False',1),
                 raw.replace(line,line+line,1),raw+b'\n',
@@ -1529,7 +1811,7 @@ class ReviewedNativeCdpDefaultsInverseTests(unittest.TestCase):
 
     def test_rehashed_fixture_cannot_expand_native_keyword_scope(self):
         from unittest import mock
-        raw=(E2E/'driver.py').read_bytes();original=json.loads(NATIVE_CDP_DEFAULTS_INVERSE_PATH.read_bytes())
+        raw=current_reviewed_source('driver.py');original=json.loads(NATIVE_CDP_DEFAULTS_INVERSE_PATH.read_bytes())
         for kind in ('scope','position','preimage','duplicate','extra','keyword'):
             row=copy.deepcopy(original)
             if kind=='scope':row['file']='native_document_windows.py'
@@ -1545,7 +1827,7 @@ class ReviewedNativeCdpDefaultsInverseTests(unittest.TestCase):
 
     def test_modified_fixture_and_other_source_do_not_gain_an_inverse_route(self):
         from unittest import mock
-        raw=(E2E/'driver.py').read_bytes()
+        raw=current_reviewed_source('driver.py')
         encoded=NATIVE_CDP_DEFAULTS_INVERSE_PATH.read_bytes()+b'\n'
         with mock.patch.object(Path,'read_bytes',return_value=encoded),self.assertRaises(ValueError):
             without_reviewed_native_cdp_defaults('driver.py',raw)

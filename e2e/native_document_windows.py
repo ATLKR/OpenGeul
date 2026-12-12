@@ -620,23 +620,21 @@ class BoundDocumentWindow:
         remaining()  # A late event or native read cannot qualify after the deadline.
 
     def save_existing(self, path):
-        from driver import until
-        from playwright.sync_api import expect
+        from driver import until, wait_native_status
         self.menu('file:save')
-        expect(self.page.locator('#sb-message')).to_contain_text('저장 완료', timeout=30000)
+        wait_native_status(self.page,'saved',timeout=30000)
         self.page.wait_for_function('!document.title.startsWith("• ")', timeout=30000)
         until(path.is_file)
         return path
 
     def save_first(self, path, *, cancel=False):
-        from driver import until
-        from playwright.sync_api import expect
+        from driver import until, wait_native_status
         self.menu('file:save')
         self.picker(path, cancel=cancel)
         if cancel:
             # Picker disappearance alone is not bridge-lock-release success.
             return None
-        expect(self.page.locator('#sb-message')).to_contain_text('저장 완료', timeout=30000)
+        wait_native_status(self.page,'saved',timeout=30000)
         self.page.wait_for_function('!document.title.startsWith("• ")', timeout=30000)
         until(path.is_file)
         return path

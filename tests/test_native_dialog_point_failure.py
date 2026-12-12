@@ -199,7 +199,7 @@ class DialogPointNumericPolicyTests(unittest.TestCase):
 class DialogPointInverseTests(unittest.TestCase):
     def test_exact_new_delta_restores_original_postimage_and_every_existing_guard(self):
         import test_clipboard_callback_observation as ledger
-        current = (ROOT / 'e2e/native_document_windows.py').read_bytes()
+        current = ledger.current_reviewed_source('native_document_windows.py')
         previous = ledger.without_reviewed_dialog_point_failure('native_document_windows.py', current)
         self.assertEqual(hashlib.sha256(previous).hexdigest(),
                          '86fc103bc5daf842468709f8a4903a5b984ea9c00c5e746d77c2500e7ce7c14e')
@@ -210,7 +210,7 @@ class DialogPointInverseTests(unittest.TestCase):
 
     def test_changed_or_missing_new_guard_and_any_unreviewed_source_reject(self):
         import test_clipboard_callback_observation as ledger
-        current = (ROOT / 'e2e/native_document_windows.py').read_bytes()
+        current = ledger.current_reviewed_source('native_document_windows.py')
         previous = ledger.before_dialog_point_failure_source()
         block = ''.join(json.loads(ledger.DIALOG_POINT_FAILURE_INVERSE_PATH.read_bytes())['hunks'][0]['afterLines']).encode()
         self.assertEqual(current.count(block), 1)
@@ -223,7 +223,7 @@ class DialogPointInverseTests(unittest.TestCase):
 
     def test_rehashed_candidate_cannot_change_scope_preimage_position_or_hunk_count(self):
         import test_clipboard_callback_observation as ledger
-        current = (ROOT / 'e2e/native_document_windows.py').read_bytes()
+        current = ledger.current_reviewed_source('native_document_windows.py')
         original = json.loads(ledger.DIALOG_POINT_FAILURE_INVERSE_PATH.read_bytes())
         for kind in ('preimage', 'scope', 'position', 'duplicate', 'extra'):
             candidate = copy.deepcopy(original)

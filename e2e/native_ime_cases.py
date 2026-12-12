@@ -101,9 +101,8 @@ class NativeImeCases:
         return inspection
 
     def _ime_save_as(self,current,name):
-        from driver import until,menu
+        from driver import until,menu,wait_native_status
         from native_document_policy import double_checked_action
-        from playwright.sync_api import expect
         target=self.folder/name
         self.assertFalse(target.exists(),'IME Save As oracle target must be fresh')
         # Do not use current.menu/prepare: their canvas activation click moves
@@ -111,7 +110,7 @@ class NativeImeCases:
         # click the actual public menu, preserving the just-restored selection.
         double_checked_action(current._ready,lambda observed:menu(current.page,'file:save-as'))
         current.picker(target,purpose='save')
-        expect(current.page.locator('#sb-message')).to_contain_text('저장 완료',timeout=30000)
+        wait_native_status(current.page,'saved',timeout=30000)
         current.page.wait_for_function('!document.title.startsWith("• ")',timeout=30000)
         until(target.is_file)
         self.document=target

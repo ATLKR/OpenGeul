@@ -30,15 +30,14 @@ class NativeClipboardCases:
         return keyboard,current,owner
 
     def _clipboard_save_as(self,name,current):
-        from driver import menu,until
+        from driver import menu,until,wait_native_status
         from native_document_policy import double_checked_action
-        from playwright.sync_api import expect
         target=self.folder/name
         self.assertFalse(target.exists(),'Clipboard Save As target must be fresh')
         # Save As must not activate the canvas, which would move selection/caret.
         double_checked_action(current._ready,lambda observed:menu(current.page,'file:save-as'))
         current.picker(target,purpose='save')
-        expect(current.page.locator('#sb-message')).to_contain_text('저장 완료',timeout=30000)
+        wait_native_status(current.page,'saved',timeout=30000)
         current.page.wait_for_function('!document.title.startsWith("• ")',timeout=30000)
         until(target.is_file);self.document=target
         return target

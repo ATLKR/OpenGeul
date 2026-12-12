@@ -34,6 +34,27 @@ def until(check, timeout=25, *, pump=None):
 
 def digest(path: Path) -> str: return hashlib.sha256(path.read_bytes()).hexdigest()
 
+
+NATIVE_STATUS_PREDICATE = """(key) => {
+    const locale = document.documentElement?.lang;
+    if ((locale !== 'ko' && locale !== 'en') || (key !== 'chooseFile' && key !== 'saved')) return false;
+    const messages = {
+        ko: {chooseFile: 'HWP 파일을 선택해주세요.', saved: '저장 완료'},
+        en: {chooseFile: 'Choose an HWP file.', saved: 'Saved'}
+    };
+    const nodes = document.querySelectorAll('#sb-message');
+    return nodes.length === 1 && nodes[0].textContent === messages[locale][key];
+}"""
+
+
+def wait_native_status(page, key, *, timeout):
+    if type(key) is not str or key not in ('chooseFile', 'saved'):
+        raise ValueError('Unknown native public status key')
+    # Reobserve the effective locale within the original wait, including startup transitions.
+    status_handle = page.wait_for_function(NATIVE_STATUS_PREDICATE, arg=key, timeout=timeout)
+    status_handle.dispose()
+
+
 def menu(page, command: str, *, category='file'):
     page.locator(f'[data-menu="{category}"] > .menu-title').click()
     page.locator(f'.md-item[data-cmd="{command}"]').click()
@@ -134,14 +155,17 @@ class Session:
                     self.lifecycle.phase(8)
                     self.page.locator('#file-input').set_input_files(str(fixture))
             if fixture is None:
-                expect(self.page.locator('#sb-message')).to_contain_text('HWP 파일을 선택',timeout=60000)
+                if mode=='native':
+                    wait_native_status(self.page,'chooseFile',timeout=60000)
+                else:
+                    expect(self.page.locator('#sb-message')).to_contain_text('HWP 파일을 선택',timeout=60000)
                 menu(self.page,'file:new-doc')
             self.lifecycle.phase(9)
             self.wait_loaded(fixture.name if fixture else '새 문서.hwp')
             self.lifecycle.phase(10)
             runtime={'mode':mode,'browser':self.browser.version,
                 'executableSha256':digest(executable) if executable else None,'fixtureSha256':digest(fixture) if fixture else None,
-                'navigator':self.page.evaluate('({platform:navigator.platform,userAgent:navigator.userAgent})')}
+                'navigator':self.page.evaluate("({platform:navigator.platform,userAgent:navigator.userAgent,uiLocaleCode:document.documentElement?.lang==='ko'?1:document.documentElement?.lang==='en'?2:0})")}
             if mode=='native':
                 runtime['nativeArchitecture']=self.native_architecture
                 runtime['webview2Native']=verify_webview2(self.proc.pid,architecture)
@@ -699,7 +723,7 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
                     expect(self.page.locator('#sb-message')).to_have_text('다른 이름으로 저장 취소',timeout=30000)
                     return None
             result=output if save_as else source
-            expect(self.page.locator('#sb-message')).to_contain_text('저장 완료',timeout=30000)
+            wait_native_status(self.page,'saved',timeout=30000)
             self.page.wait_for_function('!document.title.startsWith("• ")',timeout=30000)
             until(lambda: result.is_file())
             return result
