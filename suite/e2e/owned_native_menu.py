@@ -1726,7 +1726,7 @@ class NativeMenuProbe(NativeControlProbe):
         cursor=fresh_file;fresh_bar=fresh_peer=None
         for index in range(32):
             kind=self._uia_call(9,lambda:cursor.CurrentControlType)
-            owner=self._uia_call(8,lambda:cursor.CurrentProcessId)
+            owner=_getter_call_site(self,2,self._uia_call,8,lambda:cursor.CurrentProcessId)
             raw=_getter_call_site(self,2,self._uia_call,7,lambda:cursor.CurrentNativeWindowHandle)
             assert type(kind) is type(owner) is int and owner==binding['officePid']
             assert raw is None or type(raw) is int and -(2**31)<=raw<2**32
@@ -2093,7 +2093,7 @@ class NativeMenuProbe(NativeControlProbe):
         target=getattr(self,'_active_target',None)
         record=dict(apiCode=code,targetCode=tuple(LABELS).index(target)+1 if target in LABELS else 0,
             phaseCode=0,providerStep=0,calleeEntered=False,callCompleted=False,failed=False,hresultObserved=False)
-        if code==7:
+        if code in (7,8):
             site=getattr(self,'_getter_site_code',0)
             record['getterSiteCode']=site if type(site) is int and site in _GETTER_SITE_CODES else 0
         return record

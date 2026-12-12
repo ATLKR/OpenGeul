@@ -2121,6 +2121,10 @@ class GetterCallsiteObservationTests(unittest.TestCase):
         self.assertEqual(len(hwnd_calls),1)
         self.assertEqual(hwnd_calls[0]['getterSiteCode'],13)
         self.assertTrue(hwnd_calls[0]['callCompleted'])
+        pid_calls=[record for code,record in queries if code==8]
+        self.assertEqual(len(pid_calls),1)
+        self.assertEqual(pid_calls[0]['getterSiteCode'],13)
+        self.assertTrue(pid_calls[0]['callCompleted'])
         self.assertFalse(hasattr(probe,'_getter_site_code'))
 
     def test_real_save_candidate_ancestor_and_retained_file_failures_keep_distinct_sites(self):
@@ -2160,8 +2164,42 @@ class GetterCallsiteObservationTests(unittest.TestCase):
         self.assertEqual(observe(probe,17,probe._uia_call,7,getter),0)
         self.assertEqual(probe.interop['lastCall']['getterSiteCode'],17)
         self.assertEqual(observe(probe,17,probe._uia_call,8,lambda:88),88)
+        self.assertEqual(probe.interop['lastCall']['getterSiteCode'],17)
+        self.assertEqual(probe._uia_call(8,lambda:88),88)
+        self.assertEqual(probe.interop['lastCall']['getterSiteCode'],0)
+        self.assertEqual(observe(probe,17,probe._uia_call,9,lambda:50011),50011)
         self.assertNotIn('getterSiteCode',probe.interop['lastCall'])
         self.assertEqual(len(invocations),2)
+
+    def test_pid_site_domain_and_result_identity_do_not_add_calls(self):
+        m,_,_,_,_,b=self.fixture();observe=self.observer(m);probe=b.probe
+        token=object();calls=[]
+        def getter():calls.append(1);return token
+        for site,expected in ((0,0),(1,1),(18,18),(-1,0),(19,0),(True,0),('1',0),(None,0)):
+            with self.subTest(site=site):
+                self.assertIs(observe(probe,site,probe._uia_call,8,getter),token)
+                call=probe.interop['lastCall']
+                self.assertEqual((call['apiCode'],call['getterSiteCode']),(8,expected))
+                self.assertTrue(call['calleeEntered']);self.assertTrue(call['callCompleted'])
+                self.assertFalse(call['failed'])
+                self.assertFalse(hasattr(probe,'_getter_site_code'))
+        self.assertEqual(len(calls),8)
+
+    def test_pid_exception_keeps_identity_and_restores_the_previous_site(self):
+        m,_,_,_,_,b=self.fixture();observe=self.observer(m);probe=b.probe
+        class COMError(Exception):
+            hresult=-2146233083
+            def __str__(self):raise AssertionError('Exception text must not be observed')
+        primary=COMError();calls=[];probe._getter_site_code=17
+        def getter():calls.append(1);raise primary
+        with self.assertRaises(COMError) as caught:observe(probe,1,probe._uia_call,8,getter)
+        self.assertIs(caught.exception,primary)
+        self.assertEqual(probe._getter_site_code,17)
+        call=probe.interop['lastCall']
+        self.assertEqual((call['apiCode'],call['getterSiteCode'],call['hresult']),(8,1,-2146233083))
+        self.assertTrue(call['calleeEntered']);self.assertFalse(call['callCompleted'])
+        self.assertTrue(call['failed']);self.assertEqual(calls,[1])
+        self.assertNotIn('primaryFailureCall',probe.interop)
 
 
 class SourceSelectedMenuCoreTests(unittest.TestCase):

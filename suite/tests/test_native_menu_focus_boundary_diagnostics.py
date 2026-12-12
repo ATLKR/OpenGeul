@@ -236,6 +236,34 @@ class FocusBoundaryDiagnosticTests(unittest.TestCase):
         self.assertTrue(p.interop['graphRefresh']['ownershipAfter'])
         self.assertEqual(b.native.calls, [])
 
+    def test_pid_timeout_distinguishes_geometry_from_physical_ancestry(self):
+        for location,expected,count in (('geometry',1,1),('ancestry',2,2)):
+            with self.subTest(location=location):
+                m,p,b,_,_,_,_=self.geometry_fixture()
+                getter=b.Node.CurrentProcessId.fget;point=p.uia.iuia.ElementFromPoint
+                point_entered=[False];calls=[];p._active_target='save';p._getter_site_code=17
+                class COMError(Exception):
+                    hresult=-2146233083
+                    def __str__(self):raise AssertionError('Exception text must not be observed')
+                primary=COMError()
+                def fresh(position):
+                    point_entered[0]=True
+                    return point(position)
+                def pid(node):
+                    calls.append(node.key)
+                    if node.key=='file' and point_entered[0]==(location=='ancestry'):raise primary
+                    return getter(node)
+                p.uia.iuia.ElementFromPoint=fresh;b.Node.CurrentProcessId=property(pid)
+                with self.assertRaises(COMError) as caught:p._physical_base()
+                self.assertIs(caught.exception,primary)
+                call=p.interop['lastCall']
+                self.assertEqual((call['apiCode'],call['targetCode'],call['getterSiteCode']),(8,2,expected))
+                self.assertTrue(call['calleeEntered']);self.assertFalse(call['callCompleted'])
+                self.assertEqual(call['hresult'],-2146233083)
+                self.assertEqual(p._getter_site_code,17)
+                self.assertEqual(len(calls),count)
+                self.assertEqual(b.native.calls,[])
+
     def test_profiles_one_to_three_keep_the_original_full_chrome_geometry(self):
         for version in (1, 2, 3):
             with self.subTest(version=version):
