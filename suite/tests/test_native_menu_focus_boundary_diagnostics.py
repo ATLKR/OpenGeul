@@ -196,6 +196,173 @@ class FocusBoundaryDiagnosticTests(unittest.TestCase):
         p._point_source = dict(shellHandle=8, engineHandle=9)
         return values
 
+    def geometry_fixture(self):
+        values = self.source_fixture()
+        values[1].foreground = lambda: 11
+        return values
+
+    def test_profile4_file_geometry_proposes_a_point_without_identity_queries(self):
+        m, p, b, _, _, _, _ = self.geometry_fixture()
+        before_point = []; geometry = []; entered = [False]; getter_codes = []
+        point = p.uia.iuia.ElementFromPoint; same = p._same
+        name = b.Node.CurrentName.fget; scoped = m._getter_call_site; query = p._uia_call
+        def forbidden(*args): self.fail('Geometry must not query chrome or runtime identity')
+        p._chrome = p._runtime = forbidden
+        def named(node):
+            self.assertTrue(entered[0], 'Geometry must not read accessible names')
+            return name(node)
+        b.Node.CurrentName = property(named)
+        def read(code, function, *args):
+            if getattr(p, '_getter_site_code', None) == 1: getter_codes.append(code)
+            return query(code, function, *args)
+        p._uia_call = read
+        def compare(left, right):
+            if not entered[0]: before_point.append(1)
+            return same(left, right)
+        p._same = compare
+        def fresh(position):
+            self.assertEqual(before_point, [])
+            entered[0] = True
+            return point(position)
+        p.uia.iuia.ElementFromPoint = fresh
+        def observe(probe, code, function, *args):
+            result = scoped(probe, code, function, *args)
+            if code == 1: geometry.append(result)
+            return result
+        with patch.object(m, '_getter_call_site', observe): result = p._physical_base()
+        self.assertEqual(getter_codes, [8, 9, 10, 11, 12])
+        self.assertEqual(set(geometry[0]), {'pid', 'controlType', 'rectangle', 'visible', 'enabled'})
+        self.assertEqual(set(result), {'file', 'bar', 'peer', 'contrast-edit'})
+        self.assertTrue(p.interop['graphRefresh']['ownershipAfter'])
+        self.assertEqual(b.native.calls, [])
+
+    def test_profiles_one_to_three_keep_the_original_full_chrome_geometry(self):
+        for version in (1, 2, 3):
+            with self.subTest(version=version):
+                _, p, b, _, _, _, _ = self.geometry_fixture()
+                p._native_point_profile_version = version; chrome = p._chrome; calls = []
+                def observed(*args):
+                    calls.append(args)
+                    return chrome(*args)
+                p._chrome = observed
+                self.assertIn('file', p._physical_base())
+                self.assertEqual(len(calls), 1)
+                self.assertIs(calls[0][0], p._identity_refs['file'])
+                self.assertEqual(calls[0][1:], (False,))
+                self.assertEqual(b.native.calls, [])
+
+    def test_profile4_geometry_rejects_invalid_properties_and_preserves_com_errors(self):
+        bad = [('CurrentProcessId', 999), ('CurrentProcessId', True),
+            ('CurrentControlType', 50032), ('CurrentControlType', True),
+            ('CurrentBoundingRectangle', NS(left=20, top=20, right=20, bottom=40)),
+            ('CurrentBoundingRectangle', NS(left=20, top=20, right=1 << 31, bottom=40)),
+            ('CurrentBoundingRectangle', NS(left=20.5, top=20, right=80, bottom=40)),
+            ('CurrentIsOffscreen', True), ('CurrentIsEnabled', False)]
+        for property_name, value in bad:
+            with self.subTest(property=property_name, valueType=type(value).__name__):
+                _, p, b, _, _, _, _ = self.geometry_fixture(); points = []
+                setattr(b.Node, property_name, property(lambda node, fixed=value: fixed))
+                p.uia.iuia.ElementFromPoint = lambda *args: points.append(1)
+                with self.assertRaises(AssertionError): p._physical_base()
+                self.assertEqual((points, b.native.calls), ([], []))
+        class COMError(Exception): hresult = -2146233083
+        for property_name in ('CurrentProcessId', 'CurrentControlType', 'CurrentBoundingRectangle',
+                'CurrentIsOffscreen', 'CurrentIsEnabled'):
+            with self.subTest(comProperty=property_name):
+                _, p, b, _, _, _, _ = self.geometry_fixture(); primary = COMError(); points = []
+                def fail(node): raise primary
+                setattr(b.Node, property_name, property(fail))
+                p.uia.iuia.ElementFromPoint = lambda *args: points.append(1)
+                with self.assertRaises(COMError) as caught: p._physical_base()
+                self.assertIs(caught.exception, primary)
+                self.assertEqual((points, b.native.calls), ([], []))
+
+    def test_profile4_geometry_each_getter_keeps_the_original_absolute_deadline(self):
+        for property_name in ('CurrentProcessId', 'CurrentControlType', 'CurrentBoundingRectangle',
+                'CurrentIsOffscreen', 'CurrentIsEnabled'):
+            with self.subTest(property=property_name):
+                _, p, b, clock, _, _, _ = self.geometry_fixture(); points = []; deadline = p.deadline
+                getter = getattr(b.Node, property_name).fget
+                def late(node):
+                    result = getter(node); clock.now = deadline
+                    return result
+                setattr(b.Node, property_name, property(late))
+                p.uia.iuia.ElementFromPoint = lambda *args: points.append(1)
+                with self.assertRaises(AssertionError): p._physical_base()
+                self.assertEqual(p.deadline, deadline)
+                self.assertEqual((points, b.native.calls), ([], []))
+
+    def test_profile4_fresh_identity_ancestry_and_physical_owner_still_reject_without_input(self):
+        modes = ('fresh-false', 'compare-error', 'role-alias', 'wrong-bar', 'wrong-peer',
+            'peer-false', 'detached', 'covered', 'wrong-pid', 'wrong-thread', 'wrong-root')
+        class COMError(Exception): hresult = -2146233083
+        for mode in modes:
+            with self.subTest(mode=mode):
+                _, p, b, _, _, _, native = self.geometry_fixture()
+                compare = p.uia.iuia.CompareElements; parent = p.uia.iuia.ControlViewWalker.GetParentElement
+                def same(left, right):
+                    if left.key == 'file' and right is p._identity_refs['file']:
+                        if mode == 'fresh-false': return False
+                        if mode == 'compare-error': raise COMError()
+                    if mode == 'role-alias' and left.key == 'file' and right.key == 'edit': return True
+                    if mode == 'peer-false' and left.key == right.key == 'peer': return False
+                    return compare(left, right)
+                def ancestor(node):
+                    if node.key == 'file' and mode == 'wrong-bar': return b.Node('save')
+                    if node.key == 'bar' and mode == 'wrong-peer': return b.Node('host')
+                    if node.key == 'file' and mode == 'detached': return None
+                    return parent(node)
+                p.uia.iuia.CompareElements = same
+                p.uia.iuia.ControlViewWalker.GetParentElement = ancestor
+                if mode == 'covered': p.user.WindowFromPhysicalPoint = lambda point: 99
+                if mode == 'wrong-pid': native.identity_drift[56] = 999
+                if mode == 'wrong-thread': native.thread_drift[56] = 10
+                if mode == 'wrong-root': native.roots[56] = 12
+                with self.assertRaises(COMError if mode == 'compare-error' else AssertionError): p._physical_base()
+                self.assertEqual(b.native.calls, [])
+                self.assertFalse(p.interop['graphRefresh']['ownershipAfter'])
+
+    def test_profile4_post_geometry_ownership_and_foreground_are_rechecked(self):
+        for mode in ('attachment', 'child-generation', 'foreground', 'continuity'):
+            with self.subTest(mode=mode):
+                _, p, b, _, _, _, _ = self.geometry_fixture()
+                point = p.uia.iuia.ElementFromPoint; reached = [False]
+                def fresh(position):
+                    result = point(position); reached[0] = True
+                    return result
+                p.uia.iuia.ElementFromPoint = fresh
+                attachment = p.attachment_snapshot; window = p.window_snapshot
+                def attached(binding):
+                    result = attachment(binding)
+                    if reached[0] and mode == 'attachment': result['valid'] = False
+                    return result
+                def child(hwnd):
+                    result = window(hwnd)
+                    if reached[0] and mode == 'child-generation' and hwnd == 56: result['threadId'] = 10
+                    return result
+                def continuity():
+                    if reached[0] and mode == 'continuity': raise AssertionError('Original generation changed')
+                p.attachment_snapshot = attached; p.window_snapshot = child
+                p.foreground = lambda: 99 if reached[0] and mode == 'foreground' else 11
+                p._menu_classification_context = (p._menu_classification_context[0], continuity)
+                with self.assertRaises(AssertionError): p._physical_base()
+                self.assertTrue(reached[0])
+                self.assertFalse(p.interop['graphRefresh']['ownershipAfter'])
+                self.assertEqual(b.native.calls, [])
+
+    def test_profile4_snapshot_still_rejects_retained_self_false_after_geometry(self):
+        _, p, b, _, binding, _, _ = self.geometry_fixture()
+        p._physical_file_refresh = True; compare = p.uia.iuia.CompareElements
+        def same(left, right):
+            if left is right is p._identity_refs['file']: return False
+            return compare(left, right)
+        p.uia.iuia.CompareElements = same
+        with self.assertRaisesRegex(AssertionError, 'Retained native menu element changed'):
+            p.snapshot(binding, 'file')
+        self.assertTrue(p.interop['graphRefresh']['ownershipAfter'])
+        self.assertFalse(p.interop['lastComparison']['areSame'])
+        self.assertEqual(b.native.calls, [])
+
     def facts(self, row):
         self.assertIn('boundaryFacts', row)
         value = row['boundaryFacts']

@@ -1686,8 +1686,25 @@ class NativeMenuProbe(NativeControlProbe):
             assert foreground==binding['document'], 'Physical File header requires its original foreground document'
             return child
         before=owned();observation['ownershipBefore']=True
-        # File header geometry does not consume its native HWND.
-        file_row=_getter_call_site(self,1,self._chrome,refs['file'],False)
+        # Geometry proposes a point only; fresh identity checks below still
+        # authorize the retained File, its distinct roles and original peer.
+        profile=getattr(self,'_native_point_profile_version',1)
+        if type(profile) is int and profile==4:
+            def geometry():
+                element=refs['file']
+                pid=self._uia_call(8,lambda:element.CurrentProcessId)
+                kind=self._uia_call(9,lambda:element.CurrentControlType)
+                assert type(pid) is type(kind) is int and pid==binding['officePid'] and kind==50011
+                box=self._uia_call(10,lambda:element.CurrentBoundingRectangle)
+                rect=[getattr(box,key) for key in ('left','top','right','bottom')]
+                assert all(type(n) is int and -(1<<31)<=n<1<<31 for n in rect)
+                visible=not bool(self._uia_call(11,lambda:element.CurrentIsOffscreen))
+                enabled=bool(self._uia_call(12,lambda:element.CurrentIsEnabled))
+                return dict(pid=pid,controlType='MenuItem',rectangle=rect,visible=visible,enabled=enabled)
+            file_row=_getter_call_site(self,1,geometry)
+        else:
+            # Historical profiles keep the existing complete chrome query.
+            file_row=_getter_call_site(self,1,self._chrome,refs['file'],False)
         assert file_row['pid']==binding['officePid'] and file_row['controlType']=='MenuItem'
         assert file_row['visible'] is file_row['enabled'] is True
         rect=file_row['rectangle'];assert len(rect)==4 and all(type(n) is int for n in rect)
