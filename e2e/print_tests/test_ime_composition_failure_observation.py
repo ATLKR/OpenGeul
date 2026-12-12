@@ -56,7 +56,10 @@ class Harness(CASES.NativeImeCases):
         self.receipt_failure=receipt_failure
         page=SimpleNamespace(wait_for_timeout=lambda milliseconds:None)
         self.current=SimpleNamespace(page=page,menu=lambda command:None,
-            wait_loaded=lambda name:None,prepare=lambda:None)
+            wait_loaded=self._wait_loaded,prepare=lambda:None)
+    def _wait_loaded(self,name,*,new_document=False):
+        if name is not None or new_document is not True:
+            raise AssertionError('Changed explicit native new-document readiness')
     def _ime_owner(self):return SimpleNamespace(close=lambda:None),self.current
     def _ime_keyboard(self,*unused):return self.keyboard
     def _ime_configure(self,*unused):return None
