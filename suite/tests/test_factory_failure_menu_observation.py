@@ -87,16 +87,10 @@ class EntryPointTests(unittest.TestCase):
     def invoke(self, menu_code):
         module = self.load()
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp); suite = root / 'suite'; suite.mkdir()
+            root = Path(temp).resolve(); suite = root / 'suite'; suite.mkdir()
             output = root / 'evidence'; calls = []
             def menu(argv):
                 calls.append(argv)
-                self.assertEqual(argv[-2:], ['--source-qualified-menu', 'arm64'])
-                fixtures = Path(argv[argv.index('--fixtures') + 1])
-                self.assertTrue(fixtures.is_dir())
-                self.assertEqual(list(fixtures.iterdir()), [])
-                self.assertEqual(fixtures.parent, output)
-                self.assertNotEqual(Path(argv[argv.index('--output') + 1]), output)
                 return menu_code
             args = module.argument_parser().parse_args([
                 '--suite', str(suite), '--output', str(output), '--architecture', 'arm64',
@@ -105,6 +99,13 @@ class EntryPointTests(unittest.TestCase):
             result = module.run(args, menu_main=menu)
             record = json.loads((output / 'observation.numeric.json').read_bytes())
             self.assertEqual(len(calls), 1)
+            argv = calls[0]
+            self.assertEqual(argv[-2:], ['--source-qualified-menu', 'arm64'])
+            fixtures = Path(argv[argv.index('--fixtures') + 1])
+            self.assertTrue(fixtures.is_dir())
+            self.assertEqual(list(fixtures.iterdir()), [])
+            self.assertEqual(fixtures.parent, output)
+            self.assertNotEqual(Path(argv[argv.index('--output') + 1]), output)
             self.assertEqual(record['diagnosticOnly'], 1)
             self.assertEqual(record['acceptanceEligible'], 0)
             self.assertEqual(record['qualification'], 0)
