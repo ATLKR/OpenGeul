@@ -1755,6 +1755,37 @@ class OwnedNativeMenuTests(unittest.TestCase):
         self.assertTrue(value['engineHandleReleased']);self.assertTrue(value['dpiScope']['restored'])
         self.assertFalse(any(isinstance(x,tuple) and x[0] in ('click','key') for x in probe.calls))
 
+    def test_view_classifier_rejection_only_records_numeric_failure_and_current_stage(self):
+        import numeric_notice
+        for code in (5,True,8,'synthetic'):
+            with self.subTest(code=code):
+                m,a,p,r,c,probe=self.view_fixture()
+                probe.view_snapshot=lambda *_:dict(shellMenuCount=1,shellMenuClassification=dict(errorCode=code))
+                with self.assertRaises((KeyError,AssertionError)):
+                    m.observe_native_view(a,p,11,r,module='writer',preview=True,probe=probe,clock=c)
+                value=r['nativeViewObservations'][-1]
+                self.assertFalse(value['success']);self.assertTrue(value['engineHandleReleased'])
+                self.assertEqual(value['samples'],[])
+                self.assertEqual(value.get('shellMenuFailureCode'),5 if type(code) is int and code==5 else None)
+                self.assertGreater(numeric_notice.validate_failure_code(value['numericFailure'])['line'],0)
+                self.assertTrue(numeric_notice.validate_failure_frames(value['numericFailureFrames']))
+
+    def test_view_numeric_capture_failure_keeps_original_exception_and_releases_handle(self):
+        import numeric_notice
+        m,a,p,r,c,probe=self.view_fixture()
+        class Failure(Exception):
+            def __str__(self):raise AssertionError('Never read provider text')
+        exc=Failure()
+        def failed(*_):raise exc
+        probe.view_snapshot=failed
+        with patch.object(numeric_notice,'capture_failure_code',side_effect=RuntimeError), \
+                patch.object(numeric_notice,'capture_failure_frames',side_effect=RuntimeError),self.assertRaises(Failure) as caught:
+            m.observe_native_view(a,p,11,r,module='writer',preview=True,probe=probe,clock=c)
+        self.assertIs(caught.exception,exc)
+        value=r['nativeViewObservations'][-1]
+        self.assertEqual((value['numericFailureCaptureFailed'],value['numericFailureFramesCaptureFailed']),(1,1))
+        self.assertTrue(value['engineHandleReleased']);self.assertTrue(value['dpiScope']['restored'])
+
     def test_view_observation_cannot_accept_foreign_focus_wrong_state_generation_or_late_read(self):
         for bad in ('foreign','preview','menu','ready','generation','late'):
             with self.subTest(bad=bad):
@@ -2282,6 +2313,61 @@ class SourceSelectedMenuCoreTests(unittest.TestCase):
             except BaseException as exc:outcome=type(exc)
         self.assertIs(outcome,ValueError)
         self.assertEqual(entry.call_count,1)
+
+    def test_selected_view_compares_on_its_own_provider_handle_and_deadline(self):
+        import native_menu_source_selection as selected
+        from test_native_menu_compare import NativeMenuCompareTests
+        module,api,process,record,clock,action=self.selected_case()
+        self.enterContext(patch.object(selected.time,'monotonic',clock))
+        origin=module.click_native_menu_action(api,process,11,record,'printPreview',probe=action,clock=clock)
+        record.update(module='calc',officeCreationTime=200,
+            nativeArchiveGeneration={k:action.engine[k] for k in ('pid','creationTime','image')})
+        fixture=NativeMenuCompareTests(methodName='runTest');self.addCleanup(fixture.doCleanups)
+        _,borrowed,left,right,state,_=fixture.fixture()
+        probe=object.__new__(module.NativeMenuProbe);vars(probe).update(vars(borrowed))
+        for name in ('_point_source','_source_bound_selection','_source_generation_binding','_menu_classification_context'):
+            delattr(probe,name)
+        clock.now=2.;probe.clock=clock;probe.deadline=7.;probe._identity_scope=None
+        probe.source_selection=self.selection;probe.open_engine=lambda pid:13
+        probe.engine_snapshot=lambda handle:dict(action.engine,handleValue=13)
+        probe.process_snapshot=action.process_snapshot;probe.close_engine=action.close_engine
+        probe.enter_dpi=action.enter_dpi;probe.restore_dpi=action.restore_dpi
+        probe.close_provider=lambda:True
+        # Exercise the actual view_snapshot ancestry walk with a borrowed SDK
+        # comparison backend. Only the Windows element properties are synthetic.
+        button,root=left,right
+        toolbar,shell=type(root)(300),type(root)(400)
+        state['pair_compare']=lambda a,b:int(a==b)
+        def find(scope,condition):
+            values=[button] if condition.get('name')=='Close Preview' else []
+            if condition['control_type']=='MenuBar':values=[NS(CurrentProcessId=88,CurrentIsOffscreen=False)]
+            return NS(Length=len(values),GetElement=values.__getitem__)
+        root.FindAll=shell.FindAll=find;button.CurrentName='Close Preview'
+        probe._uia.tree_scope={'descendants':4}
+        probe._uia.build_condition=lambda **condition:condition
+        probe.provider_client.ControlViewWalker=NS(GetParentElement=lambda x:{100:toolbar,300:root}[x.value])
+        probe._root=lambda hwnd:{11:shell,56:root}[hwnd]
+        probe.editor_snapshot=action.editor_snapshot
+        probe.window_snapshot=lambda hwnd:dict(pid=77)
+        def prop(hwnd,name):
+            n=int((clock.now-2.)*2)
+            return OwnedNativeMenuTests.pack_status(n,n) if name==module.STATUS_PROPERTY else 1
+        probe.user=NS(GetPropW=prop)
+        for element,hwnd,kind in ((button,0,50000),(toolbar,0,50021),(root,56,50032),(shell,11,50032)):
+            element.CurrentNativeWindowHandle=hwnd; element.CurrentControlType=kind
+            element.CurrentProcessId=77 if hwnd==11 else 88
+            element.CurrentBoundingRectangle=NS(left=10,top=10,right=20,bottom=20)
+            element.CurrentIsOffscreen=False; element.CurrentIsEnabled=True
+        probe._runtime=lambda element:([4,element.value],{})
+        value=module.observe_native_view(api,process,11,record,module='calc',preview=True,probe=probe,clock=clock,pause=clock.pause)
+        self.assertTrue(value['success']);self.assertEqual(value['inputCallAttempts'],0)
+        self.assertEqual((state['calls'],state['wrapper']),(3*len(value['samples']),0))
+        self.assertEqual(probe._point_source,dict(shellHandle=8,engineHandle=13))
+        scope=probe._menu_classification_context[0]
+        self.assertEqual((scope['startedAt'],scope['deadline']),(2.,7.))
+        self.assertIsNot(probe._identity_scope['binding'],scope['binding'])
+        self.assertEqual(origin['sourceMenu']['generation']['engineHandleValue'],9)
+        self.assertEqual([x for x in action.calls if type(x) is tuple and x[0]=='close'],[('close',9),('close',13)])
 
     def test_source_admission_failure_starts_no_failure_provider_queries(self):
         import native_menu_source_selection as selected

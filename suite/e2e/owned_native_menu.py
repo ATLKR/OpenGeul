@@ -1436,13 +1436,26 @@ def observe_native_view(api,process,document,record,*,module,preview,menu_visibl
             originalEngine=copy.deepcopy(old),engineHandleValue=handle)
         _bind_source_generation(probe,process,suite,binding,shell,current_engine,handle,value)
         menu_scope=_menu_scope(binding,shell,old,start,deadline)
+        if selection is not None:
+            # The action provider and its engine handle have already been released.
+            # Profile 4 uses typed CompareElements even for a read-only title bar.
+            assert probe._native_point_profile_version==4 and probe._identity_scope is None
+            assert not hasattr(probe,'_point_source')
+            probe._point_source=dict(shellHandle=int(process._handle),engineHandle=handle)
+            probe._identity_scope=copy.deepcopy(menu_scope)
         bind_menu=getattr(probe,'bind_menu_classification',None)
         if bind_menu:bind_menu(menu_scope,continuity)
         probe.enter_dpi(value['dpiScope']);assert value['dpiScope']['verified'] is True
         first=None;previous_status=None
         while True:
             continuity();row=probe.view_snapshot(binding,module)
-            _require_shell_menus(row,binding,process.pid,menu_scope);budget()
+            try:_require_shell_menus(row,binding,process.pid,menu_scope)
+            except BaseException:
+                classification=row.get('shellMenuClassification') if type(row) is dict else None
+                code=classification.get('errorCode') if type(classification) is dict else None
+                if type(code) is int and 1<=code<=7:value['shellMenuFailureCode']=code
+                raise
+            budget()
             continuity()
             assert row['binding']==binding and row['nativeReady']==1
             _require_shell_menus(row,binding,process.pid,menu_scope)
@@ -1486,7 +1499,14 @@ def observe_native_view(api,process,document,record,*,module,preview,menu_visibl
             budget()
         continuity();value['readVerified']=True
     except BaseException as exc:
-        primary=exc;value['failureType']=type(exc).__name__;raise
+        primary=exc;value['failureType']=type(exc).__name__
+        try:
+            import numeric_notice
+            value['numericFailure']=numeric_notice.capture_failure_code(exc)
+        except BaseException:value['numericFailureCaptureFailed']=1
+        try:value['numericFailureFrames']=numeric_notice.capture_failure_frames(exc)
+        except BaseException:value['numericFailureFramesCaptureFailed']=1
+        raise
     finally:
         errors=[]
         if handle is not None:
@@ -3649,7 +3669,7 @@ class NativeMenuProbe(NativeControlProbe):
                 for _ in range(32):
                     held.append(cursor);part=_getter_call_site(self,16,self._chrome,cursor);chain.append(part)
                     assert part['pid']==binding['officePid']
-                    if self._call(self.uia.iuia.CompareElements,cursor,root):same=True;break
+                    if self._same(cursor,root):same=True;break
                     cursor=self._call(self.uia.iuia.ControlViewWalker.GetParentElement,cursor);assert cursor
                 assert same and chain[-1]['nativeHwnd']==binding['child']
                 assert chain[0]['controlType']=='Button' and any(part['controlType']=='ToolBar' for part in chain[1:-1])
