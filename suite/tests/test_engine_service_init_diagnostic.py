@@ -525,21 +525,144 @@ class BoundaryTests(unittest.TestCase):
                     with self.assertRaises(self.m.Rejected):
                         self.m.child(path,hashlib.sha256(raw).hexdigest(),nonce)
 
-    def test_production_service_actor_explicitly_uses_the_same_without_console_mode(self):
+    def python_fixture(self,root,source=None):
+        from suite.source_contracts import NEW_SOURCE,contract_for_source_pin,core_python_reader_path
+        source=dict(NEW_SOURCE)if source is None else source
+        relative=core_python_reader_path(source);core=relative.rsplit('/bin/',1)[0]
+        version=contract_for_source_pin(source).python_version.split('.')
+        names=(relative,'Office/program/fundamental.ini','Office/program/uno.py','Office/program/pyuno.pyd',
+            'Office/program/python'+''.join(version[:2])+'.dll',core+'/lib/encodings/__init__.py',core+'/lib/os.py')
+        for name in names:
+            path=root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'synthetic')
+        (root/core/'lib/site-packages').mkdir()
+        tree={name:hashlib.sha256(b'synthetic').hexdigest()for name in names}
+        inventory=dict(schemaVersion=1,architecture='arm64',files={name:dict(size=9,sha256=digest)for name,digest in tree.items()})
+        return source,tree,inventory,root/relative
+
+    def test_production_service_actor_directly_launches_the_admitted_core_with_explicit_bootstrap(self):
         import calc_failure_actor as actor
         seen=[]
         with tempfile.TemporaryDirectory()as folder:
-            root=Path(folder);binding={'suite':root/'suite','pins':{'synthetic':'a'*64}}
+            root=Path(folder);suite=root/'suite'
+            source,tree,inventory,executable=self.python_fixture(suite)
+            program=suite/'Office/program';core=executable.parent.parent
+            binding={'suite':suite,'pins':{'synthetic':'a'*64},'python':(executable,program,core)}
             def launch_actor(argv,cwd,*,environment,without_console=False):
-                seen.append(without_console);return NS()
+                seen.append((argv,cwd,environment,without_console));return NS()
             def collect(binding,**callbacks):
                 callbacks['launch'](6,127.,130.);return {'synthetic':1}
+            class GetterOnly:
+                def get(self,name):
+                    if name not in self.m.ENV_NAMES:raise AssertionError('Unreviewed environment name')
+                    return {'PATH':'synthetic-path','SystemRoot':'synthetic-root'}.get(name)
+                def copy(self):raise AssertionError('Environment copy')
+                def __iter__(self):raise AssertionError('Environment iteration')
+            observed=GetterOnly();observed.m=self.m
             with patch.object(self.m,'admission',return_value=(binding,lambda:None,lambda:None)), \
                     patch.object(self.m,'collect',side_effect=collect),patch.object(self.m.time,'monotonic',return_value=100.), \
-                    patch.object(self.m,'child_environment',return_value={'SYNTHETIC_ONLY':'1'}), \
+                    patch.object(self.m.os,'environ',observed), \
                     patch.object(actor,'ActorProcess',side_effect=launch_actor):
                 self.m.run_owned_cases('1'*40,48937942837,root)
-        self.assertEqual(seen,[True])
+            self.assertEqual(1,len(seen));argv,cwd,environment,mode=seen[0]
+            self.assertEqual(str(executable),argv[0]);self.assertEqual(program,cwd);self.assertIs(True,mode)
+            self.assertEqual('-B',argv[1]);self.assertEqual('--child-request',argv[3])
+            self.assertEqual(str(program)+';synthetic-path',environment['PATH'])
+            self.assertEqual(str(core),environment['PYTHONHOME'])
+            self.assertEqual(';'.join(map(str,(program,core/'lib',core/'lib/site-packages'))),environment['PYTHONPATH'])
+            self.assertEqual(str(program),environment['UNO_PATH'])
+            self.assertEqual('vnd.sun.star.pathname:'+str(program/'fundamental.ini'),environment['URE_BOOTSTRAP'])
+            self.assertEqual(set(self.m.ENV_NAMES)&{'PATH','SystemRoot'}|
+                {'PYTHONDONTWRITEBYTECODE','PYTHONUTF8','PYTHONHOME','PYTHONPATH','UNO_PATH','URE_BOOTSTRAP'},set(environment))
+
+    def test_core_layout_is_selected_by_exact_receipt_source_and_authenticated_tree(self):
+        from suite.source_contracts import LEGACY_SOURCE,NEW_SOURCE
+        for source in (dict(LEGACY_SOURCE),dict(NEW_SOURCE)):
+            with tempfile.TemporaryDirectory()as folder:
+                root=Path(folder);source,tree,inventory,executable=self.python_fixture(root,source)
+                self.assertEqual((executable,root/'Office/program',executable.parent.parent),
+                    self.m.python_layout(root,source,tree,inventory))
+                wrong=dict(source,coreCommit='0'*40)
+                with self.assertRaises(ValueError):self.m.python_layout(root,wrong,tree,inventory)
+                for name in tuple(tree):
+                    missing=dict(tree);del missing[name]
+                    with self.subTest(role=tuple(tree).index(name)),self.assertRaises(self.m.Rejected):
+                        self.m.python_layout(root,source,missing,inventory)
+                    for record in ({'size':10,'sha256':tree[name]},{'size':True,'sha256':tree[name]},
+                                   {'size':9,'sha256':'0'*64}):
+                        changed=dict(inventory,files=dict(inventory['files'],**{name:record}))
+                        with self.assertRaises(self.m.Rejected):self.m.python_layout(root,source,tree,changed)
+                extra=dict(tree);extra['Office/program/python-core-0.0.0/bin/python.exe']='a'*64
+                with self.assertRaises(self.m.Rejected):self.m.python_layout(root,source,extra,inventory)
+                other=dict(inventory,architecture='x64')
+                with self.assertRaises(self.m.Rejected):self.m.python_layout(root,source,tree,other)
+
+    def test_core_layout_rejects_linked_or_reparse_ancestors_and_missing_bootstrap_directories(self):
+        with tempfile.TemporaryDirectory()as folder:
+            root=Path(folder);source,tree,inventory,executable=self.python_fixture(root)
+            site=executable.parent.parent/'lib/site-packages';site.rmdir()
+            with self.assertRaises((self.m.Rejected,OSError)):self.m.python_layout(root,source,tree,inventory)
+            site.mkdir();original=Path.lstat;program=root/'Office/program'
+            def reparse(path):
+                info=original(path)
+                return NS(st_mode=info.st_mode,st_file_attributes=0x400)if path==program else info
+            with patch.object(Path,'lstat',reparse),self.assertRaises(self.m.Rejected):
+                self.m.python_layout(root,source,tree,inventory)
+            def linked(path):
+                return NS(st_mode=self.m.stat.S_IFLNK|0o777)if path==program else original(path)
+            with patch.object(Path,'lstat',linked),self.assertRaises(AssertionError):
+                self.m.python_layout(root,source,tree,inventory)
+
+    def test_source_selector_is_covered_by_the_controller_and_child_source_pin_set(self):
+        self.assertIn('suite/source_contracts.py',self.m.SOURCES)
+
+    def test_isolated_stdlib_probe_import_does_not_need_suite_package_bootstrap(self):
+        code='import sys;sys.path.insert(0,sys.argv[1]);import engine_service_init_diagnostic'
+        result=subprocess.run([sys.executable,'-I','-B','-S','-c',code,str(Path(self.m.__file__).parent)],
+            cwd=tempfile.gettempdir(),env=self.m.child_environment(os.environ)if os.name=='nt'else{'PATH':'/usr/bin:/bin'},
+            stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10)
+        self.assertEqual(0,result.returncode)
+        self.assertEqual(b'',result.stdout)
+
+    def test_core_selection_requires_full_receipt_runtime_and_original_tree_checks_first(self):
+        with tempfile.TemporaryDirectory()as folder:
+            root=Path(folder);suite=root/'U';source,tree,inventory,executable=self.python_fixture(suite)
+            tree=dict(tree,**{'suite-product.json':'a'*64,'worker/fixture.py':'b'*64})
+            original={name[7:]:digest for name,digest in tree.items()if name.startswith('Office/')}
+            branded={'worker/fixture.py':'b'*64,'suite-product.json':'a'*64}
+            paths={'unbranded':root/'unbranded','branded':root/'branded'}
+            trees={suite:tree,paths['unbranded']:original,paths['branded']:branded}
+            keys=('applicable','setupCompleted','bControllerReturned','uControllerReturned',
+                'bSummaryValidated','uSummaryValidated','bQuiescent','uQuiescent','ownedQuiescenceVerified')
+            report={key:True for key in keys};report['diagnosticIncomplete']=False
+            canonical=lambda value:json.dumps(value,sort_keys=True).encode()
+            digest=lambda value:hashlib.sha256(value).hexdigest()
+            fingerprints={name:digest(canonical(trees[path]))for name,path in
+                (('U',suite),('unbranded',paths['unbranded']),('branded',paths['branded']))}
+            fingerprints['entry']=digest(b'entry')
+            reads=[]
+            def receipt(*args,**kwargs):reads.append(1);return {'sourcePin':source}
+            def runtime(*args,**kwargs):reads.append(2)
+            def json_read(path,*args):return inventory if path.name=='suite-inventory.json'else {'runtime':{'synthetic':1}}
+            branding=NS(context=lambda *args:None,layout=lambda *args:paths,
+                state_for=lambda *args:{'report':report,'fingerprints':fingerprints},adapter=lambda *args:suite,
+                read_json=json_read,tree=lambda path:trees[path],canonical=canonical,digest=digest,
+                read=lambda path:b'entry'if path.name=='engine_smoke.py'else b'worker',publisher=NS(words=lambda value:[]),
+                prepare=NS(validate_source_build_receipt=receipt,validate_source_build_runtime=runtime))
+            branded['worker/fixture.py']=tree['worker/fixture.py']=digest(b'worker')
+            for name,path in (('U',suite),('branded',paths['branded'])):
+                fingerprints[name]=digest(canonical(trees[path]))
+            original_layout=self.m.python_layout
+            def select(*args):
+                self.assertEqual([1,2],reads);reads.append(3);return original_layout(*args)
+            with patch.object(self.m,'branding_module',return_value=branding),patch.object(self.m,'checkout'), \
+                    patch.object(self.m,'source_pins',return_value={'synthetic':'c'*64}), \
+                    patch.object(self.m,'python_layout',side_effect=select):
+                binding,_,_=self.m.admission('1'*40,123)
+                self.assertEqual(executable,binding['python'][0]);self.assertEqual([1,2,3],reads)
+                reads.clear()
+                branding.prepare.validate_source_build_runtime=lambda *a,**kw:(_ for _ in()).throw(self.m.Rejected(16))
+                with self.assertRaises(self.m.Rejected):self.m.admission('1'*40,123)
+                self.assertEqual([1],reads)
 
     def test_unknown_cli_argument_does_not_emit_argument_or_exception_text(self):
         stream=io.StringIO()

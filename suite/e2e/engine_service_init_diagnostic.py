@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import stat
 import sys
@@ -24,7 +25,8 @@ ENV_NAMES=('SystemRoot','WINDIR','SystemDrive','ComSpec','PATH','PATHEXT','TEMP'
     'RUNNER_OS','GITHUB_REPOSITORY','GITHUB_JOB','GITHUB_SHA','GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT')
 SOURCES=('suite/e2e/engine_service_init_diagnostic.py','suite/e2e/calc_failure_actor.py',
     'suite/e2e/calc_early_cleanup.py','suite/e2e/engine_smoke.py','suite/e2e/fixture_desktop_lifetime.py',
-    'suite/worker/native.py','suite/worker/native_windows.py','suite/scripts/engine-branding-control.py')
+    'suite/worker/native.py','suite/worker/native_windows.py','suite/scripts/engine-branding-control.py',
+    'suite/source_contracts.py')
 ERRORS={'DisposedException':1,'IOException':2,'DoubleInitializationException':3,
     'RuntimeException':4,'RuntimeError':5,'AssertionError':6,'OSError':7,'TimeoutError':8,'ValueError':9}
 UNO_ERRORS={'com.sun.star.lang.DisposedException':'DisposedException',
@@ -58,6 +60,44 @@ def child_environment(observed):
     require(all(type(value)is str for value in result.values()))
     require(result.get('PATH')and result.get('SystemRoot'))
     result.update(PYTHONDONTWRITEBYTECODE='1',PYTHONUTF8='1')
+    return result
+
+
+def python_layout(suite,source_pin,tree,inventory):
+    """Select bytes only after the caller's Full/runtime and tree admission."""
+    from suite.source_contracts import contract_for_source_pin,core_python_reader_path
+    from calc_early_cleanup import plain
+    relative=core_python_reader_path(source_pin)
+    version=contract_for_source_pin(source_pin).python_version.split('.')
+    executable=suite/relative;program=suite/'Office/program';core=executable.parent.parent
+    require(type(tree)is dict and type(inventory)is dict and type(inventory.get('schemaVersion'))is int
+        and inventory['schemaVersion']==1 and inventory.get('architecture')=='arm64'
+        and type(inventory.get('files'))is dict,16)
+    require([name for name in tree if re.fullmatch(r'Office/program/python-core-\d+\.\d+\.\d+/bin/python\.exe',name)]==[relative],16)
+    names=(relative,'Office/program/fundamental.ini','Office/program/uno.py','Office/program/pyuno.pyd',
+        'Office/program/python'+''.join(version[:2])+'.dll',
+        (core/'lib/encodings/__init__.py').relative_to(suite).as_posix(),(core/'lib/os.py').relative_to(suite).as_posix())
+    for name in names:
+        path=plain(suite/name);info=path.lstat();record=inventory['files'].get(name)
+        require(stat.S_ISREG(info.st_mode)and info.st_nlink==1
+            and not getattr(info,'st_file_attributes',0)&0x400
+            and type(record)is dict and set(record)=={'size','sha256'}
+            and type(record['size'])is int and record['size']==info.st_size>0
+            and type(record['sha256'])is str and re.fullmatch(r'[0-9a-f]{64}',record['sha256'])
+            and tree.get(name)==record['sha256'],16)
+    for path in (suite,program,core,core/'bin',core/'lib',core/'lib/encodings',core/'lib/site-packages'):
+        plain(path);require(';'not in str(path)and '\0'not in str(path),16)
+        for ancestor in (path,*path.parents):
+            info=ancestor.lstat();require(stat.S_ISDIR(info.st_mode)
+                and not stat.S_ISLNK(info.st_mode)and not getattr(info,'st_file_attributes',0)&0x400,16)
+    return executable,program,core
+
+
+def python_environment(observed,layout):
+    _,program,core=layout;result=child_environment(observed)
+    result.update(PATH=str(program)+';'+result['PATH'],PYTHONHOME=str(core),
+        PYTHONPATH=';'.join(map(str,(program,core/'lib',core/'lib/site-packages'))),
+        UNO_PATH=str(program),URE_BOOTSTRAP='vnd.sun.star.pathname:'+str(program/'fundamental.ini'))
     return result
 
 
@@ -340,7 +380,7 @@ def admission(source,run):
         require(report[key]is True,16)
     require(report['diagnosticIncomplete']is False,16)
     suite=branding.adapter(paths,'U');lock=branding.read_json(ROOT/'suite/config/runtime.arm64.lock.json')
-    runtime=lock['runtime'];pins=source_pins();fingerprints=state['fingerprints']
+    runtime=lock['runtime'];pins=source_pins();fingerprints=state['fingerprints'];selected=[]
     def verify_sources():
         checkout(source);require(source_pins()==pins,15)
     def verify_full():
@@ -360,9 +400,13 @@ def admission(source,run):
         proof=branding.prepare.validate_source_build_receipt(runtime,
             paths['unbranded']/'opengeul-source-build.json',architecture='arm64')
         branding.prepare.validate_source_build_runtime(paths['unbranded'],proof,architecture='arm64',runtime=runtime)
+        layout=python_layout(suite,proof['sourcePin'],snapshots['U'],
+            branding.read_json(paths['branded']/'suite-inventory.json',16*1024*1024))
+        require(not selected or selected[0]==layout,16)
+        if not selected:selected.append(layout)
     verify_full()
     return dict(sourceWords=branding.publisher.words(source),runtimeWords=branding.publisher.words(fingerprints['U']),
-        suite=suite,pins=pins,source=source,run=run),verify_sources,verify_full
+        suite=suite,pins=pins,source=source,run=run,python=selected[0]),verify_sources,verify_full
 
 
 def write(path,value):
@@ -433,9 +477,10 @@ def run_owned_cases(source,run,work):
             moduleCode=code,deadline=end,actionDeadline=action,nonce=uuid.uuid4().int)
         path=folder/'request.json';digest=write(path,request)
         from calc_failure_actor import ActorProcess
-        executable=binding['suite']/'Office/program/python.exe'
+        executable,program,_=binding['python']
         return ActorProcess([str(executable),'-B',str(Path(__file__).resolve()),'--child-request',str(path),
-            '--request-sha256',digest,'--request-nonce',str(request['nonce'])],executable.parent,environment=child_environment(os.environ),without_console=True)
+            '--request-sha256',digest,'--request-nonce',str(request['nonce'])],program,
+            environment=python_environment(os.environ,binding['python']),without_console=True)
     def read_case(code):
         folder=work/('case-'+str(code));paths=sorted(folder.glob('[0-9][0-9].json'))
         require(0<len(paths)<=20);return read(paths[-1])[0]
