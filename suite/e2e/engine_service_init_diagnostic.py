@@ -198,13 +198,42 @@ def retired_engine(engine):
     return 1
 
 
-def immediate_job():
+def immediate_job(*,record=None):
+    def note(**fields):
+        if record is not None:
+            try:record(fields)
+            except Exception:pass
+    note(stageCode=3)
     from calc_failure_actor import native_module,ExtendedLimits
+    note(stageCode=4,actorImportReturned=1)
     api=native_module().ProcessDiagnosticsApi()
+    note(stageCode=4,apiConstructed=1)
     limits=ExtendedLimits();used=wt.DWORD()
-    require(api.query_job(0,9,ctypes.byref(limits),ctypes.sizeof(limits),ctypes.byref(used))
-        and used.value==ctypes.sizeof(limits),21)
-    return bool(limits.basic.flags&0x2000)and api.job_pids(0)==[os.getpid()]
+    size=ctypes.sizeof(limits);note(stageCode=5,bufferBytes=size)
+    queried=api.query_job(0,9,ctypes.byref(limits),size,ctypes.byref(used))
+    error=-1
+    if record is not None:
+        try:error=0 if queried else int(ctypes.get_last_error())
+        except Exception:pass
+    note(stageCode=5,queryKnown=1,querySucceeded=int(bool(queried)),usedLength=int(used.value),
+         flagsObserved=int(limits.basic.flags),queryWin32Error=error)
+    require(queried and used.value==size,21)
+    matched=False
+    if limits.basic.flags&0x2000:
+        note(stageCode=6,censusEntered=1)
+        def census(value):
+            try:
+                row=value['calls'][-1]
+                fields={target:row[source] for target,source in (
+                    ('censusReturnLength','returnLength'),('censusAssigned','assigned'),
+                    ('censusCount','count'),('censusWin32Error','lastError'))}
+                if type(row['result'])is not bool or any(type(v)is not int or not 0<=v<2**32 for v in fields.values()):return
+                note(stageCode=6,censusKnown=1,censusSucceeded=int(row['result']),**fields)
+            except Exception:pass
+        pids=api.job_pids(0)if record is None else api.job_pids(0,record=census)
+        matched=pids==[os.getpid()]
+    note(stageCode=7,matchedKnown=1,matched=int(matched))
+    return matched
 
 
 def observe(engine,code,emit,*,check=lambda:None,containment=None):

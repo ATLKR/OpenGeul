@@ -9,12 +9,100 @@ import sys
 import tempfile
 import ctypes
 import os
+import subprocess
 import time
 import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'e2e'))
+
+JOB_PROBE_DEFAULTS=dict(schemaVersion=1,stageCode=0,importReturned=0,actorImportReturned=0,
+    apiConstructed=0,bufferBytes=0,queryKnown=0,querySucceeded=-1,usedLength=-1,
+    flagsObserved=0,queryWin32Error=-1,censusEntered=0,censusKnown=0,censusSucceeded=-1,
+    censusReturnLength=-1,censusAssigned=-1,censusCount=-1,censusWin32Error=-1,
+    matchedKnown=0,matched=-1,errorCode=0,exitIntent=-1)
+
+
+def job_probe_code(hanging):
+    if type(hanging)is not bool:raise ValueError('Boolean probe mode required')
+    return '''import sys
+sys.stdout = None
+sys.stderr = None
+r = '''+repr(JOB_PROBE_DEFAULTS)+'''
+def write(fields):
+    if type(fields) is not dict or any(type(k) is not str or k not in r or
+            type(v) is not int or not -1 <= v < 2**32 for k, v in fields.items()):
+        return
+    r.update(fields)
+    data = '{' + ','.join('"' + k + '":' + str(v) for k, v in r.items()) + '}'
+    if len(data) > 2048: raise RuntimeError()
+    with open(sys.argv[2], 'w', encoding='ascii') as stream: stream.write(data)
+exit_code = 1
+try:
+    write({'stageCode': 1})
+    sys.path.insert(0, sys.argv[1])
+    write({'stageCode': 2})
+    import engine_service_init_diagnostic as d
+    write({'stageCode': 3, 'importReturned': 1})
+    matched = d.immediate_job(record=write)
+    if type(matched) is not bool: raise ValueError()
+    exit_code = 0 if matched else 1
+    write({'stageCode': 8, 'matchedKnown': 1, 'matched': int(bool(matched)), 'exitIntent': exit_code})
+    if exit_code == 0 and '''+repr(hanging)+''':
+        write({'stageCode': 9})
+        d.time.sleep(60)
+    write({'stageCode': 10})
+except BaseException as error:
+    try:
+        code = 99
+        if 'd' in globals():
+            try: code = d.exception_code(error)
+            except BaseException: pass
+        else:
+            code = {'ImportError': 31, 'ModuleNotFoundError': 32, 'OSError': 7}.get(type(error).__name__, 99)
+        write({'errorCode': code, 'exitIntent': 1})
+    except BaseException: pass
+    exit_code = 1
+sys.exit(exit_code)
+'''
+
+
+def read_job_probe(path):
+    try:
+        with path.open('rb')as stream:raw=stream.read(2049)
+        if not 0<len(raw)<=2048:return dict(JOB_PROBE_DEFAULTS),0
+        def pairs(rows):
+            result={}
+            for key,value in rows:
+                if key in result:raise ValueError()
+                result[key]=value
+            return result
+        value=json.loads(raw,object_pairs_hook=pairs)
+        if (type(value)is not dict or set(value)!=set(JOB_PROBE_DEFAULTS)
+                or any(type(v)is not int or not -1<=v<2**32 for v in value.values())
+                or value['schemaVersion']!=1 or not 0<=value['stageCode']<=10
+                or any(value[k]not in(0,1)for k in('importReturned','actorImportReturned','apiConstructed',
+                    'queryKnown','censusEntered','censusKnown','matchedKnown'))
+                or any(value[k]not in(-1,0,1)for k in('querySucceeded','censusSucceeded','matched','exitIntent'))):
+            return dict(JOB_PROBE_DEFAULTS),0
+        return value,1
+    except Exception:return dict(JOB_PROBE_DEFAULTS),0
+
+
+def actor_probe_summary(actor,result):
+    exit_code=result.get('exitCode')
+    known=type(exit_code)is int and 0<=exit_code<2**32
+    launched=type(actor.launch)is dict and 'launchError'in actor.launch
+    row=dict(launchReturnedKnown=int(launched),
+        launchReturned=int(actor.launch['launchError']is None)if launched else -1,
+        exitCodeKnown=int(known),exitCode=exit_code if known else -1,
+        errorCount=min(len(result['errors']),255)if type(result.get('errors'))is list else -1)
+    for source,target in(('timedOut','timedOut'),('forced','terminationRequested'),
+                         ('deathProved','deathProved'),('handlesReleased','handlesReleased')):
+        value=result.get(source);typed=type(value)is bool
+        row[target+'Known']=int(typed);row[target]=int(value)if typed else -1
+    return row
 
 
 class BoundaryTests(unittest.TestCase):
@@ -275,6 +363,61 @@ class BoundaryTests(unittest.TestCase):
                 else:self.assertEqual(flags==0x2000 and pids==[123],self.m.immediate_job())
             self.assertEqual([(0,9)],calls)
 
+    def test_immediate_job_records_query_failure_and_wrong_length_before_original_rejection(self):
+        actor=importlib.import_module('calc_failure_actor')
+        for success,used in ((False,0),(True,0)):
+            notes=[]
+            def query(job,kind,out,size,length):
+                self.assertEqual((job,kind),(0,9));out._obj.basic.flags=0x2000
+                length._obj.value=used
+                return success
+            api=NS(query_job=query,job_pids=lambda job:self.fail('Rejected CL9 must not reach census'))
+            with patch.object(actor,'native_module',return_value=NS(ProcessDiagnosticsApi=lambda:api)), \
+                    patch.object(self.m.ctypes,'get_last_error',return_value=5,create=True):
+                with self.assertRaises(self.m.Rejected):self.m.immediate_job(record=notes.append)
+            row=notes[-1]
+            self.assertEqual((row['stageCode'],row['queryKnown'],row['querySucceeded'],row['usedLength']),
+                             (5,1,int(success),used))
+            self.assertEqual(row['flagsObserved'],0x2000)
+            self.assertEqual(row['queryWin32Error'],0 if success else 5)
+
+    def test_immediate_job_records_only_closed_census_numbers_and_preserves_primary_exception(self):
+        actor=importlib.import_module('calc_failure_actor');notes=[]
+        class Failure(RuntimeError):
+            def __str__(self):raise AssertionError('No raw error text')
+            def __repr__(self):raise AssertionError('No raw error repr')
+        error=Failure()
+        def query(job,kind,out,size,length):
+            out._obj.basic.flags=0x2000;length._obj.value=size;return True
+        def census(job,*,record):
+            self.assertEqual(job,0)
+            record({'calls':[dict(result=False,lastError=234,assigned=2,count=1,returnLength=16)],
+                    'pids':['synthetic-private'],'error':error})
+            raise error
+        api=NS(query_job=query,job_pids=census)
+        with patch.object(actor,'native_module',return_value=NS(ProcessDiagnosticsApi=lambda:api)):
+            with self.assertRaises(Failure)as captured:self.m.immediate_job(record=notes.append)
+        self.assertIs(captured.exception,error)
+        row=notes[-1]
+        self.assertEqual((row['stageCode'],row['censusKnown'],row['censusSucceeded'],row['censusWin32Error']),
+                         (6,1,0,234))
+        self.assertEqual((row['censusAssigned'],row['censusCount'],row['censusReturnLength']),(2,1,16))
+        self.assertNotIn('synthetic-private',json.dumps(notes))
+
+    def test_immediate_job_optional_recorder_failure_cannot_change_guard_or_default_call_shape(self):
+        actor=importlib.import_module('calc_failure_actor');calls=[]
+        def query(job,kind,out,size,length):
+            out._obj.basic.flags=0x2000;length._obj.value=size;return True
+        def census(job,**kwargs):
+            calls.append((job,set(kwargs)));return [123]
+        api=NS(query_job=query,job_pids=census)
+        def broken(row):raise RuntimeError('Synthetic recorder failure')
+        with patch.object(actor,'native_module',return_value=NS(ProcessDiagnosticsApi=lambda:api)), \
+                patch.object(self.m.os,'getpid',return_value=123):
+            self.assertTrue(self.m.immediate_job())
+            self.assertTrue(self.m.immediate_job(record=broken))
+        self.assertEqual(calls,[(0,set()),(0,{'record'})])
+
     def test_child_job_mismatch_or_unknown_never_starts_engine(self):
         for returns,raises,known in ((False,None,1),(None,OSError(),0)):
             calls=[];rows=[]
@@ -427,27 +570,90 @@ class NativeImmediateJobTests(unittest.TestCase):
         m=importlib.import_module('engine_service_init_diagnostic')
         with tempfile.TemporaryDirectory(prefix='opengeul-service-job-')as folder:
             root=Path(folder);marker=root/'checked.json'
-            code=('import json,pathlib,sys,time; sys.path.insert(0,sys.argv[1]); '
-                'import engine_service_init_diagnostic as d; '
-                'pathlib.Path(sys.argv[2]).write_text(json.dumps({"matched":int(d.immediate_job())})); ')
-            code+='time.sleep(60)'if hanging else 'sys.exit(0)'
+            code=job_probe_code(hanging)
             started=time.monotonic()
             actor=ActorProcess([sys.executable,'-I','-B','-S','-c',code,str(Path(m.__file__).parent),str(marker)],root,
                 environment=m.child_environment(os.environ))
             result=await_actor(actor,started+7,started+10)
-            self.assertTrue(actor.launch.get('launchError')is None)
-            self.assertTrue(marker.is_file())
-            self.assertEqual({'matched':1},json.loads(marker.read_text()))
-            self.assertTrue(result.get('deathProved')is True)
-            self.assertTrue(result.get('handlesReleased')is True)
-            self.assertTrue(result.get('errors')==[])
-            self.assertEqual(hanging,result['timedOut'])
-            self.assertEqual(hanging,result['forced'])
-            self.assertTrue(actor.handle is None and actor.thread is None and actor.job is None)
+            probe,known=read_job_probe(marker)
+            proof=json.dumps(dict(probeReadKnown=known,probe=probe,actor=actor_probe_summary(actor,result)),separators=(',',':'))
+            self.assertLessEqual(len(proof.encode('ascii')),4096)
+            self.assertTrue(actor.launch.get('launchError')is None,proof)
+            self.assertTrue(known==1,proof)
+            self.assertTrue(probe['matchedKnown']==1 and probe['matched']==1,proof)
+            self.assertTrue(result.get('deathProved')is True,proof)
+            self.assertTrue(result.get('handlesReleased')is True,proof)
+            self.assertTrue(result.get('errors')==[],proof)
+            self.assertEqual(hanging,result['timedOut'],proof)
+            self.assertEqual(hanging,result['forced'],proof)
+            self.assertTrue(actor.handle is None and actor.thread is None and actor.job is None,proof)
 
     def test_real_immediate_job_and_explicit_environment_natural_exit(self):self.exercise(False)
 
     def test_real_immediate_job_and_explicit_environment_owned_timeout(self):self.exercise(True)
+
+
+class ImmediateJobProbeTests(unittest.TestCase):
+    def run_probe(self,source):
+        m=importlib.import_module('engine_service_init_diagnostic')
+        with tempfile.TemporaryDirectory(prefix='opengeul-job-probe-synthetic-')as name:
+            folder=Path(name);(folder/'engine_service_init_diagnostic.py').write_text(source)
+            marker=folder/'numeric.json'
+            result=subprocess.run([sys.executable,'-I','-B','-S','-c',job_probe_code(False),str(folder),str(marker)],
+                env=m.child_environment(os.environ)if os.name=='nt'else{'PATH':'/usr/bin:/bin'},
+                stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=3)
+            receipt,known=read_job_probe(marker)
+        self.assertEqual(len(result.stdout),0);self.assertEqual(len(result.stderr),0)
+        self.assertEqual(known,1)
+        return result.returncode,receipt
+
+    def test_actual_isolated_bootstrap_writes_numeric_success_with_no_site_or_raw_output(self):
+        code,row=self.run_probe('import time\ndef immediate_job(*,record):\n'
+            ' record(dict(stageCode=5,queryKnown=1,querySucceeded=1,bufferBytes=144,usedLength=144,flagsObserved=8192))\n'
+            ' return True\n')
+        self.assertEqual((code,row['stageCode'],row['matchedKnown'],row['matched'],row['exitIntent']),(0,10,1,1,0))
+        self.assertEqual((row['querySucceeded'],row['bufferBytes'],row['usedLength'],row['flagsObserved']),(1,144,144,8192))
+
+    def test_actual_isolated_import_failure_still_leaves_a_numeric_stage_before_immediate_query(self):
+        code,row=self.run_probe('raise ImportError("synthetic-private-import")\n')
+        self.assertEqual((code,row['stageCode'],row['importReturned'],row['errorCode'],row['exitIntent']),(1,2,0,31,1))
+        self.assertEqual(row['queryKnown'],0)
+        self.assertNotIn('synthetic-private',json.dumps(row))
+
+    def test_actual_isolated_query_exception_keeps_last_stage_without_exception_text(self):
+        code,row=self.run_probe('def exception_code(error): return 21\n'
+            'def immediate_job(*,record):\n'
+            ' record(dict(stageCode=5,queryKnown=1,querySucceeded=0,bufferBytes=144,usedLength=0,queryWin32Error=5))\n'
+            ' raise RuntimeError("synthetic-private-query")\n')
+        self.assertEqual((code,row['stageCode'],row['querySucceeded'],row['queryWin32Error'],row['errorCode']),(1,5,0,5,21))
+        self.assertEqual(row['matchedKnown'],0)
+        self.assertNotIn('synthetic-private',json.dumps(row))
+
+    def test_closed_probe_reader_rejects_missing_oversize_unknown_duplicate_and_boolean_fields(self):
+        with tempfile.TemporaryDirectory()as folder:
+            path=Path(folder)/'probe.json'
+            self.assertEqual(read_job_probe(path),(JOB_PROBE_DEFAULTS,0))
+            valid=json.dumps(JOB_PROBE_DEFAULTS).encode()
+            for raw in (b' '*2049,valid[:-1]+b',"raw":"synthetic-private"}',
+                valid.replace(b'"stageCode": 0',b'"stageCode": true'),
+                valid.replace(b'"schemaVersion": 1',b'"schemaVersion": 2'),
+                valid[:-1]+b',"stageCode":0}'):
+                path.write_bytes(raw)
+                self.assertEqual(read_job_probe(path),(JOB_PROBE_DEFAULTS,0))
+
+    def test_actor_projection_distinguishes_exit_timeout_and_death_without_raw_receipts(self):
+        actor=NS(launch={'launchError':'synthetic-private','argv':['synthetic-private']})
+        result=dict(exitCode=259,timedOut=True,forced=True,deathProved=False,handlesReleased=False,
+            errors=[{'raw':'synthetic-private'}])
+        row=actor_probe_summary(actor,result)
+        self.assertEqual((row['exitCodeKnown'],row['exitCode'],row['timedOut'],row['deathProved']),(1,259,1,0))
+        self.assertNotIn('synthetic-private',json.dumps(row))
+
+    def test_actor_projection_keeps_absent_state_unknown_instead_of_false(self):
+        row=actor_probe_summary(NS(launch={}),{})
+        for field in('launchReturned','timedOut','terminationRequested','deathProved','handlesReleased'):
+            self.assertEqual(row[field],-1)
+            self.assertEqual(row[field+'Known'],0)
 
 
 if __name__=='__main__':unittest.main()
