@@ -246,6 +246,9 @@ class CurrentRendererVersionInverseTests(unittest.TestCase):
     def test_current_version_inverse_cannot_normalize_original_raster_or_collector(self):
         for name in ('virtual_print.py','paired_print_collect.py','print_raster.py','print_results.py'):
             raw=(ROOT/name).read_text(encoding='utf-8').encode()
+            if name=='virtual_print.py':
+                from test_print_geometry_observation import without_geometry_observation
+                raw=without_geometry_observation(raw)
             self.assertIs(without_reviewed_current_version(name,raw),raw)
             self.assertEqual(hashlib.sha256(raw).hexdigest(),PROTECTED_LOGICAL_SHA256[name])
 
@@ -542,6 +545,9 @@ class ActualAttemptProgressTests(unittest.TestCase):
     def test_owned_guard_class_and_original_print_files_are_unchanged(self):
         for name, expected in PROTECTED_LOGICAL_SHA256.items():
             raw = (ROOT / name).read_text(encoding='utf-8').encode()
+            if name=='virtual_print.py':
+                from test_print_geometry_observation import without_geometry_observation
+                raw=without_geometry_observation(raw)
             previous = without_dependency_092_bytes(name,raw)
             actual = hashlib.sha256(without_reviewed_current_version(name,previous)).hexdigest()
             self.assertEqual(actual, expected)

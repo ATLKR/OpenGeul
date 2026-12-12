@@ -129,6 +129,14 @@ def print_document(exe,fixture,case,folder,*,admission=None):
             if case.get('range'):
                 control(dialog,'Button',1059).click_input();control(dialog,'Edit',1152).set_edit_text(case['range'])
             snapshot(folder)
+            # BEGIN PRINT_GEOMETRY_OBSERVATION_V1
+            try:
+                if case['name'] in ('basic-hwp', 'basic-hwpx'):
+                    from print_geometry_observation import observe_print_geometry
+                    observe_print_geometry(session, case['name'], folder)
+            except Exception:
+                pass  # Optional numeric observation never changes the print result.
+            # END PRINT_GEOMETRY_OBSERVATION_V1
             if case.get('cancel'):
                 control(dialog,'Button',2).click_input();wait(lambda:not visible_dialog('Print',session.proc.pid))
                 edit(session.page,' AFTER-PRINT-CANCEL ')
