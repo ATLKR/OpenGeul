@@ -178,6 +178,131 @@ def focus_owner_input_observation(owned, expected_pid, expected_tid, deadline, *
     return record
 
 
+def focus_desktop_input_observation_empty():
+    return dict(schemaVersion=1, sessions=[-1]*3, sessionKnownMask=0,
+        sessionMatchKnownMask=0, sessionMatchMask=0, desktopReadKnownMask=0,
+        desktopReceivingInputMask=0, inputDesktopOpened=-1,
+        inputDesktopReceivingInput=-1, inputDesktopStillInput=-1, inputHandleClosed=-1,
+        identityStable=-1, driftObserved=0, expired=0, sessionErrors=[-1]*3,
+        desktopErrors=[-1]*6, inputErrors=[-1]*4, identityErrors=[-1]*4,
+        generationQualified=0, policyQualified=0, acceptanceEligible=0, observationAtomic=False)
+
+
+def focus_desktop_input_observation(owned, expected_pid, expected_tid, foreground, deadline, *, clock=None):
+    """Numeric role observations only; UOI_IO is not desktop identity or foreground permission."""
+    record = focus_desktop_input_observation_empty(); input_handle = None
+    class BudgetExpired(Exception): pass
+    try:
+        clock = time.monotonic if clock is None else clock
+        end = min(deadline, clock() + 1)
+        def check():
+            if clock() >= end: raise BudgetExpired()
+        def error():
+            try:
+                value = ctypes.get_last_error()
+                return value if type(value) is int and 0 <= value < 2**32 else -1
+            except Exception: return -1
+        def read(function, *args):
+            check(); value = function(*args)
+            code = 0 if value else error()
+            check(); return value, code
+        check()
+        if (ctypes.sizeof(ctypes.c_void_p) != 8 or ctypes.sizeof(ctypes.c_int32) != 4
+                or type(owned) is not int or not 0 < owned < 2**64
+                or type(foreground) is not int or not 0 <= foreground < 2**64
+                or any(type(v) is not int or not 0 < v < 2**32 for v in (expected_pid, expected_tid))):
+            return record
+        user = ctypes.WinDLL('user32', use_last_error=True)
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        for name, args, result in (
+                ('GetForegroundWindow', [], ctypes.c_void_p),
+                ('IsWindow', [ctypes.c_void_p], ctypes.c_int32),
+                ('GetWindowThreadProcessId', [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)], ctypes.c_uint32),
+                ('GetThreadDesktop', [ctypes.c_uint32], ctypes.c_void_p),
+                ('OpenInputDesktop', [ctypes.c_uint32, ctypes.c_int32, ctypes.c_uint32], ctypes.c_void_p),
+                ('GetUserObjectInformationW', [ctypes.c_void_p, ctypes.c_int32, ctypes.c_void_p,
+                    ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)], ctypes.c_int32),
+                ('CloseDesktop', [ctypes.c_void_p], ctypes.c_int32)):
+            function = getattr(user, name); function.argtypes = args; function.restype = result
+        for name in ('GetCurrentProcessId', 'GetCurrentThreadId'):
+            function = getattr(kernel, name); function.argtypes = []; function.restype = ctypes.c_uint32
+        kernel.ProcessIdToSessionId.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+        kernel.ProcessIdToSessionId.restype = ctypes.c_int32
+        def drift(): record.update(identityStable=0, driftObserved=1)
+        def window(hwnd, slot):
+            if not read(user.IsWindow, hwnd)[0]: drift(); return None
+            pid = ctypes.c_uint32()
+            tid, code = read(user.GetWindowThreadProcessId, hwnd, ctypes.byref(pid))
+            record['identityErrors'][slot] = code
+            return (int(pid.value), int(tid)) if pid.value and tid else None
+        def identities(slot):
+            pid = int(read(kernel.GetCurrentProcessId)[0]); tid = int(read(kernel.GetCurrentThreadId)[0])
+            if not pid or not tid: return None
+            if (pid, tid) != (expected_pid, expected_tid): drift(); return None
+            if int(read(user.GetForegroundWindow)[0] or 0) != foreground: drift(); return None
+            owner = window(owned, slot)
+            if owner is None: return None
+            if owner != (expected_pid, expected_tid): drift(); return None
+            active = window(foreground, slot+1) if foreground else None
+            if foreground and active is None: return None
+            return ((pid, tid), owner, active)
+        before = identities(0)
+        if before is None: return record
+        # Preserve ownership before checking a late API return: finally must not lose this handle.
+        check(); input_handle = user.OpenInputDesktop(0, False, 1)  # DESKTOP_READOBJECTS only.
+        record['inputDesktopOpened'] = int(bool(input_handle))
+        record['inputErrors'][0] = 0 if input_handle else error()
+        check()
+        def input_bit(handle, errors, slot):
+            value = ctypes.c_int32(); needed = ctypes.c_uint32()
+            succeeded, code = read(user.GetUserObjectInformationW, handle, 6,
+                ctypes.byref(value), ctypes.sizeof(value), ctypes.byref(needed))  # UOI_IO; never UOI_NAME.
+            errors[slot] = code
+            return int(bool(value.value)) if succeeded and needed.value == ctypes.sizeof(value) else -1
+        if input_handle:
+            record['inputDesktopReceivingInput'] = input_bit(input_handle, record['inputErrors'], 1)
+        for index, identity in enumerate(before):
+            if identity is None: continue
+            pid, tid = identity; session = ctypes.c_uint32()
+            succeeded, code = read(kernel.ProcessIdToSessionId, pid, ctypes.byref(session))
+            record['sessionErrors'][index] = code
+            if succeeded:
+                record['sessions'][index] = int(session.value); record['sessionKnownMask'] |= 1 << index
+            desktop, code = read(user.GetThreadDesktop, tid)
+            record['desktopErrors'][index] = code
+            if desktop:
+                bit = input_bit(desktop, record['desktopErrors'], index+3)
+                if bit != -1:
+                    record['desktopReadKnownMask'] |= 1 << index
+                    if bit: record['desktopReceivingInputMask'] |= 1 << index
+        if input_handle:
+            record['inputDesktopStillInput'] = input_bit(input_handle, record['inputErrors'], 2)
+        after = identities(2)
+        if after is None: return record
+        if after != before: drift(); return record
+        record['identityStable'] = 1
+        if record['sessionKnownMask'] & 1:
+            for index in (1, 2):
+                if record['sessionKnownMask'] & (1 << index):
+                    record['sessionMatchKnownMask'] |= 1 << index
+                    if record['sessions'][index] == record['sessions'][0]: record['sessionMatchMask'] |= 1 << index
+    except BudgetExpired:
+        record['expired'] = 1
+    except Exception:
+        pass
+    finally:
+        if input_handle:
+            try:
+                closed = user.CloseDesktop(input_handle)
+                record['inputHandleClosed'] = int(bool(closed)); record['inputErrors'][3] = 0 if closed else error()
+            except Exception: record['inputHandleClosed'] = 0
+        if record['identityStable'] != 1:
+            record.update(sessions=[-1]*3, sessionKnownMask=0, sessionMatchKnownMask=0,
+                sessionMatchMask=0, desktopReadKnownMask=0, desktopReceivingInputMask=0,
+                inputDesktopReceivingInput=-1, inputDesktopStillInput=-1)
+    return record
+
+
 class _FocusLastInputInfo(ctypes.Structure):
     _fields_ = [('cbSize', ctypes.c_uint32), ('dwTime', ctypes.c_uint32)]
 
@@ -1536,6 +1661,12 @@ class WindowsProbe:
                 pass
             self.user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
             result['foregroundMatched'] = result['foregroundAfter'] == hwnd and owner.value == pid
+            try:
+                result['desktopInputObservation'] = focus_desktop_input_observation_empty()
+                result['desktopInputObservation'] = focus_desktop_input_observation(
+                    hwnd, pid, original_tid, result['foregroundAfter'], self._startup_activation_guard['deadline'])
+            except Exception:
+                pass
         except Exception as error:
             result['firstFailure'] = {'errorType': bounded(type(error).__name__),
                 'failureCode': result.get('startupWait', {}).get('initialHeldObservation', {}).get('failureCode')}
