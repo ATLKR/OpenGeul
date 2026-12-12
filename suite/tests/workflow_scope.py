@@ -60,8 +60,10 @@ def original_acceptance_source(source):
     from suite.tests.reviewed_normal_workflow import (
         BUNDLED_CLANG_PROBE_START, _without_bundled_clang_probe, _without_engine_summary_artifacts,
         _without_engine_branding_control,
+        _without_factory_failure_menu_observation,
         original_normal_oracle_text)
     header,normal=suite_workflow_sections(source)
+    normal=_without_factory_failure_menu_observation(normal)
     if 'engine-branding-control' in normal:
         normal=_without_engine_branding_control(normal)
     if normal.count(BUNDLED_CLANG_PROBE_START)!=1:

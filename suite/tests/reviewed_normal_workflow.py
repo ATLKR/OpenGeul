@@ -86,6 +86,7 @@ WRITER_SAME_ROOT_COMMAND = '        python suite/e2e/korean_ui_smoke.py --suite 
 def original_normal_oracle_text(normal):
     if type(normal) is not str:
         raise ValueError('Historical normal-job oracle requires text')
+    normal = _without_factory_failure_menu_observation(normal)
     normal = _without_engine_summary_artifacts(normal)
     if 'engine-branding-control' in normal:
         normal = _without_engine_branding_control(normal)
@@ -110,6 +111,28 @@ def original_normal_oracle_text(normal):
         raise ValueError('Reviewed normal-job Writer failure-observation delta differs')
     normal = normal.replace(before, WRITER_SAME_ROOT_COMMAND + '\n', 1)
     return normal
+
+
+FACTORY_MENU_OBSERVATION_START = '    - name: ARM64 엔진 생성 실패 뒤 독립 빈 문서 메뉴 관측 (수용 아님)\n'
+FACTORY_MENU_OBSERVATION_AFTER = '    - name: Enter 없이 실제 Calc Ctrl+S·저장·독립 재열기\n'
+FACTORY_MENU_OBSERVATION_SHA256 = '2572ffc3a3c579b8c6eb76e89ce547055b583e54172ccedd491b19a79141cc3b'
+
+
+def _without_factory_failure_menu_observation(normal):
+    """Remove only two exact diagnostic steps; every original gate byte stays."""
+    import hashlib
+    if type(normal) is not str:
+        raise ValueError('Normal workflow text required')
+    if FACTORY_MENU_OBSERVATION_START not in normal:
+        return normal
+    if normal.count(FACTORY_MENU_OBSERVATION_START) != 1 or normal.count(FACTORY_MENU_OBSERVATION_AFTER) != 1:
+        raise ValueError('Independent blank-menu observation position differs')
+    start = normal.index(FACTORY_MENU_OBSERVATION_START)
+    end = normal.index(FACTORY_MENU_OBSERVATION_AFTER)
+    if (end <= start or normal[start:end].count('    - name:') != 2 or
+            hashlib.sha256(normal[start:end].encode()).hexdigest() != FACTORY_MENU_OBSERVATION_SHA256):
+        raise ValueError('Independent blank-menu observation exact bytes differ')
+    return normal[:start] + normal[end:]
 
 
 # One exact reviewed read-only probe block; no production or broad-name fallback.

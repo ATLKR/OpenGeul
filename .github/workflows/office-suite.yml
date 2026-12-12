@@ -706,6 +706,36 @@ jobs:
       shell: pwsh
       run: |
         throw 'Matched caller diagnostic only: paired native Office acceptance and package delivery remain unverified.'
+    - name: ARM64 엔진 생성 실패 뒤 독립 빈 문서 메뉴 관측 (수용 아님)
+      id: arm-factory-failure-menu-observation
+      if: "!cancelled() && env.OPENGEUL_SUITE_RUN_MODE == 'acceptance' && matrix.architecture == 'arm64' && steps.suite-unit-shell.outcome == 'success' && steps.source-engine.outcome == 'success' && steps.build.outcome == 'success' && steps.worker-runtime.outcome == 'success' && steps.readiness.outcome == 'success' && steps.native31-privacy-prepare.outcome == 'success' && steps.fixtures.outcome == 'failure'"
+      env:
+        OPENGEUL_SUITE_DIAGNOSTICS: ${{ github.workspace }}/.work/suite-arm-factory-menu-observation/native-menu/worker-diagnostics
+      shell: pwsh
+      timeout-minutes: 15
+      run: |
+        $ErrorActionPreference = 'Stop'
+        python suite/e2e/factory_failure_menu_observation.py --suite "$env:SUITE_PACKAGE" --output .work/suite-arm-factory-menu-observation --architecture arm64 --runtime-format "$env:SUITE_RUNTIME_FORMAT" --upstream-outcome failure --run-id '${{ github.run_id }}' --run-attempt '${{ github.run_attempt }}' --source-commit '${{ github.sha }}'
+        $menuExit = $LASTEXITCODE
+        python suite/scripts/verify-suite.py $env:SUITE_PACKAGE
+        if ($LASTEXITCODE -ne 0) { throw 'Independent menu observation changed the fixed package.' }
+        if ($menuExit -ne 0) { throw 'Independent blank-document menu observation failed; original engine failure remains.' }
+    - name: 독립 ARM64 빈 문서 메뉴 관측 기록 (수용 아님)
+      id: arm-factory-failure-menu-evidence
+      if: "always() && matrix.architecture == 'arm64' && steps.arm-factory-failure-menu-observation.outcome != 'skipped'"
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: opengeul-suite-arm-factory-menu-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
+        include-hidden-files: true
+        path: |
+          .work/suite-arm-factory-menu-observation/observation.numeric.json
+          .work/suite-arm-factory-menu-observation/native-menu/results.json
+          .work/suite-arm-factory-menu-observation/native-menu/*-chrome.png
+          .work/suite-arm-factory-menu-observation/native-menu/worker-diagnostics/*/manifest.json
+          .work/suite-arm-factory-menu-observation/native-menu/worker-diagnostics/*/events.jsonl
+          .work/suite-arm-factory-menu-observation/native-menu/worker-diagnostics/*/shutdown.json
+        retention-days: 1
+        if-no-files-found: error
     - name: Enter 없이 실제 Calc Ctrl+S·저장·독립 재열기
       id: calc-save
       env:
