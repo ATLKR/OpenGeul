@@ -16,46 +16,95 @@ LIB = 'apps/desktop/src-tauri/src/lib.rs'
 WINDOWS = 'apps/desktop/src-tauri/src/windows.rs'
 CONFIG = 'apps/desktop/src-tauri/tauri.windows.conf.json'
 INPUT_SOURCE_SHA256 = {
-    HANDLER: '6b88aaae0cb18f742957733ed9f39264bd5345f5622348ce840e3eb89598155e',
-    KEYBOARD: '6d9e30cd4398beefed92f86fda6e331ac0e5c0876424b620076a344bbc50de49',
+    HANDLER: 'f029addbc657044203ab266ef8c525f9097dde0a4259cf9cfad69bb975dc97eb',
+    KEYBOARD: '8a9987386c68fe97c9203cdeb66035792375cc803f6cf33dc91ecf7bff5ecc11',
 }
 SOURCE_FILES = (HANDLER, KEYBOARD, LIB, WINDOWS, CONFIG)
 INPUT_NATIVE_SHA256 = {
-    LIB: '829760469830430e2eb4b5e9f261df107b99fdd3df9a8936fcf14dacf17807e7',
-    WINDOWS: '48867dee2c8a52d520978c84584d19ba763ec5eaddf8630460f4c68ecc632646',
+    LIB: 'c633f6ecdab9cb922edca9fb2ddffa08851497eabfb7cfd41900286982522e63',
+    WINDOWS: 'c6fa1a4b4611740c11a8b93ca971d806dab241089ed0b8f943013b9a804c163c',
     CONFIG: 'f5f3375de3e0c5763183e1d488a73272d44ef5598051515031d34c2f2d62004d',
 }
-LIB_HWPX_INPUT_SHA256 = '01c0c8410f3c9fb7536a5faecefbd2270d843de686535c8caff1d1bdbf85f43e'
+LIB_HWPX_INPUT_SHA256 = 'da068ac83e1687fbfda1a9d7053bf2ac2292c3babb82c9bc6a14cfc17a3f95e2'
 INPUT_NATIVE_CRLF_SHA256 = {
-    LIB: 'b6f7d461cb84c7597ba1cf9fea5966e07844a3445fc8b9b014ad4af73905f0b5',
-    WINDOWS: 'a29883ffc8456443177569b4c84f3c6720cbc13da1aface53c6cf713af12a5ed',
+    LIB: 'b42c1763a8f9443dcda377a4f543708259fd664224916991acc77988a2e9a739',
+    WINDOWS: 'c7b232c435bbe4542f4cb334afff5fb2e242ad324bd2ee401a7fa4f1cc2aad78',
     CONFIG: '12cfb90e024deab346830c5341c54efec7c0e4410ec20ab63873d402720282d1',
 }
-LIB_HWPX_CRLF_INPUT_SHA256 = '44f3dca491b82b7c8eb6098d31680b2284867067783bd99eacdd8ae08ed85fb5'
+LIB_HWPX_CRLF_INPUT_SHA256 = '8d540c1e8bdb4abae06a22418024601c1631b408d86db898a22dfcff83fdfcc0'
 PHASE_SOURCE_SHA256 = {
     'prepared': {
-        HANDLER: 'ee144804d21ea5585fc03e5057317310990197c3b096c9aa34caa8006299d3c8',
-        KEYBOARD: '38d1adba2457b1442dad03d75395a0fb882881af5f5efe63be5e5c93867465ca',
-        LIB: 'b967a6f9b790cc287b7f6b64a48d187a79877d055ed60c8875380a50f2af7a4f',
-        WINDOWS: '6e9f1bf1edf1ef16a7a1af1050cc2bcdc8334e7ed33b27645136c5facc868461',
+        HANDLER: 'd72b4d188e55049df4deeee32853a3dacf991b40f90f9dd9e8c8166a21ff260a',
+        KEYBOARD: '673be362e586ebba733170c58b11135fcaedb317aa6bde599cc3bc4a67741b1d',
+        LIB: 'c63257e678b049dac07413844f257eb38739c8bda15de92c2614c665854942af',
+        WINDOWS: 'bbb7cc6890f2539fe48847782df6bb02974418d672e066b91a5c423c939c7380',
         CONFIG: 'd01152999d6a0454488c13b6447a2a63e86674ae8f69f98ca42ea8953c1feec0',
     },
 }
 PHASE_SOURCE_SHA256['hwpx'] = {
     **PHASE_SOURCE_SHA256['prepared'],
-    LIB: '2e46387729bd71243bee989cc57602f2d9f3fd3547666b3e6d118c91e0f188ed',
+    LIB: '0a1e17879565d8d64428f832671043eb8e51e3f4ee76a988aef5bd736d6f3d74',
 }
 PHASE_SOURCE_SHA256['hwpx-windows'] = {
     **PHASE_SOURCE_SHA256['hwpx'],
-    LIB: '4d8ae5ce4845e98664ed9e3dc653523287d3f69c4b490979ba1dab5484fa1a99',
+    LIB: 'dde738881c0b0cebcca911e39321fad6a1307ecbf315826d9d6ed691bc44cbdb',
 }
 # The shape transform consumes the original prepared handler above. Its exact
 # output is a separate phase, never an alternative input to the menu transform.
-SHAPE_HANDLER_SHA256 = 'bd3e440d6c71f268d58018d5ed84a6f1622d5f15264b267fcd40f5933c51aaac'
+SHAPE_HANDLER_SHA256 = '6bfa1e62d98a4e5caf536b3a53392fe079d6f72295195b7c49aec75b5ca4b685'
 for _phase in ('prepared', 'hwpx', 'hwpx-windows'):
     PHASE_SOURCE_SHA256[_phase + '-shape-history'] = {
         **PHASE_SOURCE_SHA256[_phase], HANDLER: SHAPE_HANDLER_SHA256,
     }
+RHWP_091_INPUT_SOURCE_SHA256 = INPUT_SOURCE_SHA256
+RHWP_091_INPUT_NATIVE_SHA256 = INPUT_NATIVE_SHA256
+RHWP_091_INPUT_NATIVE_CRLF_SHA256 = INPUT_NATIVE_CRLF_SHA256
+RHWP_091_LIB_HWPX_INPUT_SHA256 = LIB_HWPX_INPUT_SHA256
+RHWP_091_LIB_HWPX_CRLF_INPUT_SHA256 = LIB_HWPX_CRLF_INPUT_SHA256
+RHWP_091_PHASE_SOURCE_SHA256 = {name:dict(pins) for name,pins in PHASE_SOURCE_SHA256.items()}
+RHWP_091_SHAPE_HANDLER_SHA256 = SHAPE_HANDLER_SHA256
+INPUT_SOURCE_SHA256 = {'third_party/rhwp/rhwp-studio/src/engine/input-handler.ts': '47597dc94a3db6322b5df5a479e9666fc4d43a0f7ec970af071e553964000c18',
+ 'third_party/rhwp/rhwp-studio/src/engine/input-handler-keyboard.ts': 'eedaea6c927b4412ed8166c83e1ea1a8c6f5abce11715ec6f78a642e9a6bf136'}
+INPUT_NATIVE_SHA256 = {'apps/desktop/src-tauri/src/lib.rs': '22a773e839298a09f35d886fc4dfddb174f9054be864c9dc08fcd5589f7fe11c',
+ 'apps/desktop/src-tauri/src/windows.rs': '716fa646d9ae2fc85d3c9de61b9fe463444d9128fe5bc40867a45fab1760d2f1',
+ 'apps/desktop/src-tauri/tauri.windows.conf.json': 'f5f3375de3e0c5763183e1d488a73272d44ef5598051515031d34c2f2d62004d'}
+INPUT_NATIVE_CRLF_SHA256 = {'apps/desktop/src-tauri/src/lib.rs': '25706706f0ba425d6ba5e89dadd3dd0058e641dffc516334080d7bbc60c80156',
+ 'apps/desktop/src-tauri/src/windows.rs': 'a4dccf1260bd68ffcdc1d0fd884505732bd34d729350dde3dc9fee2624e082e1',
+ 'apps/desktop/src-tauri/tauri.windows.conf.json': '12cfb90e024deab346830c5341c54efec7c0e4410ec20ab63873d402720282d1'}
+LIB_HWPX_INPUT_SHA256 = 'fbfc450c929747830d8164c875b26056d3bc3849ba765506b584eeea8f3b2df2'
+LIB_HWPX_CRLF_INPUT_SHA256 = '26421aaf51e10ca82be54e49dc55d8958c7a8e4acd2bd3de14a11a6bfaeb5625'
+PHASE_SOURCE_SHA256 = {'prepared': {'third_party/rhwp/rhwp-studio/src/engine/input-handler.ts': 'e4a2d4b167b1f01f3022add619263dc6e1430a1e661a0e8d4adcccfca60c971e',
+              'third_party/rhwp/rhwp-studio/src/engine/input-handler-keyboard.ts': '05e1915971bbc8127bab55ece3dc56c71a7d8eda638941208561214fb1816ff2',
+              'apps/desktop/src-tauri/src/lib.rs': '707e4b1d4caa86a6483548ba4b8717085b8b88edb746f0419daf43a042c169a3',
+              'apps/desktop/src-tauri/src/windows.rs': '7b2b32682220534dad483d641c9a9eafad0d20f3fee997c8b8fa7b287a8e641a',
+              'apps/desktop/src-tauri/tauri.windows.conf.json': 'd01152999d6a0454488c13b6447a2a63e86674ae8f69f98ca42ea8953c1feec0'},
+ 'hwpx': {'third_party/rhwp/rhwp-studio/src/engine/input-handler.ts': 'e4a2d4b167b1f01f3022add619263dc6e1430a1e661a0e8d4adcccfca60c971e',
+          'third_party/rhwp/rhwp-studio/src/engine/input-handler-keyboard.ts': '05e1915971bbc8127bab55ece3dc56c71a7d8eda638941208561214fb1816ff2',
+          'apps/desktop/src-tauri/src/lib.rs': 'd9f713f115186f1ad0c0d081ce105cdcc899c0f9473f3552adf2521f4d98617b',
+          'apps/desktop/src-tauri/src/windows.rs': '7b2b32682220534dad483d641c9a9eafad0d20f3fee997c8b8fa7b287a8e641a',
+          'apps/desktop/src-tauri/tauri.windows.conf.json': 'd01152999d6a0454488c13b6447a2a63e86674ae8f69f98ca42ea8953c1feec0'},
+ 'hwpx-windows': {'third_party/rhwp/rhwp-studio/src/engine/input-handler.ts': 'e4a2d4b167b1f01f3022add619263dc6e1430a1e661a0e8d4adcccfca60c971e',
+                  'third_party/rhwp/rhwp-studio/src/engine/input-handler-keyboard.ts': '05e1915971bbc8127bab55ece3dc56c71a7d8eda638941208561214fb1816ff2',
+                  'apps/desktop/src-tauri/src/lib.rs': '81aea7559035eb3753baa03cd15ae59bebf7ff483691bb9a36a76860459b930d',
+                  'apps/desktop/src-tauri/src/windows.rs': '7b2b32682220534dad483d641c9a9eafad0d20f3fee997c8b8fa7b287a8e641a',
+                  'apps/desktop/src-tauri/tauri.windows.conf.json': 'd01152999d6a0454488c13b6447a2a63e86674ae8f69f98ca42ea8953c1feec0'},
+ 'prepared-shape-history': {'third_party/rhwp/rhwp-studio/src/engine/input-handler.ts': '652b0e8e0a18d13fc6852bfd319c60d82855a21521d64e73a8d3d6f3b083bd08',
+                            'third_party/rhwp/rhwp-studio/src/engine/input-handler-keyboard.ts': '05e1915971bbc8127bab55ece3dc56c71a7d8eda638941208561214fb1816ff2',
+                            'apps/desktop/src-tauri/src/lib.rs': '707e4b1d4caa86a6483548ba4b8717085b8b88edb746f0419daf43a042c169a3',
+                            'apps/desktop/src-tauri/src/windows.rs': '7b2b32682220534dad483d641c9a9eafad0d20f3fee997c8b8fa7b287a8e641a',
+                            'apps/desktop/src-tauri/tauri.windows.conf.json': 'd01152999d6a0454488c13b6447a2a63e86674ae8f69f98ca42ea8953c1feec0'},
+ 'hwpx-shape-history': {'third_party/rhwp/rhwp-studio/src/engine/input-handler.ts': '652b0e8e0a18d13fc6852bfd319c60d82855a21521d64e73a8d3d6f3b083bd08',
+                        'third_party/rhwp/rhwp-studio/src/engine/input-handler-keyboard.ts': '05e1915971bbc8127bab55ece3dc56c71a7d8eda638941208561214fb1816ff2',
+                        'apps/desktop/src-tauri/src/lib.rs': 'd9f713f115186f1ad0c0d081ce105cdcc899c0f9473f3552adf2521f4d98617b',
+                        'apps/desktop/src-tauri/src/windows.rs': '7b2b32682220534dad483d641c9a9eafad0d20f3fee997c8b8fa7b287a8e641a',
+                        'apps/desktop/src-tauri/tauri.windows.conf.json': 'd01152999d6a0454488c13b6447a2a63e86674ae8f69f98ca42ea8953c1feec0'},
+ 'hwpx-windows-shape-history': {'third_party/rhwp/rhwp-studio/src/engine/input-handler.ts': '652b0e8e0a18d13fc6852bfd319c60d82855a21521d64e73a8d3d6f3b083bd08',
+                                'third_party/rhwp/rhwp-studio/src/engine/input-handler-keyboard.ts': '05e1915971bbc8127bab55ece3dc56c71a7d8eda638941208561214fb1816ff2',
+                                'apps/desktop/src-tauri/src/lib.rs': '81aea7559035eb3753baa03cd15ae59bebf7ff483691bb9a36a76860459b930d',
+                                'apps/desktop/src-tauri/src/windows.rs': '7b2b32682220534dad483d641c9a9eafad0d20f3fee997c8b8fa7b287a8e641a',
+                                'apps/desktop/src-tauri/tauri.windows.conf.json': 'd01152999d6a0454488c13b6447a2a63e86674ae8f69f98ca42ea8953c1feec0'}}
+SHAPE_HANDLER_SHA256 = '652b0e8e0a18d13fc6852bfd319c60d82855a21521d64e73a8d3d6f3b083bd08'
+
 SHAPE_PHASES = frozenset(('prepared-shape-history', 'hwpx-shape-history', 'hwpx-windows-shape-history'))
 FINAL_PHASES = frozenset(('hwpx', 'hwpx-windows', 'hwpx-shape-history', 'hwpx-windows-shape-history'))
 SHA = re.compile(r'[0-9a-f]{64}\Z')
@@ -89,6 +138,11 @@ OLD_PLAIN_PASTE = '''function pastePlainText(this: any, text: string, hasSelecti
     }
   }
 }'''
+RHWP_091_OLD_PLAIN_PASTE = OLD_PLAIN_PASTE
+# Preserve the existing one-snapshot paste transaction rather than the new
+# upstream per-command history fast path. No body-paste speedup is claimed.
+OLD_PLAIN_PASTE = "function pastePlainText(this: any, text: string, hasSelection: boolean): void {\n  if (hasSelection) {\n    this.deleteSelection({ deferRecord: true });\n  }\n  if (!text) return;\n\n  const lines = text.split(/\\r?\\n/);\n  if (!hasSelection && lines.length > 1 && this.tryPasteBodyParagraphs(lines)) return;\n  for (let i = 0; i < lines.length; i++) {\n    if (lines[i]) {\n      this.executeOperation({ kind: 'command', command: new InsertTextCommand(this.cursor.getPosition(), lines[i]) });\n    }\n    if (i < lines.length - 1) {\n      const position = this.cursor.getPosition();\n      const command = this.cursor.isInCell()\n        ? new SplitParagraphInCellCommand(position)\n        : new SplitParagraphCommand(position);\n      this.executeOperation({ kind: 'command', command });\n    }\n  }\n}"
+
 NEW_PLAIN_PASTE = '''function pastePlainText(this: any, text: string, hasSelection: boolean): void {
   // An empty clipboard leaves the selection and history unchanged.
   if (!text) return;

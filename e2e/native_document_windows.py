@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from native_clipboard import forward_clipboard_console, forward_clipboard_pageerror
 
 from native_document_policy import (EDITOR_CLASSES, IDENTITY, choose_editor_hwnd,
     require_editor, require_hit, require_focus_map, require_owned_dialog,
@@ -97,6 +98,15 @@ class OwnedDocumentWindows:
     def _bind(self, key, page, row):
         if key in self.pages or row['hwnd'] in self.windows:
             raise AssertionError('Page/HWND mapping is duplicate')
+        # CDP defaults emulate every page as focused; native ownership needs actual focus.
+        cdp = self.session.context.new_cdp_session(page)
+        try:
+            cdp.send('Emulation.setFocusEmulationEnabled', {'enabled': False})
+        except BaseException:
+            try: cdp.detach()
+            except BaseException: pass
+            raise
+        cdp.detach()
         self.pages[key] = page
         window = BoundDocumentWindow(self, key, page, row)
         self.windows[row['hwnd']] = window
@@ -111,9 +121,14 @@ class OwnedDocumentWindows:
             parent.menu('file:new-window')
         page = event.value
         page.set_default_timeout(15000)
-        page.on('console', lambda message: self.session.messages.append(
-            {'type': message.type, 'text': message.text, 'pageKey': key}))
-        page.on('pageerror', lambda error: self.session.errors.append(f'{key}: {error}'))
+        def clipboard_console_handler(message,bound_page=page):
+            self.session.messages.append({'type': message.type, 'text': message.text, 'pageKey': key})
+            forward_clipboard_console(self.session,bound_page,message)
+        def clipboard_pageerror_handler(error,bound_page=page):
+            self.session.errors.append(f'{key}: {error}')
+            forward_clipboard_pageerror(self.session,bound_page,error)
+        page.on('console', clipboard_console_handler)
+        page.on('pageerror', clipboard_pageerror_handler)
         page.on('request', lambda request: self.session.requests.append(request.url))
         # Unexpected web alert/confirm is a failure, never auto-consented.
         page.on('dialog', self._unexpected_web_dialog(key))
@@ -186,8 +201,52 @@ class BoundDocumentWindow:
         record = double_checked_action(self._point_observation,
             lambda observed: mouse.click(coords=tuple(observed['point'])))
         self.owner._record('editor-physical-focus-click', record)
-        until(lambda: require_focus_map(self.key, self.owner._focus_rows()), timeout=10,
-              pump=lambda seconds: self.page.wait_for_timeout(seconds*1000))
+        focus_rows = None
+        focus_read_count = 0
+        focus_evaluation_completed = False
+        focus_native = [None, None]
+
+        def native_snapshot():
+            try:
+                from native_focus_snapshot import snapshot
+                return snapshot(self, focus_deadline)
+            except BaseException:
+                return None
+
+        def focus_ready():
+            nonlocal focus_rows, focus_read_count, focus_evaluation_completed
+            focus_read_count += 1
+            focus_rows = None
+            focus_evaluation_completed = False
+            focus_native[:] = [None, None]  # Never attach an earlier attempt's OS reads.
+            focus_native[0] = native_snapshot()
+            try:
+                focus_rows = self.owner._focus_rows()
+            finally:
+                focus_native[1] = native_snapshot()
+            focus_evaluation_completed = True
+            return require_focus_map(self.key, focus_rows)
+
+        import time
+        focus_deadline = time.monotonic() + 10
+        try:
+            until(focus_ready, timeout=10,
+                  pump=lambda seconds: self.page.wait_for_timeout(seconds*1000))
+        except BaseException:
+            try:
+                from native_document_policy import focus_map_failure_observation
+                self.owner._record('focus-map-failure-numeric', focus_map_failure_observation(
+                    self.key, focus_rows, focus_read_count, focus_evaluation_completed))
+            except BaseException:
+                pass
+            try:
+                from native_focus_snapshot import failure_observation
+                numeric = failure_observation(*focus_native, focus_read_count, focus_evaluation_completed)
+                if numeric is not None:
+                    self.owner._record('focus-map-native-around-dom-numeric', numeric)
+            except BaseException:
+                pass
+            raise
         return self._ready()
 
     def _ready(self):
@@ -216,10 +275,10 @@ class BoundDocumentWindow:
             lambda observed: keyboard.send_keys('%{F4}', pause=.02, vk_packet=False))
         self.owner._record('native-Alt-F4-on-exact-editor', record)
 
-    def wait_loaded(self, name):
+    def wait_loaded(self, name, *, new_document=False):
         from playwright.sync_api import expect
-        self.page.wait_for_function('(name) => document.querySelector("#sb-message")?.textContent.includes(name)',
-                                    arg=name, timeout=60000)
+        from driver import wait_native_loaded
+        wait_native_loaded(self.page, name, new_document=new_document, timeout=60000)
         expect(self.page.locator('#style-bar')).to_have_css('pointer-events', 'auto', timeout=60000)
         self.page.locator('textarea[aria-label="문서 편집 입력"]').wait_for(state='attached')
 
@@ -271,12 +330,16 @@ class BoundDocumentWindow:
         self.owner._record('native-owned-dialog-ended', {'pageKey': self.key, 'hwnd': hwnd,
                                                         'observedVisible': False})
 
-    def before_filename_input(self, dialog, control):
+    def before_filename_input(self, dialog, control, *, _numeric=None):
+        try:
+            if _numeric is not None: _numeric['stageCode'] = 1
+        except BaseException:
+            pass
         row = self._dialog_live(dialog)
         child = self.owner.probe.window(control.handle)
         parent = control.parent()
         combo = self.owner.probe.window(parent.handle)
-        require_filename_control(child, combo, row)
+        require_filename_control(child, combo, row, _numeric=_numeric)
         if (control.handle != child['hwnd'] or control.process_id() != row['pid']
                 or control.class_name() != 'Edit' or parent.class_name() != 'ComboBox'
                 or self.owner.probe.parent(control.handle) != parent.handle):
@@ -302,8 +365,30 @@ class BoundDocumentWindow:
         point = ((visible[0]+visible[2])//2, (visible[1]+visible[3])//2)
         hit = self.owner.probe.window(self.owner.probe.hit(point))
         foreground = self.owner.probe.foreground()
-        if hit != child or foreground != row['hwnd']:
+        def observed_failure(key, failed):
+            try:
+                if _numeric is not None and type(failed) is bool:
+                    _numeric[key] = int(not failed)
+            except BaseException:
+                pass
+            return failed
+        if (observed_failure('hitMatchesChild', hit != child)
+                or observed_failure('foregroundMatchesDialog', foreground != row['hwnd'])):
+            # BEGIN FILENAME_POINT_FAILURE_HOOK_V1
+            try:
+                from native_document_policy import filename_point_failure_observation
+                point_failure = filename_point_failure_observation(
+                    child, hit, row, foreground, bounds, client_bounds, screen, visible, point)
+                if point_failure is not None:
+                    self.owner._record('filename-point-failure-numeric', point_failure)
+            except BaseException:
+                pass
+            # END FILENAME_POINT_FAILURE_HOOK_V1
             raise AssertionError('Native filename screen point or foreground is outside the exact owned Edit')
+        try:
+            if _numeric is not None: _numeric['stageCode'] = 7
+        except BaseException:
+            pass
         return {'pageKey': self.key, 'dialog': row, 'title': dialog.window_text(),
                 'purpose': self.picker_purpose, 'filename': child, 'combo': combo,
                 'filenameBounds': bounds, 'pickerClientBounds': client_bounds,
@@ -313,8 +398,31 @@ class BoundDocumentWindow:
     def set_filename(self, dialog, control, text):
         if self.picker_purpose not in ('open', 'save'):
             raise AssertionError('Native filename input requires the independently requested picker purpose')
-        record = double_checked_action(lambda: self.before_filename_input(dialog, control),
-                                       lambda observed: control.set_edit_text(text))
+        attempt = 0; numeric = None; input_started = False
+        def read():
+            nonlocal attempt, numeric
+            attempt += 1
+            numeric = None
+            try: numeric = {'stageCode': 1, 'knownMask': 0, 'passedMask': 0,
+                            'hitMatchesChild': -1, 'foregroundMatchesDialog': -1}
+            except BaseException: pass
+            return self.before_filename_input(dialog, control, _numeric=numeric)
+        def write(observed):
+            nonlocal input_started
+            input_started = True
+            return control.set_edit_text(text)
+        try:
+            record = double_checked_action(read, write)
+        except BaseException:
+            if not input_started:
+                try:
+                    from native_document_policy import filename_identity_failure_observation
+                    diagnostic = filename_identity_failure_observation(attempt, numeric)
+                    if diagnostic is not None:
+                        self.owner._record('filename-identity-failure-numeric', diagnostic)
+                except BaseException:
+                    pass
+            raise
         self.owner._record('native-owned-filename-input-once', {**record, 'characters': len(text)})
 
     def _prompt_text(self, dialog):
@@ -323,8 +431,23 @@ class BoundDocumentWindow:
         return '\n'.join(control.window_text() for control in snapshot_descendants(
             Desktop(backend='uia').window(handle=dialog.handle), control_type='Text') if control.window_text())
 
-    def _button_observation(self, dialog, button, expected):
+    def _button_observation(self, dialog, button, expected, *, _numeric=None):
+        def stage(code):
+            try:
+                if _numeric is not None: _numeric['stageCode'] = code
+            except BaseException:
+                pass
+        def checked(bit, failed):
+            try:
+                if _numeric is not None:
+                    _numeric['knownMask'] |= bit
+                    if not failed: _numeric['passedMask'] |= bit
+            except BaseException:
+                pass
+            return failed
+        stage(1)
         row = self._dialog_live(dialog)
+        stage(2)
         child = self.owner.probe.window(button.handle)
         rect = button.rectangle()
         bounds = [rect.left, rect.top, rect.right, rect.bottom]
@@ -335,6 +458,7 @@ class BoundDocumentWindow:
                 or rect.right <= rect.left or rect.bottom <= rect.top):
             raise AssertionError('Native dialog action button is not owned and ready')
         point = (round((rect.left+rect.right)/2), round((rect.top+rect.bottom)/2))
+        stage(3)
         hit = self.owner.probe.window(self.owner.probe.hit(point))
         parents = []; current = hit['hwnd']
         for _ in range(16):
@@ -342,26 +466,42 @@ class BoundDocumentWindow:
             parents.append(current)
             if current == row['hwnd']: break
             current = self.owner.probe.parent(current)
-        if (hit['pid'] != row['pid'] or hit['root'] != row['hwnd']
-                or button.handle not in parents or row['hwnd'] not in parents
-                or self.owner.probe.foreground() != row['hwnd']):
+        stage(4)
+        if (checked(1, hit['pid'] != row['pid']) or checked(2, hit['root'] != row['hwnd'])
+                or checked(4, button.handle not in parents) or checked(8, row['hwnd'] not in parents)
+                or checked(16, self.owner.probe.foreground() != row['hwnd'])):
             raise AssertionError('Physical dialog button point/foreground is outside the exact owned action')
-        semantics = require_dialog_action({
-            'controlId': button.control_id(), 'label': button.window_text().replace('&', '').strip(),
+        stage(5)
+        actual = {'label': button.window_text().replace('&', '').strip(),
             'title': dialog.window_text(),
             'promptText': self._prompt_text(dialog) if expected['promptText'] is not None else None,
-        }, expected)
-        return {'pageKey': self.key, 'dialog': row, 'button': child, 'controlId': button.control_id(),
+        }
+        if self.picker_purpose is None:
+            from native_document_policy import require_unsaved_dialog_action
+            ready=[item for item in dialog.descendants(class_name='Button') if item.is_visible() and item.is_enabled()]
+            if len(ready)!=3:raise AssertionError('TaskDialog source button configuration changed')
+            buttons=[{'window':self.owner.probe.window(item.handle),'wrapperHwnd':item.handle,
+                'controlId':item.control_id(),'label':item.window_text().replace('&','').strip()}
+                for item in ready]
+            semantics=require_unsaved_dialog_action({'dialog':row,'buttons':buttons,
+                'selectedHwnd':button.handle,'title':actual['title'],'promptText':actual['promptText']},expected)
+        else:
+            semantics=require_dialog_action({'controlId':button.control_id(),**actual},expected)
+        record = {'pageKey': self.key, 'dialog': row, 'button': child, 'controlId': button.control_id(),
                 'buttonBounds': bounds, 'point': list(point), 'hit': hit, 'ancestors': parents,
                 'foreground': row['hwnd'], 'semantics': semantics}
+        if self.picker_purpose is None:record['sourceDefinedLogicalId']=semantics['sourceDefinedLogicalId']
+        stage(6)
+        return record
 
-    def click_dialog_button(self, dialog, button, *, expected_control_id,
+    def click_dialog_button(self, dialog, button, *, expected_control_id=None,expected_source_logical_id=None,
                             expected_label=None, expected_title=None, expected_prompt=None):
         from pywinauto import mouse
         self._dialog_live(dialog)
         label = button.window_text().replace('&', '').strip()
         title = dialog.window_text()
         if self.picker_purpose is not None:
+            if expected_source_logical_id is not None:raise AssertionError('Picker input cannot claim TaskDialog command identity')
             labels = {2: ('Cancel', '취소'), 1: {
                 'open': ('Open', '열기', '열기(O)'),
                 'save': ('Save', '저장', '저장(S)'),
@@ -372,38 +512,115 @@ class BoundDocumentWindow:
             raise AssertionError('TaskDialog input requires the selected document/choice semantics')
         expected = {'controlId': expected_control_id, 'label': expected_label or label,
                     'title': expected_title or title, 'promptText': expected_prompt}
-        require_dialog_action(expected, expected)
+        if self.picker_purpose is None:
+            if expected_control_id is not None:raise AssertionError('TaskDialog input cannot equate GWL_ID with its command')
+            expected['sourceDefinedLogicalId']=expected_source_logical_id;del expected['controlId']
+        else:require_dialog_action(expected, expected)
         dialog.set_focus()
-        record = double_checked_action(lambda: self._button_observation(dialog, button, expected),
-            lambda observed: mouse.click(coords=tuple(observed['point'])))
+        attempt = 0; numeric = None; input_started = False
+        def read():
+            nonlocal attempt, numeric
+            attempt += 1
+            numeric = None
+            try: numeric = {'stageCode': 1, 'knownMask': 0, 'passedMask': 0}
+            except BaseException: pass
+            return self._button_observation(dialog, button, expected, _numeric=numeric)
+        def click(observed):
+            nonlocal input_started
+            input_started = True
+            mouse.click(coords=tuple(observed['point']))
+        try:
+            record = double_checked_action(read, click)
+        except BaseException:
+            if not input_started:
+                try:
+                    from native_document_policy import dialog_button_point_failure_observation
+                    diagnostic = dialog_button_point_failure_observation(attempt, numeric)
+                    if diagnostic is not None:
+                        self.owner._record('dialog-button-point-failure-numeric', diagnostic)
+                except BaseException:
+                    pass
+            raise
         self.owner._record('native-owned-dialog-button-once', record)
 
-    def choose_unsaved(self, choice, expected_name):
-        from driver import until
-        expected = unsaved_dialog_action(choice, expected_name)
+    def choose_unsaved(self, choice, expected_name, *, new_document=False):
+        from driver import until, native_locale_code, NATIVE_PUBLIC_TEXT
+        if type(new_document) is not bool or (new_document and expected_name is not None):
+            raise AssertionError('Invalid explicit unsaved new-document contract')
+        expected = unsaved_dialog_action(choice, NATIVE_PUBLIC_TEXT['newDocumentName'][1] if new_document else expected_name)
         observed = {}
+        read_count = 0
+        diagnostic = None
+        def note(**values):
+            nonlocal diagnostic
+            try:
+                if diagnostic is not None: diagnostic.update(values)
+            except BaseException:
+                diagnostic = None  # Never reuse a partial or previous attempt.
         def ready():
+            nonlocal read_count, diagnostic, expected
+            read_count = min(read_count + 1, 2147483647)
+            diagnostic = None
+            locale_code = native_locale_code(self.page)
+            if locale_code == 0:
+                return False
+            document_name = NATIVE_PUBLIC_TEXT['newDocumentName'][locale_code] if new_document else expected_name
+            expected = unsaved_dialog_action(choice, document_name, locale_code=locale_code)
+            try:
+                diagnostic = {'schemaVersion': 1, 'diagnosticOnly': 1, 'acceptanceEligible': 0,
+                    'readCount': read_count, 'stageCode': 1, 'stageOutcomeKnown': 0, 'stagePassed': 0,
+                    'rowCountKnown': 0, 'rowCount': 0,
+                    'selectedButtonCountKnown': 0, 'selectedButtonCount': 0,
+                    'expectedControlId': expected['sourceDefinedLogicalId'], 'observationAtomic': 0,
+                    'consecutiveFailureEvidence': 0}
+            except BaseException:
+                pass
             rows = [window for window in self.owner.desktop.windows(process=self.owner.session.proc.pid)
                     if window.class_name() == '#32770' and window.is_visible() and window.is_enabled()]
+            note(stageCode=2, rowCountKnown=1, rowCount=len(rows),
+                 stageOutcomeKnown=int(len(rows) != 1), stagePassed=0)
             if len(rows) != 1: return False
             dialog = rows[0]
-            self.bind_dialog(dialog)
+            note(stageCode=3, stageOutcomeKnown=0, stagePassed=0)
+            native_dialog = self.bind_dialog(dialog)
+            note(stageCode=4)
             if dialog.window_text() != expected['title']:
+                note(stageOutcomeKnown=1, stagePassed=0)
                 raise AssertionError('Expected the exact product unsaved-changes TaskDialog')
+            note(stageCode=5, stageOutcomeKnown=0, stagePassed=0)
             texts = self._prompt_text(dialog)
             if texts != expected['promptText']:
+                note(stageOutcomeKnown=1, stagePassed=0)
                 raise AssertionError('Unsaved dialog is not asking about this exact owned document')
-            buttons = [button for button in dialog.descendants(class_name='Button')
-                       if button.is_visible() and button.is_enabled()
-                       and button.window_text().replace('&', '').strip() == choice]
+            note(stageCode=6, stageOutcomeKnown=0, stagePassed=0)
+            ready_buttons = [button for button in dialog.descendants(class_name='Button')
+                             if button.is_visible() and button.is_enabled()]
+            buttons = [button for button in ready_buttons if button.window_text().replace('&', '').strip() == expected['label']]
+            note(stageCode=7, selectedButtonCountKnown=1, selectedButtonCount=len(buttons),
+                 stageOutcomeKnown=int(len(buttons) != 1), stagePassed=0)
             if len(buttons) != 1: return False
-            if buttons[0].control_id() != expected['controlId']:
-                raise AssertionError('Unsaved dialog choice has the wrong locked native button ID')
+            note(stageCode=8, stageOutcomeKnown=0, stagePassed=0)
+            from native_document_policy import require_unsaved_dialog_action
+            if len(ready_buttons)!=3:note(stageOutcomeKnown=1,stagePassed=0);raise AssertionError('TaskDialog source button configuration changed')
+            configuration=[{'window':self.owner.probe.window(item.handle),'wrapperHwnd':item.handle,
+                'controlId':item.control_id(),'label':item.window_text().replace('&','').strip()} for item in ready_buttons]
+            try:require_unsaved_dialog_action({'dialog':native_dialog,'buttons':configuration,
+                'selectedHwnd':buttons[0].handle,'title':dialog.window_text(),'promptText':texts},expected)
+            except AssertionError:note(stageOutcomeKnown=1,stagePassed=0);raise
+            note(stageCode=9, stageOutcomeKnown=1, stagePassed=1)
             observed.update(dialog=dialog, button=buttons[0])
             return True
-        until(ready, timeout=20, pump=lambda seconds: self.page.wait_for_timeout(seconds*1000))
+        try:
+            until(ready, timeout=20, pump=lambda seconds: self.page.wait_for_timeout(seconds*1000))
+        except BaseException:
+            try:
+                if diagnostic is not None:
+                    self.owner._record('unsaved-dialog-failure-numeric', diagnostic)
+            except BaseException:
+                pass
+            raise
         dialog = observed['dialog']; hwnd = dialog.handle
-        self.click_dialog_button(dialog, observed['button'], expected_control_id=expected['controlId'],
+        self.click_dialog_button(dialog, observed['button'], expected_source_logical_id=expected['sourceDefinedLogicalId'],
                                  expected_label=expected['label'], expected_title=expected['title'],
                                  expected_prompt=expected['promptText'])
         until(lambda: not self.owner.probe.user.IsWindow(hwnd)
@@ -412,27 +629,38 @@ class BoundDocumentWindow:
         self.finish_dialog(hwnd)
 
     def wait_closed(self):
+        import time
         from driver import until
-        until(lambda: not self.owner.probe.user.IsWindow(self.hwnd) and self.page.is_closed(), timeout=30)
+        deadline = time.monotonic() + 30
+        def remaining():
+            seconds = deadline - time.monotonic()
+            if seconds <= 0:
+                raise AssertionError('Owned document close exceeded its original 30-second budget')
+            return seconds
+        # is_closed() reads Playwright's cached state. A native Alt-F4 close
+        # needs the dispatcher to deliver its event; time.sleep cannot do that.
+        if not self.page.is_closed():
+            self.page.wait_for_event('close', timeout=remaining() * 1000)
+        until(lambda: not self.owner.probe.user.IsWindow(self.hwnd) and self.page.is_closed(),
+              timeout=remaining())
+        remaining()  # A late event or native read cannot qualify after the deadline.
 
     def save_existing(self, path):
-        from driver import until
-        from playwright.sync_api import expect
+        from driver import until, wait_native_status
         self.menu('file:save')
-        expect(self.page.locator('#sb-message')).to_contain_text('저장 완료', timeout=30000)
+        wait_native_status(self.page,'saved',timeout=30000)
         self.page.wait_for_function('!document.title.startsWith("• ")', timeout=30000)
         until(path.is_file)
         return path
 
     def save_first(self, path, *, cancel=False):
-        from driver import until
-        from playwright.sync_api import expect
+        from driver import until, wait_native_status
         self.menu('file:save')
         self.picker(path, cancel=cancel)
         if cancel:
             # Picker disappearance alone is not bridge-lock-release success.
             return None
-        expect(self.page.locator('#sb-message')).to_contain_text('저장 완료', timeout=30000)
+        wait_native_status(self.page,'saved',timeout=30000)
         self.page.wait_for_function('!document.title.startsWith("• ")', timeout=30000)
         until(path.is_file)
         return path

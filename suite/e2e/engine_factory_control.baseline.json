@@ -1,0 +1,84 @@
+{
+  "factoryContract": {
+    "frozenFileSha256": "1840b6ac1637a9164ec33f1adcc651bc0ffd094ae0ac3bb5fff6af1887ba90d9",
+    "frozenMethodAstSha256": "c63e586b31c714d8fb765ed6f608254571326100083d5c2a846cb1585ed8a482",
+    "initializedFactoryNoInitNew": 1,
+    "manualPropertyClone": 0,
+    "originalMethodAstSha256": "c63e586b31c714d8fb765ed6f608254571326100083d5c2a846cb1585ed8a482",
+    "propertyCount": 7,
+    "propsAstSha256": "dff89d3011579185f4c1922f129c725942f46c2bcac8423c4af965ca06753088",
+    "rpcAstSha256": "7e2f91c4a8b3d91f7f9b776abf83a6f6b8ecd55e61a8a8815f677a91f9195d95",
+    "sourceFile": "suite/e2e/engine_smoke.py",
+    "sourceFirstLine": 160,
+    "sourceLastLine": 177
+  },
+  "offlineGit": 1,
+  "ownerContract": {
+    "adaptedAstSha256": "8ed65bd3643ed7400d4a2e151b981429d47fb079ea4639f1efdca55a00b72e91",
+    "frozenFileSha256": "9502cc26b3085d0dd85ba6a76c60d522633e32e56148034d2d607529ad469770",
+    "onlySnapshotLabelChanged": 1,
+    "originalAstSha256": "df8e807881740cfeda899460296f57f96a666095c1d93965c92f5428be9fafd6",
+    "sourceFile": "suite/e2e/engine_service_init_diagnostic.py",
+    "sourceFirstLine": 207,
+    "sourceLastLine": 219
+  },
+  "remoteRequests": 0,
+  "repositoryWrites": 0,
+  "runtimeInvocations": 0,
+  "schemaVersion": 1,
+  "sourceCommit": "68fdf1497bb9b4bdbcd52facc9ffb0a53cb6a634",
+  "sourceFiles": {
+    "suite/e2e/base_read_lifetime.py": {
+      "bytes": 5398,
+      "sha256": "3b315ac021e127c11e11282b212a3ffadced86247ec9a7998626d92d0bbe3fa4"
+    },
+    "suite/e2e/calc_early_cleanup.py": {
+      "bytes": 20838,
+      "sha256": "a3432eecb82a24064dfcee8214bac38b5399d930d6a9376e42364680a9af0c38"
+    },
+    "suite/e2e/calc_failure_actor.py": {
+      "bytes": 16107,
+      "sha256": "5e6773b0bb872c5384ebf1abc070f174ec90af3ed0ea26e2d11f343f2ce0dccb"
+    },
+    "suite/e2e/engine_service_init_diagnostic.py": {
+      "bytes": 31364,
+      "sha256": "3dc6bf0ce382839ef0641ee3289b8581f399333f6feb4bc69b938d5a77334171"
+    },
+    "suite/e2e/engine_smoke.py": {
+      "bytes": 45838,
+      "sha256": "904a847835bb8c779b0233521572c3ba110a60e93a37de00b502b07cb0f0f7bd"
+    },
+    "suite/e2e/fixture_desktop_lifetime.py": {
+      "bytes": 4619,
+      "sha256": "ea9a90dd7ceb0cc9d5aa5ef475e0fbd5ac0ff31acd2879539c7a981dce0b994a"
+    },
+    "suite/e2e/native_cleanup_receipt.py": {
+      "bytes": 9011,
+      "sha256": "83e75a9f7d566fb7f53864ed6d0c25a6f40ead31c00915a419e3b68a3524a946"
+    },
+    "suite/scripts/engine-branding-control.py": {
+      "bytes": 23314,
+      "sha256": "32b242469f1fb3e2df8b315b5cb15c61ff6cec01a9e39ed25af91ef480f34f05"
+    },
+    "suite/source_contracts.py": {
+      "bytes": 8599,
+      "sha256": "50883dc6f9f0161ee6ba063a7b90b102dfb05ba8754769d2af686ea95f286908"
+    },
+    "suite/worker/dispatch.py": {
+      "bytes": 4765,
+      "sha256": "d85e61d3377797063254b7ba2d982d87332495bb958377e886a5059b0184db94"
+    },
+    "suite/worker/native.py": {
+      "bytes": 41828,
+      "sha256": "8a23aea3f054895f65eec1c9ad32b0faeb57917e9f4113ecbf55574a706afc05"
+    },
+    "suite/worker/native_windows.py": {
+      "bytes": 18756,
+      "sha256": "046f3018d1bdd4e1efb12a823f17fc128ebe6ddce19509d3e9c066975c5f519c"
+    },
+    "suite/worker/session.py": {
+      "bytes": 13051,
+      "sha256": "e2ac1b0ee0c8ed7e434559f054aa9076e938955c0b38dbdc5fc8df28129e5f43"
+    }
+  }
+}

@@ -75,8 +75,8 @@
     },
     {
       "file": "apps/studio-host/index.html",
-      "old": "          <div class=\"md-item\" data-cmd=\"file:about\"><span class=\"md-icon icon-help\"></span><span class=\"md-label\">제품 정보</span></div>",
-      "new": "          <div class=\"md-item\" data-cmd=\"file:check-update\"><span class=\"md-icon\"></span><span class=\"md-label\">Store 업데이트 확인</span></div>\n          <div class=\"md-item active\" data-cmd=\"file:auto-check-update\" role=\"menuitemcheckbox\" aria-checked=\"true\"><span class=\"md-icon\" aria-hidden=\"true\">✓</span><span class=\"md-label\">Store 업데이트 자동 확인</span></div>\n          <div class=\"md-item\" data-cmd=\"file:about\"><span class=\"md-icon icon-help\"></span><span class=\"md-label\">제품 정보</span></div>"
+      "old": "          <div class=\"md-item\" data-cmd=\"file:about\"><span class=\"md-icon icon-help\"></span><span class=\"md-label\" data-i18n=\"command.file.about.label\">제품 정보</span></div>",
+      "new": "          <div class=\"md-item\" data-cmd=\"file:check-update\"><span class=\"md-icon\"></span><span class=\"md-label\" data-i18n=\"hop.menu.checkStoreUpdate\">Store 업데이트 확인</span></div>\n          <div class=\"md-item active\" data-cmd=\"file:auto-check-update\" role=\"menuitemcheckbox\" aria-checked=\"true\"><span class=\"md-icon\" aria-hidden=\"true\">✓</span><span class=\"md-label\" data-i18n=\"hop.menu.autoCheckStoreUpdate\">Store 업데이트 자동 확인</span></div>\n          <div class=\"md-item\" data-cmd=\"file:about\"><span class=\"md-icon icon-help\"></span><span class=\"md-label\" data-i18n=\"command.file.about.label\">제품 정보</span></div>"
     },
     {
       "file": "apps/studio-host/src/main.ts",

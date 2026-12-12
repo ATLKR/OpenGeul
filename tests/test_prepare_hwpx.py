@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'scripts'))
 import prepare_hwpx
 import hwpx_persistence_verification
+REAL_REPLACE=prepare_hwpx.replace
 
 
 def load_driver():
@@ -346,6 +347,64 @@ class StoredLineOriginPreparationTests(unittest.TestCase):
     def sha(path):
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
+    def test_native_save_recheck_keeps_the_current_localized_parse_arguments(self):
+        state=self.source/'apps/desktop/src-tauri/src/state.rs'
+        state.write_text('''use crate::pending_open::PendingOpenPaths;
+        let bytes = std::fs::read(&staged_path).map_err(|e| {
+        let core = editable_core_from_bytes(
+            &bytes,
+            crate::ui_text::text("save.verifyFailed"),
+            crate::ui_text::text("save.convertFailed"),
+        )?;
+        session.finish_hwp_save(target_path, &bytes, Some(core))?;
+        let staged_path = dir.path().join("save.tmp");
+        let target_path = dir.path().join("saved.hwp");
+''')
+        def native_only(path,old,new,count=1):
+            if path==state:REAL_REPLACE(path,old,new,count)
+        with patch.object(prepare_hwpx,'replace',side_effect=native_only):prepare_hwpx.patch(self.source)
+        text=state.read_text()
+        self.assertIn('crate::ui_text::text("save.verifyFailed")',text)
+        self.assertIn('crate::ui_text::text("save.convertFailed")',text)
+        self.assertLess(text.index('editable_core_from_bytes('),text.index('opengeul_hwpx::run_hwp_save_parse_hook()'))
+        self.assertLess(text.index('session.check_external_modification_for_path(&target_path)?;'),text.index('session.finish_hwp_save('))
+
+    def test_format_selection_keeps_localized_dialog_labels_and_consent_buttons(self):
+        bridge=self.source/'apps/studio-host/src/core/tauri-bridge.ts'
+        # Fixed HOP 0.5.6 API excerpts: the localization calls are source input,
+        # while the existing document-operation wrapper remains the owner.
+        bridge.write_text("""    if (this.sourceFormat === 'hwpx') {
+      throw new Error(t('hop.save.hwpxInPlace'));
+    }
+    return this.saveHwpThroughStaging(docId, null);
+    const targetPath = await this.selectSavePath(this.suggestedHwpName(), t('hop.save.filterHwp'), ['hwp']);
+    if (!targetPath) return null;
+    if (this.requiresPasswordForSave) {
+      const { message } = await import('@tauri-apps/plugin-dialog');
+      const saveWithoutPassword = t('dialog.saveAs.plaintextButton.text');
+      const choice = await message(t('hop.save.withoutPasswordPrompt'), {
+        title: saveWithoutPassword, kind: 'warning',
+        buttons: { ok: saveWithoutPassword, cancel: t('hop.common.cancel') },
+      });
+      if (choice !== saveWithoutPassword && choice !== 'Ok') return null;
+    }
+    return this.saveHwpThroughStaging(docId, this.withExtension(targetPath, 'hwp'));
+  private async saveHwpThroughStaging(
+  private async confirmExternalOverwriteIfNeeded(
+""")
+        def format_only(path,old,new,count=1):
+            keys=("t('hop.save.hwpxInPlace')","t('hop.save.filterHwp')","t('hop.save.withoutPasswordPrompt')","return this.saveHwpThroughStaging(docId, this.withExtension")
+            if path==bridge and any(key in old for key in keys):REAL_REPLACE(path,old,new,count)
+        with patch.object(prepare_hwpx,'replace',side_effect=format_only):prepare_hwpx.patch(self.source)
+        text=bridge.read_text()
+        self.assertIn("t('hop.save.filterHwp').replace(/\\bHWP\\b/g, format.toUpperCase())",text)
+        self.assertIn("t('hop.save.withoutPasswordPrompt').replace(/\\bHWP\\b/g, target.format.toUpperCase())",text)
+        self.assertIn("buttons: { ok: saveWithoutPassword, cancel: t('hop.common.cancel') }",text)
+        self.assertIn("choice !== saveWithoutPassword && choice !== 'Ok'",text)
+        self.assertIn('extensions: [format]',text)
+        self.assertIn('this.saveHwpThroughStaging(docId, target.path, target.format)',text)
+
+
     def test_unreviewed_stored_source_cannot_publish_hwpx_completion_ledger(self):
         self.stored.side_effect = ValueError('Unreviewed stored line source')
         with self.assertRaisesRegex(ValueError, 'Unreviewed stored line source'):
@@ -468,6 +527,33 @@ class StoredLineOriginPreparationTests(unittest.TestCase):
         self.assertEqual(self.observed, ['menu-final', 'stored-final'])
         self.stored.assert_called_once_with(self.source)
 
+
+
+
+class CurrentNativeCloseSourceTests(unittest.TestCase):
+    def test_localized_close_failure_keeps_the_document_session_until_native_acceptance(self):
+        with tempfile.TemporaryDirectory() as folder:
+            host=Path(folder)/'host';native=Path(folder)/'native'
+            (host/'src/core').mkdir(parents=True);native.mkdir()
+            bridge=host/'src/core/tauri-bridge.ts'
+            bridge.write_text("""await this.invoke<void>('destroy_current_window');
+      const canClose = await this.confirmReadyForDocumentReplacement();
+      if (canClose) await this.releaseCurrentNativeDocument();
+      return canClose;
+""")
+            (host/'src/core/tauri-bridge.test.ts').write_text("    if (accept) expect(invokeMock).toHaveBeenCalledWith('close_document', { docId: 'doc-1' });\n    else {")
+            commands=native/'commands.rs'
+            commands.write_text('''pub fn destroy_current_window(window: WebviewWindow) -> Result<(), String> {
+    window
+        .destroy()
+        .map_err(|e| crate::ui_text::text_with("window.closeFailed", &[&e]))
+}''')
+            prepare_hwpx.patch_close_session_acceptance(host,native)
+            text=commands.read_text()
+            self.assertIn('crate::ui_text::text_with("window.closeFailed", &[&e])',text)
+            self.assertIn('crate::ui_text::text("session.lockFailed")',text)
+            self.assertLess(text.index('.destroy()'),text.index('sessions.close_document(&doc_id)'))
+            self.assertIn("'destroy_current_window', { docId: this.docId }",bridge.read_text())
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "version": "0.2.0-dev",
+  "architecture": "x64",
+  "shellRuntime": {
+    "name": ".NET Windows Desktop",
+    "version": "10.0.15",
+    "sourceUrl": "https://github.com/dotnet/runtime/tree/v10.0.15",
+    "desktopSourceUrl": "https://github.com/dotnet/winforms/tree/v10.0.15"
+  },
+  "runtime": {
+    "name": "LibreOffice",
+    "version": "26.8.2.2",
+    "format": "source-built-zip",
+    "url": "https://api.github.com/repos/ATLKR/OpenGeul/actions/artifacts/16412121536/zip",
+    "size": 422408456,
+    "sha256": "da0b14ceeb93d7e89036fce82d35068a3441e0004ffbe04153087f44bb00226b",
+    "sourceUrl": "https://download.documentfoundation.org/libreoffice/src/26.8.2/libreoffice-26.8.2.2.tar.xz",
+    "sourceSha256": "f0012302d9cc70955bd55890d3aaccf6c55677c4a6a46e1003f996b1b0dae8e7",
+    "sourceCoreCommit": "9dea406ab7695df6325b11b0e19fdca8db4b7276",
+    "sourceBuild": {
+      "receiptSha256": "103ffa4af74a0f94230169888ddfa6f747151b514a259a2f48372ddb41773082",
+      "sourceCommit": "23e27dd298a7e29d7da31b224a3ddef256b7aafd",
+      "sourceTree": "f78a89b2c3c2ec22f5a4824aa1b65c3491732c59",
+      "runId": 48514552553,
+      "artifactId": 16412121536,
+      "artifactSha256": "4f56ef49e7811ea3d65fac87f6bbce3f0a9d78cc4a18bb707d5b325ad8ca5a2b",
+      "artifactSize": 422727772,
+      "patchManifestSha256": "37fba766084127e2fdf2f51c3108290a39ddfdaa895af03c68d3cfc8b35d2020",
+      "driverSha256": "db559c8a7c5e461df8765f04b5b096a6805760a8aa2ce5f14e1b729618612278",
+      "nativeTargetsSha256": "ba8d627adefb2dfe90e048546f6f55d54c8e739d0f4f21afbe8a556af54768bc"
+    }
+  },
+  "hwp": {
+    "version": "1.1.4",
+    "sourceCommit": "131ccbf3ac10a82e1d6785b4c906fb836b912e73",
+    "url": "https://github.com/ATLKR/OpenGeul/releases/download/v1.1.4/OpenGeul_1.1.4_windows-x64_unsigned-portable.zip",
+    "size": 33362247,
+    "sha256": "6bda733fba96ae692c504630eceb1113f5f11f7cac9208158531960e5d822764",
+    "sourceUrl": "https://github.com/ATLKR/OpenGeul/tree/131ccbf3ac10a82e1d6785b4c906fb836b912e73",
+    "provenanceUrl": "https://github.com/ATLKR/OpenGeul/releases/download/v1.1.4/provenance-x64.json"
+  }
+}

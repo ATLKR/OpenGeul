@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "file": "driver.py",
+  "beforeBytes": 44994,
+  "beforeSha256": "e2a485b528463ab661f89bc46fa0830218a05970fc4a4e36e1229526674c334b",
+  "afterBytes": 45011,
+  "afterSha256": "7d68ae42b9cbb53a5377ef79e506bba5f884239e9f83072508b269047c5e2b8b",
+  "hunks": [
+    {
+      "afterStart": 91,
+      "beforeLines": [
+        "                self.browser=self.pw.chromium.connect_over_cdp(endpoint)\n"
+      ],
+      "afterLines": [
+        "                self.browser=self.pw.chromium.connect_over_cdp(endpoint,no_defaults=True)\n"
+      ]
+    }
+  ]
+}

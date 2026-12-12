@@ -1,5 +1,5 @@
 """Synthetic-only transport must reject unsafe, mismatched or incomplete originals."""
-import hashlib,importlib.util,json,os,struct
+import copy,hashlib,importlib.util,json,os,struct
 from pathlib import Path
 import tempfile,types,unittest
 from unittest.mock import patch
@@ -18,7 +18,7 @@ class SyntheticPrintPdfTests(unittest.TestCase):
   expected=wasm_artifacts.expected();wasm={name:(b'\0asm\1\0\0\0' if name=='rhwp_bg.wasm' else b'synthetic '+name.encode()) for name in wasm_artifacts.FILES}
   wasm['package.json']=json.dumps({'version':expected['upstream']['rhwp']['version']}).encode()
   for name,data in wasm.items():self.put('wasm-input/'+name,data)
-  self.metadata('wasm-input/OPEN_GEUL_WASM.json',{**expected,'artifacts':{name:digest(data) for name,data in wasm.items()},'generator':'wasm-pack 0.14.0 --target web --release --no-opt'})
+  self.metadata('wasm-input/OPEN_GEUL_WASM.json',{**expected,'artifacts':{name:digest(data) for name,data in wasm.items()},'generator':'wasm-pack 0.14.0 --target web --release --no-opt --no-default-features --features console_error_panic_hook,wasm-api'})
   self.put('event.json',json.dumps({'repository':{'private':False,'full_name':'ATLKR/OpenGeul'}}).encode());self.metadata('print-evidence/summary.json',{'tests':8,'failures':0,'skipped':0,'results':[{'name':c,'passed':True} for c in CASES]})
   self.put('print-evidence/junit.xml',('<testsuite name="virtual-print" tests="8" failures="0" skipped="0">'+''.join('<testcase name="'+c+'" />' for c in CASES)+'</testsuite>').encode())
   for case in CASES:
@@ -70,6 +70,14 @@ class SyntheticPrintPdfTests(unittest.TestCase):
   self.put('wasm-input/rhwp.js',b'changed engine');self.rejected()
  def test_wasm_upstream_pin_must_match_checked_out_source(self):
   name='wasm-input/OPEN_GEUL_WASM.json';d=json.loads((self.root/name).read_bytes());d['namespaceHelper']='c'*64;self.metadata(name,d);self.rejected()
+ def test_wasm_svg_preparation_pin_cannot_be_missing_or_changed(self):
+  name='wasm-input/OPEN_GEUL_WASM.json';original=json.loads((self.root/name).read_bytes())
+  for damage in ('missing','changed'):
+   with self.subTest(damage=damage):
+    value=copy.deepcopy(original)
+    if damage=='missing':value.pop('pdfSearchTextPatcher',None)
+    else:value['pdfSearchTextPatcher']='c'*64
+    self.metadata(name,value);self.rejected()
  def test_generated_fixture_bytes_must_match_preservation_and_runtime(self):
   self.put(FIXTURE['table-0'],b'changed user document');self.rejected()
  def test_source_preservation_must_confirm_unchanged(self):

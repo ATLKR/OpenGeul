@@ -1,7 +1,11 @@
 import importlib.util
+import io
 import json
 from pathlib import Path
+import subprocess
 import sys,tempfile,unittest
+from unittest import mock
+import zipfile
 class EvidenceTests(unittest.TestCase):
     def setUp(self):
         path=Path(__file__).resolve().parents[1]/'evidence.py'
@@ -48,6 +52,79 @@ class EvidenceTests(unittest.TestCase):
     def test_failure_result_is_preserved_not_rewritten(self):
         data=(self.src/'results.json').read_bytes();self.p.pack(self.src,self.dest,'failure')
         self.assertEqual((self.dest/'results.json').read_bytes(),data)
+    def test_pack_entry_omits_invalid_traces_and_preserves_failed_metadata(self):
+        payload=b'owned synthetic trace event'
+        buffer=io.BytesIO()
+        with zipfile.ZipFile(buffer,'w') as archive:archive.writestr('events.json',payload)
+        valid=buffer.getvalue();corrupt=bytearray(valid);corrupt[valid.index(payload)]^=1
+        for label,trace in (('truncated',valid[:-10]),('nonzip',b'not a ZIP'),('crc',bytes(corrupt))):
+            with self.subTest(trace=label):
+                original=b'{"success":false,"tests":[{"test":"suite.synthetic","status":"failed"}]}'
+                junit=b'<testsuite tests="1" failures="1"><testcase name="synthetic"><failure/></testcase></testsuite>'
+                self.put('results.json',original);self.put('junit.xml',junit);self.put('synthetic/trace.zip',trace)
+                target=self.root/('bounded-'+label)
+                result=subprocess.run([sys.executable,str(Path(self.p.__file__)),'pack',str(self.src),str(target),'--status','failure'],
+                                      capture_output=True,text=True)
+                self.assertTrue((target/'evidence-index.json').is_file(),result.stderr)
+                self.assertEqual(result.returncode,0,result.stderr)
+                report=json.loads((target/'evidence-index.json').read_bytes())
+                self.assertEqual(report['status'],'failure');self.assertEqual(report['limitBytes'],12*1024*1024)
+                self.assertEqual((target/'results.json').read_bytes(),original)
+                self.assertEqual((target/'junit.xml').read_bytes(),junit)
+                self.assertEqual([row['path'] for row in report['copied']],['junit.xml','results.json'])
+                self.assertEqual(report['omitted'],[{'path':'synthetic/trace.zip','bytes':len(trace),
+                    'reason':'trace has unreviewed or excessive content'}])
+                self.assertEqual(report['omittedCount'],1);self.assertFalse((target/'synthetic/trace.zip').exists())
+                self.assertLessEqual(self.p.measure([target],report['limitBytes']),12*1024*1024)
+                self.assertEqual((self.src/'results.json').read_bytes(),original)
+                self.assertEqual((self.src/'junit.xml').read_bytes(),junit)
+                self.assertEqual((self.src/'synthetic/trace.zip').read_bytes(),trace)
+    def test_valid_trace_is_still_copied(self):
+        buffer=io.BytesIO()
+        with zipfile.ZipFile(buffer,'w') as archive:archive.writestr('events.json',b'owned synthetic event')
+        trace=buffer.getvalue();self.put('synthetic/trace.zip',trace)
+        report=self.p.pack(self.src,self.dest,'failure')
+        self.assertEqual((self.dest/'synthetic/trace.zip').read_bytes(),trace)
+        self.assertEqual(report['omittedCount'],0)
+    def test_trace_content_and_resource_limits_still_reject(self):
+        cases=[(suffix,[('resource'+suffix,b'owned synthetic bytes')]) for suffix in ('.ttf','.pfx','.pem','.key')]
+        cases.extend([('font-magic',[('resource.bin',b'wOFFsynthetic')]),
+                      ('members',[(str(i)+'.txt',b'x') for i in range(2001)]),
+                      ('decoded-size',[('events.json',b'x'*(32*1024*1024+1))])])
+        for label,members in cases:
+            with self.subTest(policy=label):
+                path=self.src/'trace.zip'
+                with zipfile.ZipFile(path,'w',compression=zipfile.ZIP_DEFLATED) as archive:
+                    for name,data in members:archive.writestr(name,data)
+                self.assertFalse(self.p.safe_trace(path))
+                target=self.root/('bounded-'+label)
+                report=self.p.pack(self.src,target,'failure')
+                self.assertEqual(report['omittedCount'],1);self.assertFalse((target/'trace.zip').exists())
+                self.assertEqual(report['omitted'][0]['reason'],'trace has unreviewed or excessive content')
+        self.put('other.zip',b'not a ZIP')
+        self.assertFalse(self.p.safe_trace(self.src/'other.zip'))
+    def test_noncorruption_errors_still_abort_pack_at_archive_open_and_read(self):
+        self.put('trace.zip',b'owned synthetic placeholder')
+        for boundary in ('open','read'):
+            for kind in (FileNotFoundError,PermissionError,OSError,KeyboardInterrupt,SystemExit,ValueError):
+                with self.subTest(boundary=boundary,error=kind.__name__):
+                    error=kind('synthetic')
+                    with mock.patch.object(self.p.zipfile,'ZipFile') as constructor:
+                        if boundary=='open':constructor.side_effect=error
+                        else:
+                            archive=constructor.return_value.__enter__.return_value
+                            archive.infolist.return_value=[zipfile.ZipInfo('events.json')]
+                            archive.open.return_value.__enter__.return_value.read.side_effect=error
+                        with self.assertRaises(kind) as caught:self.p.pack(self.src,self.dest,'failure')
+                    self.assertIs(caught.exception,error)
+                    self.assertFalse(self.dest.exists());self.assertEqual(list(self.root.glob('.ci-evidence-*')),[])
+    def test_trace_removed_before_archive_open_is_not_reported_as_corruption(self):
+        self.put('trace.zip',b'owned synthetic placeholder');original=self.p.zipfile.ZipFile
+        def removed(path):
+            path.unlink();return original(path)
+        with mock.patch.object(self.p.zipfile,'ZipFile',side_effect=removed):
+            with self.assertRaises(FileNotFoundError):self.p.pack(self.src,self.dest,'failure')
+        self.assertFalse(self.dest.exists());self.assertEqual(list(self.root.glob('.ci-evidence-*')),[])
     def test_independent_mcp_receipt_survives_failed_gui_diagnostics_cap(self):
         producer=(Path(__file__).resolve().parents[2]/'e2e/mcp_worker.py').read_text()
         self.assertIn("args.out/'mcp-result.json'",producer)

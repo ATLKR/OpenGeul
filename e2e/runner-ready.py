@@ -9,9 +9,11 @@ import ntpath
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 
 MAX_WINDOWS = 64
@@ -42,6 +44,319 @@ def text(value, limit=256):
 
 def bounded(value, limit=256):
     return ''.join(c if ord(c) >= 32 else ' ' for c in str(value or ''))[:limit]
+
+
+class _FocusStartupInfo(ctypes.Structure):
+    # Win64 STARTUPINFOW. All other storage is opaque and never dereferenced.
+    _fields_ = [('cb', ctypes.c_uint32), ('_opaque0', ctypes.c_void_p * 3),
+                ('_opaque1', ctypes.c_uint32 * 7), ('dwFlags', ctypes.c_uint32),
+                ('wShowWindow', ctypes.c_uint16), ('_opaque2', ctypes.c_uint16),
+                ('_opaque3', ctypes.c_void_p * 4)]
+
+
+def focus_foreground_category(foreground, owned, baseline):
+    if foreground == 0: return 0
+    if foreground == owned: return 1
+    if baseline is not None and foreground == baseline: return 2
+    return 3
+
+
+def focus_observation_empty():
+    return {'schemaVersion': 1, 'knownMask': 0, 'errorCode': 2, 'windowFlags': 0,
+            'startfUseShowWindow': -1, 'wShowWindow': -1, 'beforeForeground': 3, 'afterForeground': 3}
+
+
+def focus_visibility_observation(owned, foreground, baseline, deadline, *, clock=None):
+    """Optional metadata on the caller's already owned helper; no qualification."""
+    record = focus_observation_empty()
+    class BudgetExpired(Exception): pass
+    try:
+        record['beforeForeground'] = focus_foreground_category(foreground, owned, baseline)
+        record['knownMask'] = 16
+        clock = time.monotonic if clock is None else clock
+        end = min(deadline, clock() + 5)
+        def call(function, *args):
+            if clock() >= end: raise BudgetExpired()
+            value = function(*args)
+            if clock() >= end: raise BudgetExpired()
+            return value
+        if clock() >= end: raise BudgetExpired()
+        if not (ctypes.sizeof(ctypes.c_void_p) == 8 and ctypes.sizeof(_FocusStartupInfo) == 104
+                and _FocusStartupInfo.dwFlags.offset == 60 and _FocusStartupInfo.wShowWindow.offset == 64):
+            return record
+        # Independent WinDLL wrappers preserve the original probe's declarations.
+        user = ctypes.WinDLL('user32', use_last_error=True)
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        functions = [user.IsWindowVisible, user.IsIconic, user.IsWindowEnabled]
+        for function in functions:
+            function.argtypes = [ctypes.c_void_p]; function.restype = ctypes.c_int32
+        kernel.GetStartupInfoW.argtypes = [ctypes.POINTER(_FocusStartupInfo)]
+        kernel.GetStartupInfoW.restype = None
+        for index, function in enumerate(functions):
+            record['errorCode'] = index + 3
+            value = call(function, owned)
+            if value: record['windowFlags'] |= 1 << index
+            record['knownMask'] |= 1 << index
+        record['errorCode'] = 6
+        startup = _FocusStartupInfo(cb=ctypes.sizeof(_FocusStartupInfo))
+        call(kernel.GetStartupInfoW, ctypes.byref(startup))
+        record['startfUseShowWindow'] = int(bool(startup.dwFlags & 1))  # STARTF_USESHOWWINDOW only.
+        record['wShowWindow'] = int(startup.wShowWindow)
+        record['knownMask'] |= 8
+        record['errorCode'] = 0
+    except BudgetExpired:
+        record['errorCode'] = 1
+    except Exception:
+        pass  # Optional metadata never replaces the original failure or result.
+    return record
+
+
+class _FocusGuiInfo(ctypes.Structure):
+    _fields_ = [('cbSize', ctypes.c_uint32), ('flags', ctypes.c_uint32),
+                ('hwndActive', ctypes.c_void_p), ('hwndFocus', ctypes.c_void_p),
+                ('hwndCapture', ctypes.c_void_p), ('hwndMenuOwner', ctypes.c_void_p),
+                ('hwndMoveSize', ctypes.c_void_p), ('hwndCaret', ctypes.c_void_p),
+                ('_caretRectangle', ctypes.c_int32 * 4)]
+
+
+def focus_owner_observation_empty():
+    return dict(schemaVersion=1, knownMask=0, errorCode=2, currentPid=0, currentTid=0,
+        windowPid=0, windowTid=0, ownerMatches=-1, guiFlags=0, focusCode=0,
+        capturePresent=-1, menuPresent=-1, moveSizePresent=-1, generationQualified=0)
+
+
+def focus_owner_input_observation(owned, expected_pid, expected_tid, deadline, *, clock=None):
+    """Supplemental own-thread state, never authority for a new input action."""
+    record = focus_owner_observation_empty()
+    class BudgetExpired(Exception): pass
+    try:
+        clock = time.monotonic if clock is None else clock
+        end = min(deadline, clock() + 5)
+        def call(function, *args):
+            if clock() >= end: raise BudgetExpired()
+            value = function(*args)
+            if clock() >= end: raise BudgetExpired()
+            return value
+        if clock() >= end: raise BudgetExpired()
+        if (ctypes.sizeof(ctypes.c_void_p) != 8 or ctypes.sizeof(_FocusGuiInfo) != 72
+            or type(owned) is not int or not 0 < owned < 2**64
+            or any(type(v) is not int or not 0 < v < 2**32 for v in (expected_pid, expected_tid))):
+            return record
+        user = ctypes.WinDLL('user32', use_last_error=True)
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        for function in (kernel.GetCurrentProcessId, kernel.GetCurrentThreadId):
+            function.argtypes = []; function.restype = ctypes.c_uint32
+        user.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        user.GetWindowThreadProcessId.restype = ctypes.c_uint32
+        user.GetGUIThreadInfo.argtypes = [ctypes.c_uint32, ctypes.POINTER(_FocusGuiInfo)]
+        user.GetGUIThreadInfo.restype = ctypes.c_int32
+        record['errorCode'] = 3
+        record['currentPid'] = int(call(kernel.GetCurrentProcessId)); record['knownMask'] |= 1
+        record['errorCode'] = 4
+        record['currentTid'] = int(call(kernel.GetCurrentThreadId)); record['knownMask'] |= 2
+        record['errorCode'] = 5
+        owner = ctypes.c_uint32()
+        record['windowTid'] = int(call(user.GetWindowThreadProcessId, owned, ctypes.byref(owner)))
+        record['windowPid'] = int(owner.value); record['knownMask'] |= 4
+        record['ownerMatches'] = int(record['currentPid'] == record['windowPid'] == expected_pid
+            and record['currentTid'] == record['windowTid'] == expected_tid)
+        if not record['ownerMatches']:
+            record['errorCode'] = 7
+            return record
+        record['errorCode'] = 6
+        gui = _FocusGuiInfo(cbSize=ctypes.sizeof(_FocusGuiInfo))
+        if not call(user.GetGUIThreadInfo, expected_tid, ctypes.byref(gui)): return record
+        record.update(guiFlags=int(gui.flags) & 0x1e,
+            focusCode=1 if gui.hwndFocus == owned else 2 if not gui.hwndFocus else 3,
+            capturePresent=int(bool(gui.hwndCapture)), menuPresent=int(bool(gui.hwndMenuOwner)),
+            moveSizePresent=int(bool(gui.hwndMoveSize)))
+        record['knownMask'] |= 8; record['errorCode'] = 0
+    except BudgetExpired:
+        record['errorCode'] = 1
+    except Exception:
+        pass  # No exception text, foreign UI queries or primary-result changes.
+    return record
+
+
+def focus_desktop_input_observation_empty():
+    return dict(schemaVersion=1, sessions=[-1]*3, sessionKnownMask=0,
+        sessionMatchKnownMask=0, sessionMatchMask=0, desktopReadKnownMask=0,
+        desktopReceivingInputMask=0, inputDesktopOpened=-1,
+        inputDesktopReceivingInput=-1, inputDesktopStillInput=-1, inputHandleClosed=-1,
+        identityStable=-1, driftObserved=0, expired=0, sessionErrors=[-1]*3,
+        desktopErrors=[-1]*6, inputErrors=[-1]*4, identityErrors=[-1]*4,
+        generationQualified=0, policyQualified=0, acceptanceEligible=0, observationAtomic=False)
+
+
+def focus_desktop_input_observation(owned, expected_pid, expected_tid, foreground, deadline, *, clock=None):
+    """Numeric role observations only; UOI_IO is not desktop identity or foreground permission."""
+    record = focus_desktop_input_observation_empty(); input_handle = None
+    class BudgetExpired(Exception): pass
+    try:
+        clock = time.monotonic if clock is None else clock
+        end = min(deadline, clock() + 1)
+        def check():
+            if clock() >= end: raise BudgetExpired()
+        def error():
+            try:
+                value = ctypes.get_last_error()
+                return value if type(value) is int and 0 <= value < 2**32 else -1
+            except Exception: return -1
+        def read(function, *args):
+            check(); value = function(*args)
+            code = 0 if value else error()
+            check(); return value, code
+        check()
+        if (ctypes.sizeof(ctypes.c_void_p) != 8 or ctypes.sizeof(ctypes.c_int32) != 4
+                or type(owned) is not int or not 0 < owned < 2**64
+                or type(foreground) is not int or not 0 <= foreground < 2**64
+                or any(type(v) is not int or not 0 < v < 2**32 for v in (expected_pid, expected_tid))):
+            return record
+        user = ctypes.WinDLL('user32', use_last_error=True)
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        for name, args, result in (
+                ('GetForegroundWindow', [], ctypes.c_void_p),
+                ('IsWindow', [ctypes.c_void_p], ctypes.c_int32),
+                ('GetWindowThreadProcessId', [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)], ctypes.c_uint32),
+                ('GetThreadDesktop', [ctypes.c_uint32], ctypes.c_void_p),
+                ('OpenInputDesktop', [ctypes.c_uint32, ctypes.c_int32, ctypes.c_uint32], ctypes.c_void_p),
+                ('GetUserObjectInformationW', [ctypes.c_void_p, ctypes.c_int32, ctypes.c_void_p,
+                    ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)], ctypes.c_int32),
+                ('CloseDesktop', [ctypes.c_void_p], ctypes.c_int32)):
+            function = getattr(user, name); function.argtypes = args; function.restype = result
+        for name in ('GetCurrentProcessId', 'GetCurrentThreadId'):
+            function = getattr(kernel, name); function.argtypes = []; function.restype = ctypes.c_uint32
+        kernel.ProcessIdToSessionId.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+        kernel.ProcessIdToSessionId.restype = ctypes.c_int32
+        def drift(): record.update(identityStable=0, driftObserved=1)
+        def window(hwnd, slot):
+            if not read(user.IsWindow, hwnd)[0]: drift(); return None
+            pid = ctypes.c_uint32()
+            tid, code = read(user.GetWindowThreadProcessId, hwnd, ctypes.byref(pid))
+            record['identityErrors'][slot] = code
+            return (int(pid.value), int(tid)) if pid.value and tid else None
+        def identities(slot):
+            pid = int(read(kernel.GetCurrentProcessId)[0]); tid = int(read(kernel.GetCurrentThreadId)[0])
+            if not pid or not tid: return None
+            if (pid, tid) != (expected_pid, expected_tid): drift(); return None
+            if int(read(user.GetForegroundWindow)[0] or 0) != foreground: drift(); return None
+            owner = window(owned, slot)
+            if owner is None: return None
+            if owner != (expected_pid, expected_tid): drift(); return None
+            active = window(foreground, slot+1) if foreground else None
+            if foreground and active is None: return None
+            return ((pid, tid), owner, active)
+        before = identities(0)
+        if before is None: return record
+        # Preserve ownership before checking a late API return: finally must not lose this handle.
+        check(); input_handle = user.OpenInputDesktop(0, False, 1)  # DESKTOP_READOBJECTS only.
+        record['inputDesktopOpened'] = int(bool(input_handle))
+        record['inputErrors'][0] = 0 if input_handle else error()
+        check()
+        def input_bit(handle, errors, slot):
+            value = ctypes.c_int32(); needed = ctypes.c_uint32()
+            succeeded, code = read(user.GetUserObjectInformationW, handle, 6,
+                ctypes.byref(value), ctypes.sizeof(value), ctypes.byref(needed))  # UOI_IO; never UOI_NAME.
+            errors[slot] = code
+            return int(bool(value.value)) if succeeded and needed.value == ctypes.sizeof(value) else -1
+        if input_handle:
+            record['inputDesktopReceivingInput'] = input_bit(input_handle, record['inputErrors'], 1)
+        for index, identity in enumerate(before):
+            if identity is None: continue
+            pid, tid = identity; session = ctypes.c_uint32()
+            succeeded, code = read(kernel.ProcessIdToSessionId, pid, ctypes.byref(session))
+            record['sessionErrors'][index] = code
+            if succeeded:
+                record['sessions'][index] = int(session.value); record['sessionKnownMask'] |= 1 << index
+            desktop, code = read(user.GetThreadDesktop, tid)
+            record['desktopErrors'][index] = code
+            if desktop:
+                bit = input_bit(desktop, record['desktopErrors'], index+3)
+                if bit != -1:
+                    record['desktopReadKnownMask'] |= 1 << index
+                    if bit: record['desktopReceivingInputMask'] |= 1 << index
+        if input_handle:
+            record['inputDesktopStillInput'] = input_bit(input_handle, record['inputErrors'], 2)
+        after = identities(2)
+        if after is None: return record
+        if after != before: drift(); return record
+        record['identityStable'] = 1
+        if record['sessionKnownMask'] & 1:
+            for index in (1, 2):
+                if record['sessionKnownMask'] & (1 << index):
+                    record['sessionMatchKnownMask'] |= 1 << index
+                    if record['sessions'][index] == record['sessions'][0]: record['sessionMatchMask'] |= 1 << index
+    except BudgetExpired:
+        record['expired'] = 1
+    except Exception:
+        pass
+    finally:
+        if input_handle:
+            try:
+                closed = user.CloseDesktop(input_handle)
+                record['inputHandleClosed'] = int(bool(closed)); record['inputErrors'][3] = 0 if closed else error()
+            except Exception: record['inputHandleClosed'] = 0
+        if record['identityStable'] != 1:
+            record.update(sessions=[-1]*3, sessionKnownMask=0, sessionMatchKnownMask=0,
+                sessionMatchMask=0, desktopReadKnownMask=0, desktopReceivingInputMask=0,
+                inputDesktopReceivingInput=-1, inputDesktopStillInput=-1)
+    return record
+
+
+class _FocusLastInputInfo(ctypes.Structure):
+    _fields_ = [('cbSize', ctypes.c_uint32), ('dwTime', ctypes.c_uint32)]
+
+
+def foreground_policy_observation_empty():
+    return dict(schemaVersion=1, timeoutMs=-1, inputDeltaMsMod32=-1, knownMask=0,
+        errorCode=2, generationQualified=0, policyQualified=0, observationAtomic=False)
+
+
+def foreground_policy_observation(deadline, *, clock=None):
+    """Read session metadata only; neither atomic nor foreground permission proof."""
+    record = foreground_policy_observation_empty()
+    class BudgetExpired(Exception): pass
+    try:
+        clock = time.monotonic if clock is None else clock
+        end = min(deadline, clock() + 5)
+        def call(function, *args):
+            if clock() >= end: raise BudgetExpired()
+            value = function(*args)
+            if clock() >= end: raise BudgetExpired()
+            return value
+        if clock() >= end: raise BudgetExpired()
+        if (ctypes.sizeof(_FocusLastInputInfo) != 8
+                or _FocusLastInputInfo.dwTime.offset != 4):
+            return record
+        user = ctypes.WinDLL('user32', use_last_error=True)
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        user.SystemParametersInfoW.argtypes = [ctypes.c_uint32, ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32]
+        user.SystemParametersInfoW.restype = ctypes.c_int32
+        user.GetLastInputInfo.argtypes = [ctypes.POINTER(_FocusLastInputInfo)]
+        user.GetLastInputInfo.restype = ctypes.c_int32
+        kernel.GetTickCount64.argtypes = []; kernel.GetTickCount64.restype = ctypes.c_uint64
+        record['errorCode'] = 3
+        timeout = ctypes.c_uint32()
+        result = call(user.SystemParametersInfoW, 0x2000, 0, ctypes.byref(timeout), 0)
+        if type(result) is not int or result == 0: return record
+        record['timeoutMs'] = int(timeout.value); record['knownMask'] |= 1
+        record['errorCode'] = 4
+        last_input = _FocusLastInputInfo(cbSize=8)
+        result = call(user.GetLastInputInfo, ctypes.byref(last_input))
+        if type(result) is not int or result == 0: return record
+        record['errorCode'] = 5
+        tick = call(kernel.GetTickCount64)
+        if type(tick) is not int or not 0 <= tick < 2**64: return record
+        # dwTime is not guaranteed monotonic. Export only this modulo-32
+        # difference, never absolute ticks, input events or an eligibility claim.
+        record['inputDeltaMsMod32'] = ((tick & 0xffffffff) - last_input.dwTime) & 0xffffffff
+        record['knownMask'] |= 2; record['errorCode'] = 0
+    except BudgetExpired:
+        record['errorCode'] = 1
+    except Exception:
+        pass  # Optional metadata cannot replace the original focus result.
+    return record
 
 
 def integer(value, minimum=1):
@@ -136,6 +451,110 @@ def product_version():
     return version
 
 
+def source_git_environment():
+    names=('SystemRoot','WINDIR','SystemDrive','ComSpec','PATH','PATHEXT','TEMP','TMP')
+    env={key:value for key in names if (value:=os.environ.get(key)) is not None}
+    env.update(GIT_CONFIG_NOSYSTEM='1',GIT_CONFIG_GLOBAL=os.devnull,GIT_TERMINAL_PROMPT='0',
+               GIT_NO_REPLACE_OBJECTS='1',GIT_NO_LAZY_FETCH='1',GIT_OPTIONAL_LOCKS='0')
+    return env
+
+
+def source_git(root, operation, source, deadline):
+    """One fixed, local read; bounded RAM, wait and cleanup, no stream logging."""
+    commit_sha(source)
+    operations={'identity':(('rev-parse','--show-toplevel','--verify','HEAD'),32768),
+                'type':(('cat-file','-t',source),16), 'size':(('cat-file','-s',source),16),
+                'content':(('cat-file','commit',source),MAX_JSON)}
+    require(operation in operations,'고정 source Git read가 아닙니다')
+    arguments,limit=operations[operation];git=shutil.which('git')
+    require(git is not None and Path(git).is_absolute() and time.monotonic()<deadline,'설치된 source Git read 시간이 없습니다')
+    command=[git,'--no-pager','--no-replace-objects','--no-lazy-fetch','-C',str(root),*arguments]
+    try:
+        process=subprocess.Popen(command,env=source_git_environment(),stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0) if os.name=='nt' else 0)
+    except Exception:raise ValueError('고정 source Git process를 시작하지 못했습니다') from None
+    output=bytearray();failed=threading.Event();overflow=threading.Event()
+    def read():
+        try:
+            for block in iter(lambda:process.stdout.read(4096),b''):
+                left=limit-len(output);output.extend(block[:left])
+                if len(block)>left:
+                    overflow.set()
+                    try:process.kill()
+                    except Exception:failed.set()
+                    break
+        except Exception:failed.set()
+        finally:
+            try:process.stdout.close()
+            except Exception:failed.set()
+    worker=threading.Thread(target=read,name='opengeul-source-git',daemon=True);started=False
+    try:
+        worker.start();started=True
+        remaining=deadline-time.monotonic()-.25
+        require(remaining>0,'source Git read 시간이 초과했습니다')
+        process.wait(timeout=remaining)
+    except Exception:failed.set()
+    finally:
+        if process.poll() is None:
+            try:process.kill()
+            except Exception:failed.set()
+            try:process.wait(timeout=max(0,deadline-time.monotonic()))
+            except Exception:failed.set()
+        if started:worker.join(max(0,deadline-time.monotonic()))
+        else:
+            try:process.stdout.close()
+            except Exception:failed.set()
+    require(process.returncode==0 and not failed.is_set() and not overflow.is_set()
+            and not worker.is_alive() and time.monotonic()<deadline,'고정 source Git read가 완료되지 않았습니다')
+    return bytes(output)
+
+
+def source_commit_parents(raw, source):
+    commit_sha(source)
+    require(type(raw) is bytes and 0<len(raw)<=MAX_JSON,'원 commit 객체 크기가 다릅니다')
+    require(hashlib.sha1(b'commit '+str(len(raw)).encode('ascii')+b'\0'+raw).hexdigest()==source,
+            '원 commit 객체 SHA가 다릅니다')
+    header,separator,_=raw.partition(b'\n\n')
+    require(separator and len(header)<=16384 and b'\r' not in header and b'\0' not in header,'원 commit header가 다릅니다')
+    rows=header.split(b'\n')
+    require(len(rows)<=256 and re.fullmatch(rb'tree [0-9a-f]{40}',rows[0]) is not None
+            and sum(row.startswith(b'tree ') for row in rows)==1,'원 commit tree header가 다릅니다')
+    parents=[]
+    for row in rows:
+        if row.startswith(b'parent'):
+            require(re.fullmatch(rb'parent [0-9a-f]{40}',row) is not None,'원 commit parent 형식이 다릅니다')
+            parents.append(commit_sha(row[7:].decode('ascii')))
+    require(len(parents)==2 and len(set(parents))==2,'원 commit의 서로 다른 두 부모가 필요합니다')
+    return tuple(parents)
+
+
+def checkout_merge_context(source, base, head, *, root=None):
+    """Separate source admission budget; never extends an OS/input deadline."""
+    deadline=time.monotonic()+10
+    for value in (source,base,head):commit_sha(value)
+    root=Path(ROOT if root is None else root).absolute()
+    require('..' not in root.parts and not any(c in str(root) for c in '\r\n'),'source root 별칭을 허용하지 않습니다')
+    for path in (root,*root.parents):
+        value=path.lstat()
+        require(not stat.S_ISLNK(value.st_mode) and not getattr(value,'st_file_attributes',0)&0x400,'source root 링크를 허용하지 않습니다')
+    before=root.lstat();require(stat.S_ISDIR(before.st_mode),'source root directory가 필요합니다')
+    def identity():
+        raw=source_git(root,'identity',source,deadline)
+        rows=raw.decode('utf-8','strict').splitlines()
+        require(len(rows)==2 and Path(rows[0])==root and rows[1]==source,'실제 checkout root/HEAD가 source SHA와 다릅니다')
+    identity()
+    require(source_git(root,'type',source,deadline)==b'commit\n','source 객체 종류가 commit이 아닙니다')
+    size=source_git(root,'size',source,deadline)
+    require(re.fullmatch(rb'[1-9][0-9]{0,6}\n',size) is not None and int(size)<=MAX_JSON,'원 source commit 크기 상한이 다릅니다')
+    raw=source_git(root,'content',source,deadline)
+    require(len(raw)==int(size) and source_commit_parents(raw,source)==(base,head),'실제 checkout merge의 두 부모가 event base/head와 다릅니다')
+    identity();after=root.lstat()
+    require(stat.S_ISDIR(after.st_mode) and not getattr(after,'st_file_attributes',0)&0x400
+            and (before.st_dev,before.st_ino)==(after.st_dev,after.st_ino)
+            and time.monotonic()<deadline,'source checkout root 세대 또는 검증 시간이 다릅니다')
+
+
 def pull_request_context(event, env):
     pr = event.get('pull_request')
     require(type(pr) is dict, 'pull request 객체가 없습니다')
@@ -158,8 +577,8 @@ def pull_request_context(event, env):
         key = 'GITHUB_' + side.upper() + '_REF'
         if key in env: require(env[key] == ref, 'PR head/base env 바인딩이 다릅니다')
     merge = pr.get('merge_commit_sha')
-    if merge is not None:
-        require(commit_sha(merge) == env['GITHUB_SHA'], 'PR merge source SHA가 다릅니다')
+    if merge is not None:commit_sha(merge)
+    checkout_merge_context(env['GITHUB_SHA'],pr['base']['sha'],pr['head']['sha'])
 
 
 def binding(env):
@@ -721,8 +1140,9 @@ class WindowsProbe:
             '시작 창 실제 경로·native·생성시각·session·Microsoft 서명이 다릅니다')
         return process
 
-    def startup_baseline_state(self, window, process, handle):
-        state = self.startup_process_state(handle, process['processId'])
+    def startup_baseline_state(self, window, process, handle, *, observation=None):
+        state = (self.startup_process_state(handle, process['processId']) if observation is None else
+                 self.startup_process_state(handle, process['processId'], observation=observation))
         require(state['createdFileTime'] == process['createdFileTime'] and state['processMachine'] == 0
             and state['nativeMachine'] == 0xAA64 and state['sessionId'] == process['sessionId'] == self.session_id()
             and state['exitCode'] == 259, 'Progman held 생성시각/native/session/live 상태가 다릅니다')
@@ -849,44 +1269,121 @@ class WindowsProbe:
             raise ValueError('WSL 시작 후보의 별도 전체 관찰이 완료되지 않았습니다') from None
 
     def startup_no_candidate_foreground(self, windows, owned_hwnd, *, deadline, selection):
-        foreground = windows['foregroundHwnd']
-        call = lambda function, *arguments: self.startup_native_call(function, *arguments, deadline=deadline)
-        require(int(call(self.user.GetForegroundWindow) or 0) == foreground, '후보 없는 시작 foreground가 변경됐습니다')
-        if foreground == 0:
-            self._startup_activation_guard = {'deadline': deadline, 'allowed': (0, owned_hwnd), 'baseline': None, 'retired': None}
-            return
-        window = next((row for row in windows['windows'] if row['hwnd'] == foreground), None)
-        require(window is not None, '후보 없는 시작 foreground HWND를 읽을 수 없습니다')
-        if foreground == owned_hwnd:
-            pid = int(call(self.kernel.GetCurrentProcessId))
-            require(window['processId'] == pid and window['className'] == f'OpenGeulRunnerReadyOwnedProbe_{pid}'
-                and window['title'] == 'OpenGeul CI owned focus probe'
-                and self.startup_same_window(window, self.startup_window(foreground, deadline=deadline)),
-                '후보 없는 helper foreground 소유권이 다릅니다')
-            self._startup_activation_guard = {'deadline': deadline, 'allowed': (0, owned_hwnd), 'baseline': None, 'retired': None}
-            return
-        require(window['className'] == 'Progman' and window['title'] == 'Program Manager'
-                and window['visible'] and window['enabled'], '후보 없는 시작 foreground가 검증된 Progman이 아닙니다')
-        path = ntpath.join(self.windows_directory(), 'explorer.exe')
-        process = self.startup_bound_process(window, path, deadline=deadline)
-        require(time.monotonic() < deadline, '후보 없는 Progman handle 시간이 초과했습니다')
-        handle = self.kernel.OpenProcess(0x1000, False, process['processId'])
-        handed_off = False
+        # Fixed source sites, not traceback locations or acceptance witnesses.
+        # Caller phase1 is wait_startup_foreground's no-candidate selection.
+        # 1=fresh FG, 2=eligibility, 3=system path, 4=process bind, 5=held open,
+        # 6=baseline1, 7=image, 8=image equality, 9=baseline2, 10=final FG, 11=handoff.
+        observation = dict(schemaVersion=1, diagnosticOnly=1, acceptanceEligible=0,
+            callerPhaseCode=1, sourceCallsiteCode=0, enteredMask=0, completedMask=0,
+            firstFailureKnown=0, firstFailureCallsiteCode=0, handedOff=0,
+            baseline1KnownMask=0, baseline1SuccessMask=0, baseline1ExceptionMask=0,
+            baseline2KnownMask=0, baseline2SuccessMask=0, baseline2ExceptionMask=0,
+            cleanupEntered=0, cleanupCallReturned=-1, cleanupRaised=-1)
+        try: selection['noCandidateObservation'] = observation
+        except BaseException: pass
+        def note(**values):
+            try: observation.update(values)
+            except BaseException: pass
+        def site(code, *, returned=False):
+            try:
+                if returned: observation['completedMask'] |= 1 << (code-1)
+                else:
+                    observation['sourceCallsiteCode'] = code
+                    observation['enteredMask'] |= 1 << (code-1)
+            except BaseException: pass
+        def failed():
+            try:
+                code = observation['sourceCallsiteCode']
+                if not observation['firstFailureKnown'] and 1 <= code <= 11:
+                    note(firstFailureKnown=1, firstFailureCallsiteCode=code)
+            except BaseException: pass
+        def baseline(slot, window, process, handle):
+            held = {}
+            try:
+                return call(lambda: self.startup_baseline_state(window, process, handle, observation=held))
+            finally:
+                try:
+                    names = ('GetProcessTimes', 'IsWow64Process2', 'GetExitCodeProcess', 'ProcessIdToSessionId')
+                    known = succeeded = exceptions = 0
+                    for row in held.get('apiCalls', []):
+                        bit = 1 << names.index(row['api'])
+                        if type(row['succeeded']) is bool:
+                            known |= bit
+                            if row['succeeded']: succeeded |= bit
+                        if row.get('callException') is True: exceptions |= bit
+                    prefix = 'baseline' + str(slot)
+                    note(**{prefix+'KnownMask': known, prefix+'SuccessMask': succeeded,
+                            prefix+'ExceptionMask': exceptions})
+                except BaseException: pass
         try:
-            require(time.monotonic() < deadline and handle, '후보 없는 Progman held handle을 열지 못했습니다')
-            call(self.startup_baseline_state, window, process, handle)
-            image = self.bound_image(path, deadline=deadline)
-            require(image['bytes'] == process['imageBytes'] and image['sha256'] == process['imageSha256']
-                    and image['signature'] == process['signature'], '후보 없는 Progman PE/파일/서명이 다릅니다')
-            call(self.startup_baseline_state, window, process, handle)
+            foreground = windows['foregroundHwnd']
+            call = lambda function, *arguments: self.startup_native_call(function, *arguments, deadline=deadline)
+            site(1)
             require(int(call(self.user.GetForegroundWindow) or 0) == foreground,
-                    '후보 없는 Progman foreground가 검증 중 변경됐습니다')
-            selection['noCandidateBaseline'] = {'window': window, 'process': process, 'liveImage': image}
-            self._startup_activation_guard = {'deadline': deadline, 'allowed': (0, owned_hwnd, foreground),
-                'baseline': (window, process, handle), 'retired': None}
-            handed_off = True
-        finally:
-            if handle and not handed_off: self.kernel.CloseHandle(handle)
+                    '후보 없는 시작 foreground가 변경됐습니다')
+            site(1, returned=True); site(2)
+            if foreground == 0:
+                site(2, returned=True); site(11)
+                self._startup_activation_guard = {'deadline': deadline, 'allowed': (0, owned_hwnd), 'baseline': None, 'retired': None}
+                note(handedOff=1); site(11, returned=True)
+                return
+            window = next((row for row in windows['windows'] if row['hwnd'] == foreground), None)
+            require(window is not None, '후보 없는 시작 foreground HWND를 읽을 수 없습니다')
+            if foreground == owned_hwnd:
+                pid = int(call(self.kernel.GetCurrentProcessId))
+                require(window['processId'] == pid and window['className'] == f'OpenGeulRunnerReadyOwnedProbe_{pid}'
+                    and window['title'] == 'OpenGeul CI owned focus probe'
+                    and self.startup_same_window(window, self.startup_window(foreground, deadline=deadline)),
+                    '후보 없는 helper foreground 소유권이 다릅니다')
+                site(2, returned=True); site(11)
+                self._startup_activation_guard = {'deadline': deadline, 'allowed': (0, owned_hwnd), 'baseline': None, 'retired': None}
+                note(handedOff=1); site(11, returned=True)
+                return
+            require(window['className'] == 'Progman' and window['title'] == 'Program Manager'
+                    and window['visible'] and window['enabled'], '후보 없는 시작 foreground가 검증된 Progman이 아닙니다')
+            site(2, returned=True); site(3)
+            path = ntpath.join(self.windows_directory(), 'explorer.exe')
+            site(3, returned=True); site(4)
+            process = self.startup_bound_process(window, path, deadline=deadline)
+            site(4, returned=True); site(5)
+            require(time.monotonic() < deadline, '후보 없는 Progman handle 시간이 초과했습니다')
+            handle = self.kernel.OpenProcess(0x1000, False, process['processId'])
+            handed_off = False
+            try:
+                require(time.monotonic() < deadline and handle, '후보 없는 Progman held handle을 열지 못했습니다')
+                site(5, returned=True); site(6)
+                baseline(1, window, process, handle)
+                site(6, returned=True); site(7)
+                image = self.bound_image(path, deadline=deadline)
+                site(7, returned=True); site(8)
+                require(image['bytes'] == process['imageBytes'] and image['sha256'] == process['imageSha256']
+                        and image['signature'] == process['signature'], '후보 없는 Progman PE/파일/서명이 다릅니다')
+                site(8, returned=True); site(9)
+                baseline(2, window, process, handle)
+                site(9, returned=True); site(10)
+                require(int(call(self.user.GetForegroundWindow) or 0) == foreground,
+                        '후보 없는 Progman foreground가 검증 중 변경됐습니다')
+                site(10, returned=True); site(11)
+                selection['noCandidateBaseline'] = {'window': window, 'process': process, 'liveImage': image}
+                self._startup_activation_guard = {'deadline': deadline, 'allowed': (0, owned_hwnd, foreground),
+                    'baseline': (window, process, handle), 'retired': None}
+                handed_off = True
+                note(handedOff=1); site(11, returned=True)
+            except BaseException:
+                failed()
+                raise
+            finally:
+                if handle and not handed_off:
+                    note(cleanupEntered=1)
+                    try:
+                        self.kernel.CloseHandle(handle)
+                        note(cleanupCallReturned=1, cleanupRaised=0)
+                    except BaseException:
+                        note(cleanupCallReturned=0, cleanupRaised=1)
+                        raise
+        except BaseException:
+            failed()
+            raise
 
     def startup_activation_guard(self, owned_hwnd):
         guard = self._startup_activation_guard; deadline = guard['deadline']
@@ -984,19 +1481,55 @@ class WindowsProbe:
             require(matches('createdFileTime', 'created_file_time_mismatch', initial['createdFileTime'] == process['createdFileTime'])
                 and matches('processMachine', 'process_machine_mismatch', initial['processMachine'] == 0)
                 and matches('nativeMachine', 'native_machine_mismatch', initial['nativeMachine'] == 0xAA64)
-                and matches('sessionId', 'session_mismatch', same_session())
-                and matches('live', 'process_not_live', initial['exitCode'] == 259), 'live WSL held identity가 다릅니다')
-            trace['stage'] = 'liveBoundImage'
-            trace['liveBoundImage'] = self.bound_image(expected_path, deadline=deadline)
-            require(trace['liveBoundImage']['bytes'] == process['imageBytes']
-                and trace['liveBoundImage']['sha256'] == process['imageSha256']
-                and trace['liveBoundImage']['signature'] == process['signature'], 'live WSL process와 실제 PE/파일/서명이 다릅니다')
+                and matches('sessionId', 'session_mismatch', same_session()), 'WSL held identity가 다릅니다')
+            initial_live = matches('live', 'process_not_live', initial['exitCode'] == 259)
+            require(initial_live or not self.startup_native_call(self.user.IsWindow, foreground['hwnd'], deadline=deadline),
+                    'live WSL held identity가 다릅니다')
+            if not initial_live:
+                # A selected, identical process may retire while its handle is acquired.
+                # This observation alone does not qualify the retirement or foreground.
+                initial_observation['failureCode'] = None
+                trace['initialProcessExitObserved'] = True
+            image_key = 'liveBoundImage' if initial_live else 'initialExitBoundImage'
+            trace['stage'] = image_key
+            trace[image_key] = self.bound_image(expected_path, deadline=deadline)
+            require(trace[image_key]['bytes'] == process['imageBytes']
+                and trace[image_key]['sha256'] == process['imageSha256']
+                and trace[image_key]['signature'] == process['signature'], 'WSL process와 실제 PE/파일/서명이 다릅니다')
+            # Cached comparison prefix only: 1=PID, 2=TID, 4=title, 8=class.
+            # API masks: 1=title read, 2=class read; counts and text are never copied.
+            def window_match(bit, matched):
+                try:
+                    window_identity['knownMask'] |= bit
+                    if matched: window_identity['successMask'] |= bit
+                except BaseException: pass
+                return matched
+            def window_read(bit, returned):
+                try:
+                    if type(returned) is int:
+                        window_identity['apiKnownMask'] |= bit
+                        if returned > 0: window_identity['apiSuccessMask'] |= bit
+                except BaseException: pass
             while True:
+                window_identity = None
+                try:
+                    # Reset before the next source query, including a query that raises.
+                    trace.pop('windowIdentityObservation', None)
+                    window_identity = dict(schemaVersion=1, diagnosticOnly=1, acceptanceEligible=0,
+                        knownMask=0, successMask=0, apiKnownMask=0, apiSuccessMask=0,
+                        heldExitCodeKnown=0, heldExitCode=0)
+                    trace['windowIdentityObservation'] = window_identity
+                except BaseException: pass
                 trace['stage'] = 'heldIdentity'
                 state = self.startup_process_state(handle, process['processId'])
+                try:
+                    if type(state['exitCode']) is int and 0 <= state['exitCode'] < 2**32:
+                        window_identity.update(heldExitCodeKnown=1, heldExitCode=state['exitCode'])
+                except BaseException: pass
                 require(state['createdFileTime'] == process['createdFileTime'] and state['processMachine'] == 0
                     and state['nativeMachine'] == 0xAA64 and state['sessionId'] == process['sessionId'] == self.session_id(),
                     'WSL held 생성시각/native/session이 다릅니다')
+                require(initial_live or state == initial, '최초 종료 뒤 WSL held 상태가 변경됐습니다')
                 if baseline: self.startup_baseline_state(baseline, baseline_process, baseline_handle)
                 exists = bool(self.user.IsWindow(foreground['hwnd'])); owner = W.DWORD()
                 thread = self.user.GetWindowThreadProcessId(foreground['hwnd'], ctypes.byref(owner)) if exists else 0
@@ -1004,9 +1537,10 @@ class WindowsProbe:
                 if exists:
                     trace['stage'] = 'windowIdentity'
                     title = ctypes.create_unicode_buffer(257); cls = ctypes.create_unicode_buffer(257)
-                    self.user.GetWindowTextW(foreground['hwnd'], title, 257); self.user.GetClassNameW(foreground['hwnd'], cls, 257)
-                    require(owner.value == process['processId'] and thread == foreground['threadId']
-                        and title.value == foreground['title'] and cls.value == foreground['className'], 'WSL HWND/PID/TID/class가 변경됐습니다')
+                    title_return = self.user.GetWindowTextW(foreground['hwnd'], title, 257); window_read(1, title_return)
+                    class_return = self.user.GetClassNameW(foreground['hwnd'], cls, 257); window_read(2, class_return)
+                    require(window_match(1, owner.value == process['processId']) and window_match(2, thread == foreground['threadId'])
+                        and window_match(4, title.value == foreground['title']) and window_match(8, cls.value == foreground['className']), 'WSL HWND/PID/TID/class가 변경됐습니다')
                 sample = {'elapsedMs': round((time.monotonic() - started) * 1000), 'windowExists': exists,
                           'foregroundHwnd': current_foreground, 'heldExitCode': state['exitCode']}
                 trace['samples'].append(sample)
@@ -1019,7 +1553,7 @@ class WindowsProbe:
                     trace['postExitHeldIdentity'] = state
                     trace['stage'] = 'postExitBoundImage'
                     trace['postExitImage'] = self.bound_image(expected_path, deadline=deadline)
-                    require(trace['postExitImage'] == trace['liveBoundImage'], 'WSL 종료 전후 bound PE/파일/hash/서명이 변경됐습니다')
+                    require(trace['postExitImage'] == trace[image_key], 'WSL 종료 전후 bound PE/파일/hash/서명이 변경됐습니다')
                     if baseline:
                         trace['baselinePostExitImage'] = self.bound_image(baseline_path, deadline=deadline)
                         require(trace['baselinePostExitImage'] == trace['baselineLiveImage'], 'Progman bound PE/파일/hash/서명이 변경됐습니다')
@@ -1083,7 +1617,8 @@ class WindowsProbe:
             hwnd = self.user.CreateWindowExW(0, name, 'OpenGeul CI owned focus probe', 0x00CF0000,
                                             20, 20, 360, 180, None, None, instance, None)
             require(hwnd, '소유 focus probe 창 생성 실패'); hwnd = int(hwnd); owner = W.DWORD()
-            self.user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner)); require(owner.value == pid, 'probe PID가 다릅니다')
+            original_tid = int(self.user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner)))
+            require(owner.value == pid, 'probe PID가 다릅니다')
             result.update({'hwnd': hwnd, 'foregroundBefore': int(self.user.GetForegroundWindow() or 0), **self.host()})
             self.wait_startup_foreground(hwnd, result)
             self.user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
@@ -1093,6 +1628,18 @@ class WindowsProbe:
             deadline = self._startup_activation_guard['deadline']
             self.startup_native_call(self.user.ShowWindow, hwnd, 4, deadline=deadline)  # SW_SHOWNOACTIVATE.
             result['foregroundAtActivation'] = int(self.startup_native_call(self.user.GetForegroundWindow, deadline=deadline) or 0)
+            result['foregroundObservation'] = focus_observation_empty()
+            result['focusOwnerObservation'] = focus_owner_observation_empty()
+            result['foregroundPolicyObservation'] = foreground_policy_observation_empty()
+            try:
+                baseline = self._startup_activation_guard['baseline']
+                observation_end = min(deadline, time.monotonic() + 5)
+                result['foregroundObservation'] = focus_visibility_observation(hwnd, result['foregroundAtActivation'],
+                    baseline[0]['hwnd'] if baseline is not None else None, observation_end)
+                result['focusOwnerObservation'] = focus_owner_input_observation(hwnd, pid, original_tid, observation_end)
+                result['foregroundPolicyObservation'] = foreground_policy_observation(observation_end)
+            except Exception:
+                pass
             self.startup_activation_guard(hwnd)
             require(time.monotonic() < deadline, 'owned foreground setter 직전 시작 시간이 초과했습니다')
             result['setForegroundReturned'] = bool(self.startup_native_call(self.user.SetForegroundWindow, hwnd, deadline=deadline))
@@ -1104,8 +1651,22 @@ class WindowsProbe:
                 if int(self.user.GetForegroundWindow() or 0) == hwnd: break
                 time.sleep(0.05)
             result['foregroundAfter'] = int(self.user.GetForegroundWindow() or 0)
+            try:
+                baseline = self._startup_activation_guard['baseline']
+                observation = result['foregroundObservation']
+                observation['afterForeground'] = focus_foreground_category(result['foregroundAfter'], hwnd,
+                    baseline[0]['hwnd'] if baseline is not None else None)
+                observation['knownMask'] |= 32
+            except Exception:
+                pass
             self.user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
             result['foregroundMatched'] = result['foregroundAfter'] == hwnd and owner.value == pid
+            try:
+                result['desktopInputObservation'] = focus_desktop_input_observation_empty()
+                result['desktopInputObservation'] = focus_desktop_input_observation(
+                    hwnd, pid, original_tid, result['foregroundAfter'], self._startup_activation_guard['deadline'])
+            except Exception:
+                pass
         except Exception as error:
             result['firstFailure'] = {'errorType': bounded(type(error).__name__),
                 'failureCode': result.get('startupWait', {}).get('initialHeldObservation', {}).get('failureCode')}

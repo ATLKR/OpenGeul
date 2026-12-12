@@ -13,10 +13,12 @@ import tempfile
 import time
 import urllib.request
 from playwright.sync_api import sync_playwright, expect
+from lifecycle_observer import LifecycleObserver
 from native_controls import filename_control, explorer_window_binding, explorer_item_binding, physical_explorer_selection, require_explorer_selection, acknowledge_information_dialog
 from ui_contract import canonical_local_path
 from webview_debug import MachineRegistry, ScopedDebugOverride, debug_arguments
 from native_architecture import verify_executable, verify_host, verify_process, verify_webview2, require_architecture
+from native_clipboard import forward_clipboard_console, forward_clipboard_pageerror
 
 
 def until(check, timeout=25, *, pump=None):
@@ -31,6 +33,82 @@ def until(check, timeout=25, *, pump=None):
     raise AssertionError(f'Condition timed out after {timeout}s; last error: {error}')
 
 def digest(path: Path) -> str: return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+NATIVE_STATUS_PREDICATE = """(key) => {
+    const locale = document.documentElement?.lang;
+    if ((locale !== 'ko' && locale !== 'en') || (key !== 'chooseFile' && key !== 'saved' && key !== 'exportedPdf')) return false;
+    const messages = {
+        ko: {chooseFile: 'HWP 파일을 선택해주세요.', saved: '저장 완료', exportedPdf: 'PDF 내보내기 완료'},
+        en: {chooseFile: 'Choose an HWP file.', saved: 'Saved', exportedPdf: 'PDF exported'}
+    };
+    const nodes = document.querySelectorAll('#sb-message');
+    return nodes.length === 1 && nodes[0].textContent === messages[locale][key];
+}"""
+
+
+def wait_native_status(page, key, *, timeout):
+    if type(key) is not str or key not in ('chooseFile', 'saved', 'exportedPdf'):
+        raise ValueError('Unknown native public status key')
+    # Reobserve the effective locale within the original wait, including startup transitions.
+    status_handle = page.wait_for_function(NATIVE_STATUS_PREDICATE, arg=key, timeout=timeout)
+    status_handle.dispose()
+
+
+
+NATIVE_LOCALE_PREDICATE = "() => document.documentElement?.lang === 'ko' ? 1 : document.documentElement?.lang === 'en' ? 2 : 0"
+NATIVE_PUBLIC_TEXT = {
+    'newDocumentName': {1: '새 문서.hwp', 2: 'New Document.hwp'},
+    'textboxKeepRatio': {1: '비율 유지', 2: 'Keep ratio'},
+    'about': {1: '제품 정보', 2: 'About'},
+    'replaceAll': {1: '모두 바꾸기', 2: 'Replace All'},
+    'openFailurePrefix': {1: '파일 열기 실패: ', 2: 'Open file failed: '},
+    'openErrorAlertPrefix': {1: '파일 열기에 실패했습니다:\n', 2: 'Open file failed:\n'},
+    'dropFailurePrefix': {1: '파일 로드 실패: ', 2: 'Failed to load the file: '},
+    'noRecent': {1: '최근 문서가 없습니다', 2: 'No recent documents'},
+    'noRecentAlert': {1: '최근 문서가 없습니다.', 2: 'No recent documents.'},
+    'cancel': {1: '취소', 2: 'Cancel'},
+}
+NATIVE_LOADED_PREDICATE = r"""(request) => {
+    const nodes = document.querySelectorAll('#sb-message');
+    if (nodes.length !== 1) return false;
+    const text = nodes[0].textContent;
+    if (!request.newDocument) return typeof text === 'string' && text.includes(request.name);
+    const locale = document.documentElement?.lang;
+    if (locale === 'ko') return /^새 문서\.hwp — [1-9][0-9]*페이지$/.test(text);
+    if (locale === 'en') return /^New Document\.hwp — Pages: [1-9][0-9]*$/.test(text);
+    return false;
+}"""
+
+
+def native_locale_code(page):
+    code = page.evaluate(NATIVE_LOCALE_PREDICATE)
+    if type(code) is not int or code not in (0, 1, 2):
+        raise ValueError('Unknown public native locale code')
+    return code
+
+
+def native_public_text(page, key):
+    if type(key) is not str or key not in NATIVE_PUBLIC_TEXT:
+        raise ValueError('Unknown public native text key')
+    return native_public_text_for_locale(native_locale_code(page), key)
+
+
+def native_public_text_for_locale(code, key):
+    if type(key) is not str or key not in NATIVE_PUBLIC_TEXT:
+        raise ValueError('Unknown public native text key')
+    if type(code) is not int or code not in (1, 2):
+        raise ValueError('Unknown public native locale')
+    return NATIVE_PUBLIC_TEXT[key][code]
+
+
+def wait_native_loaded(page, name, *, new_document=False, timeout):
+    if (type(new_document) is not bool or type(timeout) is not int or not 0 < timeout <= 60000
+            or (name is not None if new_document else type(name) is not str or not 0 < len(name) <= 512)):
+        raise ValueError('Invalid explicit native document-load contract')
+    handle = page.wait_for_function(NATIVE_LOADED_PREDICATE,
+        arg={'name': name, 'newDocument': new_document}, timeout=timeout)
+    handle.dispose()
 
 def menu(page, command: str, *, category='file'):
     page.locator(f'[data-menu="{category}"] > .menu-title').click()
@@ -54,6 +132,9 @@ class Session:
         self.mode=mode; self.folder=folder; folder.mkdir(parents=True,exist_ok=True)
         self.executable=executable; self.proc=None; self.browser=None; self.context=None; self.page=None
         self.messages=[]; self.requests=[]; self.dialogs=[]; self.errors=[]
+        self._clipboard_callback_sink=None
+        self.lifecycle=LifecycleObserver(enabled=mode!='native',browser_code={'chromium':1,'firefox':2,'webkit':3}.get(browser,0))
+        self.lifecycle.phase(1)
         self.profile=None; self.log=None; self.debug_override=None; self.pw=sync_playwright().start()
         try:
             if mode=='native':
@@ -84,51 +165,82 @@ class Session:
                             return bool(json.load(response).get('webSocketDebuggerUrl'))
                     except OSError: return False
                 until(ready,60)
-                self.browser=self.pw.chromium.connect_over_cdp(endpoint)
+                self.browser=self.pw.chromium.connect_over_cdp(endpoint,no_defaults=True)
                 self.context=self.browser.contexts[0]
                 self.page=next((p for p in self.context.pages if not p.is_closed()),None)
                 if self.page is None:
                     self.page=self.context.wait_for_event('page',timeout=30000)
             else:
+                self.lifecycle.phase(2)
                 self.browser=getattr(self.pw,browser).launch(headless=True)
+                self.lifecycle.bind_browser(self.browser);self.lifecycle.phase(3)
                 self.context=self.browser.new_context(accept_downloads=True, viewport={'width':1280,'height':900})
+                self.lifecycle.bind_context(self.context)
                 # Browser jobs cover the public HTML picker/download fallback,
                 # not File System Access OS dialogs. Scope it before any page.
                 self.context.add_init_script(
                     "Object.defineProperty(window, 'showOpenFilePicker', {value: undefined, configurable: true});"
                     "Object.defineProperty(window, 'showSaveFilePicker', {value: undefined, configurable: true});")
+                self.lifecycle.phase(4)
                 self.page=self.context.new_page()
+                self.lifecycle.bind_page(self.page)
             # Disable resource capture so traces cannot redistribute installed fonts.
+            self.lifecycle.phase(5)
             self.context.tracing.start(screenshots=True,snapshots=False,sources=False)
             self.page.set_default_timeout(15000)
-            self.page.on('console',lambda message:self.messages.append({'type':message.type,'text':message.text}))
-            self.page.on('pageerror',lambda error:self.errors.append(str(error)))
+            def clipboard_console_handler(message,bound_page=self.page):
+                self.messages.append({'type':message.type,'text':message.text})
+                forward_clipboard_console(self,bound_page,message)
+            def clipboard_pageerror_handler(error,bound_page=self.page):
+                self.errors.append(str(error))
+                forward_clipboard_pageerror(self,bound_page,error)
+            self.page.on('console',clipboard_console_handler)
+            self.page.on('pageerror',clipboard_pageerror_handler)
             self.page.on('request',lambda request:self.requests.append(request.url))
             def dialog_handler(dialog):
                 self.dialogs.append({'type':dialog.type,'message':dialog.message}); dialog.accept()
             self.dialog_handler=dialog_handler
             self.page.on('dialog',dialog_handler)
             if mode!='native':
+                self.lifecycle.phase(6)
                 self.page.goto(url,wait_until='domcontentloaded')
+                self.lifecycle.phase(7)
                 expect(self.page.locator('#sb-message')).to_contain_text('HWP 파일을 선택',timeout=60000)
-                if fixture: self.page.locator('#file-input').set_input_files(str(fixture))
+                if fixture:
+                    self.lifecycle.phase(8)
+                    self.page.locator('#file-input').set_input_files(str(fixture))
             if fixture is None:
-                expect(self.page.locator('#sb-message')).to_contain_text('HWP 파일을 선택',timeout=60000)
+                if mode=='native':
+                    wait_native_status(self.page,'chooseFile',timeout=60000)
+                else:
+                    expect(self.page.locator('#sb-message')).to_contain_text('HWP 파일을 선택',timeout=60000)
                 menu(self.page,'file:new-doc')
-            self.wait_loaded(fixture.name if fixture else '새 문서.hwp')
+            self.lifecycle.phase(9)
+            if mode == 'native' and fixture is None:
+                self.wait_loaded(None, new_document=True)
+            else:
+                self.wait_loaded(fixture.name if fixture else '새 문서.hwp')
+            self.lifecycle.phase(10)
             runtime={'mode':mode,'browser':self.browser.version,
                 'executableSha256':digest(executable) if executable else None,'fixtureSha256':digest(fixture) if fixture else None,
-                'navigator':self.page.evaluate('({platform:navigator.platform,userAgent:navigator.userAgent})')}
+                'navigator':self.page.evaluate("({platform:navigator.platform,userAgent:navigator.userAgent,uiLocaleCode:document.documentElement?.lang==='ko'?1:document.documentElement?.lang==='en'?2:0})")}
             if mode=='native':
                 runtime['nativeArchitecture']=self.native_architecture
                 runtime['webview2Native']=verify_webview2(self.proc.pid,architecture)
             (folder/'runtime.json').write_text(json.dumps(runtime,indent=2),encoding='utf-8')
-        except BaseException:
+            self.lifecycle.phase(11)
+        except BaseException as error:
+            self.lifecycle.failed(error)
             self.close()
             raise
 
-    def wait_loaded(self, name):
-        self.page.wait_for_function('(name) => document.querySelector("#sb-message")?.textContent.includes(name)',arg=name,timeout=60000)
+    def wait_loaded(self, name, *, new_document=False):
+        if self.mode == 'native':
+            wait_native_loaded(self.page, name, new_document=new_document, timeout=60000)
+        else:
+            if new_document:
+                raise ValueError('Explicit native new-document mode requires native UI')
+            self.page.wait_for_function('(name) => document.querySelector("#sb-message")?.textContent.includes(name)',arg=name,timeout=60000)
         # The filename is displayed before await canvasView.loadDocument().
         # Wait for observable editing readiness rather than adding an arbitrary delay.
         expect(self.page.locator('#style-bar')).to_have_css('pointer-events','auto',timeout=60000)
@@ -244,9 +356,9 @@ class Session:
         # to pass the independent PDFium/raster oracle in the caller.
         from pywinauto import Desktop
         def completed():
-            message = self.page.locator('#sb-message').inner_text()
-            if 'PDF 내보내기 완료' in message:
+            if self.page.evaluate(NATIVE_STATUS_PREDICATE, arg='exportedPdf'):
                 return {'saved': True, 'viewerOpened': True}
+            message = self.page.locator('#sb-message').inner_text()
             if '파일은 저장됐지만 OS 기본 앱으로 열 수 없습니다' in message:
                 # The production command reports this rejected native invocation
                 # through status + a real JS alert; Session records/accepts it.
@@ -273,19 +385,39 @@ class Session:
             return False
         return until(completed, timeout=60, pump=lambda n: self.page.wait_for_timeout(n*1000))
 
-    def wait_open_failure(self):
-        """실제 DnD의 공개 status/native 오류를 관측하고 소유 modal만 닫는다."""
+    def wait_open_failure(self, *, purpose='drop', locale_code=None):
+        """Observe one closed file-error purpose, preserving the existing owned input."""
         if self.mode != 'native':
             raise ValueError('Native file-drop failure observation requires native UI')
+        if type(purpose) is not str or purpose not in ('open', 'drop'):
+            raise ValueError('Unknown native file-error purpose')
+        if locale_code is not None and (type(locale_code) is not int or locale_code not in (1, 2)):
+            raise ValueError('Unknown pre-input native file-error locale')
+        if purpose == 'open' and locale_code is None:
+            raise ValueError('Native open-error needs its pre-input locale context')
         from pywinauto import Desktop
+        modal_attempted = modal_dismissed = False
         def failed():
+            nonlocal modal_attempted, modal_dismissed
+            if modal_attempted and not modal_dismissed:
+                return False  # Keep the original failed attempt as until's last error.
             dialogs = [w for w in Desktop(backend='win32').windows(process=self.proc.pid, class_name='#32770') if w.is_visible()]
             if dialogs:
+                if purpose != 'open':
+                    raise RuntimeError('Unexpected native modal in the source no-alert drop path')
                 from native_controls import dismiss_error_dialog
-                message = dismiss_error_dialog(self.proc.pid)
+                if modal_attempted:
+                    raise RuntimeError('Repeated native error modal after its original confirmation')
+                modal_attempted = True
+                message = dismiss_error_dialog(self.proc.pid, locale_code=locale_code, purpose=purpose)
                 self.dialogs.append({'type': 'native-error', 'message': message})
+                modal_dismissed = True
+            code = locale_code if locale_code is not None else native_locale_code(self.page)
+            if code == 0 or purpose == 'open' and not modal_dismissed:
+                return False
+            prefix = native_public_text_for_locale(code, 'openFailurePrefix' if purpose == 'open' else 'dropFailurePrefix')
             status = self.page.locator('#sb-message').inner_text()
-            return status if '파일 열기 실패' in status or '파일 로드 실패' in status else False
+            return status if status.startswith(prefix) else False
         return until(failed, timeout=30, pump=lambda n: self.page.wait_for_timeout(n*1000))
 
     def explorer_drop(self, path: Path):
@@ -398,7 +530,7 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
             try:
                 for index in range(1, 21):
                     mouse.move(coords=(round(start[0]+(target[0]-start[0])*index/20),
-                                       round(start[1]+(target[1]-start[1])*index/20)), duration=.025)
+                                       round(start[1]+(target[1]-start[1])*index/20)))
             finally:
                 mouse.release(coords=target)
             diagnostic['actualPhysicalDrag'] = True
@@ -458,10 +590,17 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
         except Exception:
             pass
 
-    def acknowledge_native_information(self, message):
+    def acknowledge_native_information(self, message, *, operation=None, locale_code=None):
         """Physically acknowledge an exact informational dialog of this native PID."""
         if self.mode != 'native' or os.name != 'nt':
             raise ValueError('Actual Windows information dialog is required')
+        information_options = {'operation': operation}
+        if operation == 'file:open-recent-empty':
+            # Bind locale before triggering a native/JS alert; no DOM RPC while it is open.
+            native_public_text_for_locale(locale_code, 'noRecentAlert')
+            information_options['locale_code'] = locale_code
+        elif locale_code is not None:
+            raise ValueError('Unknown locale context for native information operation')
         from pywinauto import Desktop, mouse
         from print_focus import WindowsFocusProbe, _bind_native_print_processes
         probe = WindowsFocusProbe()
@@ -475,7 +614,7 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
             accessible = Desktop(backend='uia').window(handle=hwnd).wrapper_object()
             dialog.set_focus()
             record = acknowledge_information_dialog(probe, dialog, accessible, self.proc.pid,
-                records[self.proc.pid], message, lambda point: mouse.click(coords=point))
+                records[self.proc.pid], message, lambda point: mouse.click(coords=point), **information_options)
             def closed():
                 probe.verify_process(self.proc.pid, records[self.proc.pid])
                 if not probe.user.IsWindow(hwnd): return True
@@ -490,8 +629,26 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
             self._native_information_index = index
             (self.folder/f'native-information-{index}.json').write_text(json.dumps(record, indent=2), encoding='utf-8')
             return record
+        except Exception as error:
+            self._record_information_button_failure(error)
+            raise
         finally:
             probe.close()
+
+    def _record_information_button_failure(self, error):
+        """Persist the first closed numeric inventory; never dialog/exception text."""
+        try:
+            from native_controls import information_button_failure
+            value=information_button_failure(error)
+            if value is None:return
+            data=json.dumps(value,ensure_ascii=True,separators=(',',':')).encode('ascii')
+            if len(data)>32*1024:return
+            target=self.folder/'native-information-buttons-failure.json'
+            for part in (target,*target.parents):
+                if part.is_symlink() or getattr(part,'is_junction',lambda:False)():return
+                if part.exists() and getattr(part.stat(),'st_file_attributes',0)&0x400:return
+            with target.open('xb') as stream:stream.write(data)
+        except Exception:pass  # Keep the primary failure, including a failed write.
 
     def native_dialog(self, target: Path|None, *, cancel=False, owner_scope=None):
         from pywinauto import Desktop
@@ -656,7 +813,7 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
                     expect(self.page.locator('#sb-message')).to_have_text('다른 이름으로 저장 취소',timeout=30000)
                     return None
             result=output if save_as else source
-            expect(self.page.locator('#sb-message')).to_contain_text('저장 완료',timeout=30000)
+            wait_native_status(self.page,'saved',timeout=30000)
             self.page.wait_for_function('!document.title.startsWith("• ")',timeout=30000)
             until(lambda: result.is_file())
             return result
@@ -670,33 +827,43 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
         return output
 
     def close(self):
-        # Cleanup must also run when startup, evidence capture or process teardown fails.
-        try:
-            if self.page:
-                try:self.page.screenshot(path=str(self.folder/'last-screen.png'),timeout=3000)
-                except Exception:pass
-            if self.context:
-                try:self.context.tracing.stop(path=str(self.folder/'trace.zip'))
-                except Exception:pass
-            (self.folder/'events.json').write_text(json.dumps({'console':self.messages[-200:],'requests':self.requests[-300:],
-                'dialogs':self.dialogs,'errors':self.errors},ensure_ascii=False,indent=2),encoding='utf-8')
-        finally:
+        with self.lifecycle.cleanup_scope():
+            # Cleanup must also run when startup, evidence capture or process teardown fails.
+            self.lifecycle.cleanup()
             try:
-                if self.browser:
-                    try:self.browser.close()
+                if self.page:
+                    self.lifecycle.phase(14)
+                    try:self.page.screenshot(path=str(self.folder/'last-screen.png'),timeout=3000)
                     except Exception:pass
-                if self.proc and self.proc.poll() is None:
-                    try:subprocess.run(['taskkill','/PID',str(self.proc.pid),'/T','/F'],capture_output=True,timeout=20)
-                    finally:
-                        if self.proc.poll() is None:self.proc.kill()
-                        self.proc.wait(timeout=10)
+                if self.context:
+                    self.lifecycle.phase(15)
+                    try:self.context.tracing.stop(path=str(self.folder/'trace.zip'))
+                    except Exception:pass
+                self.lifecycle.phase(16)
+                (self.folder/'events.json').write_text(json.dumps({'console':self.messages[-200:],'requests':self.requests[-300:],
+                    'dialogs':self.dialogs,'errors':self.errors},ensure_ascii=False,indent=2),encoding='utf-8')
             finally:
                 try:
-                    if self.log:self.log.close()
-                    try:self.pw.stop()
-                    except Exception:pass
+                    if self.browser:
+                        self.lifecycle.phase(17)
+                        try:self.browser.close()
+                        except Exception:pass
+                    self.lifecycle.phase(18)
+                    if self.proc and self.proc.poll() is None:
+                        try:subprocess.run(['taskkill','/PID',str(self.proc.pid),'/T','/F'],capture_output=True,timeout=20)
+                        finally:
+                            if self.proc.poll() is None:self.proc.kill()
+                            self.proc.wait(timeout=10)
                 finally:
                     try:
-                        if self.debug_override:self.debug_override.close()
+                        if self.log:self.log.close()
+                        self.lifecycle.phase(19)
+                        try:self.pw.stop()
+                        except Exception:pass
                     finally:
-                        if self.profile:shutil.rmtree(self.profile,ignore_errors=True)
+                        try:
+                            if self.debug_override:self.debug_override.close()
+                        finally:
+                            try:
+                                if self.profile:shutil.rmtree(self.profile,ignore_errors=True)
+                            finally:self.lifecycle.finish(self.folder/'lifecycle.json')

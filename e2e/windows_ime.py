@@ -164,6 +164,119 @@ def inspect_live_composition(events,expected):
     return {'pending':pending,'committed':''.join(committed),'events':len(events)}
 
 
+def _composition_builtin_dict(value,limit):
+    return type(value) is dict and len(value)<=limit and all(type(key) is str for key in value)
+
+
+def composition_failure_events(events):
+    """Project the already-returned fixed-case events, retaining no input text."""
+    row=dict(eventsKnown=0,eventCountKnown=0,eventCount=0,invalidEventCount=0,
+        startCount=0,updateCount=0,endCount=0,beforeInputCount=0,inputCount=0,unknownTypeCount=0,
+        trustedStartCount=0,untrustedStartCount=0,trustedUpdateCount=0,untrustedUpdateCount=0,
+        trustedEndCount=0,untrustedEndCount=0,trustedBeforeInputCount=0,untrustedBeforeInputCount=0,
+        trustedInputCount=0,untrustedInputCount=0,
+        trustedCount=0,untrustedCount=0,expectedDataMatchCount=0,sequenceKnown=0,sequenceInvalidCount=0,
+        liveActiveKnown=0,liveActive=0,pendingKnown=0,pendingLength=0,pendingExpectedMatch=0,
+        committedKnown=0,committedLength=0,committedExpectedMatch=0,combinedKnown=0,combinedExpectedMatch=0)
+    if type(events) is not list or len(events)>256:return row
+    row.update(eventCountKnown=1,eventCount=len(events))
+    kinds={'compositionstart':'startCount','compositionupdate':'updateCount','compositionend':'endCount',
+           'beforeinput':'beforeInputCount','input':'inputCount'}
+    active=False;pending=None;committed=''
+    for event in events:
+        if not _composition_builtin_dict(event,16):row['invalidEventCount']+=1;continue
+        kind=event.get('type');trusted=event.get('isTrusted');data=event.get('data')
+        if type(kind) is not str or type(trusted) is not bool or type(data) is not str or len(data)>256:
+            row['invalidEventCount']+=1;continue
+        if kind not in kinds:
+            row['invalidEventCount']+=1;row['unknownTypeCount']+=1;continue
+        count=kinds[kind];trust='trusted' if trusted else 'untrusted'
+        row[count]+=1;row[trust+'Count']+=1
+        row[trust+count[0].upper()+count[1:]]+=1
+        row['expectedDataMatchCount']+=int(data=='한글')
+        if kind=='compositionstart':
+            row['sequenceInvalidCount']+=int(active);active=True;pending=None
+        elif kind=='compositionupdate':
+            row['sequenceInvalidCount']+=int(not active)
+            if active:pending=data
+        elif kind=='compositionend':
+            row['sequenceInvalidCount']+=int(not active)
+            if active:active=False;pending=None;committed+=data
+    known=int(row['invalidEventCount']==0)
+    row.update(eventsKnown=known,sequenceKnown=known)
+    if known and row['sequenceInvalidCount']==0:
+        row.update(liveActiveKnown=1,liveActive=int(active),pendingKnown=int(pending is not None),
+            pendingLength=len(pending) if pending is not None else 0,pendingExpectedMatch=int(pending=='한글'),
+            committedKnown=1,committedLength=len(committed),committedExpectedMatch=int(committed=='한글'),
+            combinedKnown=1,combinedExpectedMatch=int(committed+(pending or '')=='한글'))
+    return row
+
+
+def composition_failure_packet(observation,*,entries,entry_start,cached_focus,stage_code):
+    """Failure-only cached numbers; no new DOM, focus, profile or input calls."""
+    row=dict(schemaVersion=2,diagnosticOnly=1,acceptanceEligible=0,sourceQualified=0,
+        stageCode=stage_code,cachedAfterObservation=0,failureInstantObservation=0,
+        readCountersKnown=0,readAttemptCount=0,readReturnCount=0,lastReadReturned=0,
+        cachedPhaseCode=0,cachedReadOrdinal=0,cachedOverflowKnown=0,cachedOverflow=0,
+        lastReadOverflowKnown=0,lastReadOverflow=0,entriesKnown=0,entryCount=0,
+        countFieldsKnownCount=0,entryCountsKnown=0,requestedEventsTotal=0,sentEventsTotal=0,
+        countAgreementKnown=0,allRequestedSentAgree=0,cachedFocusKnown=0,cachedFocusIsFailureInstant=0,
+        cachedForegroundRootMatch=0,cachedFocusRootMatch=0,cachedKoreanLayout=0,
+        cachedVisible=0,cachedEnabled=0,cachedGuiIdle=0)
+    if type(stage_code) is not int or stage_code not in (1,2,3,4,5):raise ValueError()
+    empty=composition_failure_events(None);row.update(empty)
+    keys={'readAttemptCount','readReturnCount','lastReadReturned','cachedPhaseCode','cachedReadOrdinal','events'}
+    if (_composition_builtin_dict(observation,6) and set(observation)==keys
+            and all(type(observation[k]) is int and 0<=observation[k]<=65535 for k in keys-{'events'})
+            and observation['lastReadReturned'] in (0,1) and observation['cachedPhaseCode'] in (0,2,4,5)
+            and observation['readReturnCount']<=observation['readAttemptCount']
+            and observation['lastReadReturned']<=min(1,observation['readReturnCount'])
+            and ((observation['readReturnCount']==0 and observation['cachedPhaseCode']==0
+                  and observation['cachedReadOrdinal']==0)
+                 or (observation['readReturnCount']>0 and 0<observation['cachedPhaseCode']<=stage_code
+                     and observation['readReturnCount']<=observation['cachedReadOrdinal']<=observation['readAttemptCount']))
+            and (not observation['lastReadReturned'] or observation['cachedReadOrdinal']==observation['readAttemptCount'])
+            and (observation['lastReadReturned'] or not observation['readReturnCount']
+                 or observation['cachedReadOrdinal']<observation['readAttemptCount'])):
+        row.update({k:observation[k] for k in keys-{'events'}});row['readCountersKnown']=1
+        returned=int(observation['readReturnCount']>0)
+        row.update(cachedAfterObservation=returned,cachedOverflowKnown=returned,
+                   lastReadOverflowKnown=observation['lastReadReturned'])
+        cached=observation['events']
+        kinds=('Start','Update','End','BeforeInput','Input')
+        if (_composition_builtin_dict(cached,len(empty)) and set(cached)==set(empty)
+                and all(type(v) is int and 0<=v<=65536 for v in cached.values())
+                and all(cached['trusted'+kind+'Count']+cached['untrusted'+kind+'Count']
+                    ==cached[kind[0].lower()+kind[1:]+'Count'] for kind in kinds)
+                and all(sum(cached[trust+kind+'Count'] for kind in kinds)==cached[trust+'Count']
+                    for trust in ('trusted','untrusted'))):row.update(cached)
+    if (type(entries) is list and len(entries)<=256 and type(entry_start) is int
+            and 0<=entry_start<=len(entries)):
+        selected=entries[entry_start:];requested=sent=0;agree=True
+        row.update(entriesKnown=1,entryCount=len(selected))
+        for entry in selected:
+            if not _composition_builtin_dict(entry,16):continue
+            wanted=entry.get('requestedEvents');actual=entry.get('sentEvents')
+            if any(type(value) is not int or not 0<=value<=4096 for value in (wanted,actual)):continue
+            row['countFieldsKnownCount']+=1;requested+=wanted;sent+=actual;agree=agree and wanted==actual
+        if row['countFieldsKnownCount']==len(selected):
+            row.update(entryCountsKnown=1,requestedEventsTotal=requested,sentEventsTotal=sent,
+                       countAgreementKnown=int(bool(selected)),allRequestedSentAgree=int(bool(selected) and agree))
+    if _composition_builtin_dict(cached_focus,24):
+        numbers=[cached_focus.get(k) for k in ('foreground','root','focusRoot','layout','guiFlags','menuOwner')]
+        visible=cached_focus.get('visible');enabled=cached_focus.get('enabled')
+        if (all(type(value) is int and 0<=value<2**64 for value in numbers)
+                and all(numbers[index]>0 for index in (1,2,3)) and numbers[4]<=0xffffffff
+                and type(visible) is bool and type(enabled) is bool):
+            foreground,root,focus_root,layout,flags,menu=numbers
+            row.update(cachedFocusKnown=1,cachedForegroundRootMatch=int(foreground==root),
+                cachedFocusRootMatch=int(focus_root==root),cachedKoreanLayout=int(layout&0xffff==0x0412),
+                cachedVisible=int(visible),cachedEnabled=int(enabled),cachedGuiIdle=int(not (flags&0x1c or menu)))
+    data=json.dumps(row,ensure_ascii=True,allow_nan=False,separators=(',',':')).encode('ascii')
+    if len(data)>4096:raise ValueError()
+    return data
+
+
 def inspect_mode_probe(events,body_text):
     """Initial mode established by real physical gks+RIGHT and exact saved XML.
 
@@ -208,6 +321,7 @@ class WindowsKeyboard:
     def __init__(self,root_hwnd,app_pid,app_handle,runtime,source_root,*,owner_scope=None):
         if os.name!='nt':raise ValueError('Actual Windows keyboard input requires Windows')
         self.binding=actual_source_binding(source_root)
+        self.source_root=Path(source_root).resolve();self.runtime=runtime
         self.owner_scope=owner_scope
         if owner_scope is not None and (getattr(owner_scope,'hwnd',None)!=root_hwnd or getattr(owner_scope,'page',None) is None):
             raise AssertionError('IME owner scope is not the provided bound page/HWND')
@@ -343,19 +457,75 @@ class WindowsKeyboard:
     def __exit__(self,*_):self.close()
 
 
+_UNTRUSTED_END_STACK_FIELDS=frozenset(('schemaVersion','diagnosticOnly','acceptanceEligible','sourceQualified',
+    'eventObserved','captureAttempted','available','overflow','unsupported','exception',
+    'observedCallerFrameCount','scriptRole','sourceKnown','line','column'))
+
+
+def _untrusted_end_stack_cache(value):
+    if (type(value)is not dict or set(value)!=_UNTRUSTED_END_STACK_FIELDS
+            or any(type(number)is not int for number in value.values())):return None
+    if (value['schemaVersion']!=1 or value['diagnosticOnly']!=1
+            or any(value[key]!=0 for key in ('acceptanceEligible','sourceQualified','scriptRole','sourceKnown','line','column'))
+            or not 0<=value['observedCallerFrameCount']<=8):return None
+    flags=('eventObserved','captureAttempted','available','overflow','unsupported','exception')
+    if any(value[key]not in(0,1)for key in flags):return None
+    if (value['captureAttempted']!=value['eventObserved']
+            or sum(value[key]for key in ('available','overflow','unsupported','exception'))!=value['eventObserved']
+            or (not value['available'] and value['observedCallerFrameCount'])):return None
+    return dict(value)
+
+
+def untrusted_end_stack_failure_packet(cache):
+    """Last read's numeric cache; returned frame count is never source authority."""
+    checked=_untrusted_end_stack_cache(cache)
+    value=dict.fromkeys(_UNTRUSTED_END_STACK_FIELDS,0)
+    value.update(schemaVersion=1,diagnosticOnly=1)
+    if checked is not None:value.update(checked)
+    value.update(cacheValid=int(checked is not None),cachedOnly=1,failureInstantObservation=0)
+    data=json.dumps(value,ensure_ascii=True,allow_nan=False,separators=(',',':')).encode('ascii')
+    if not 0<len(data)<=4096:raise ValueError('Untrusted end numeric cache exceeds its bound')
+    return data
+
+
 class CompositionObserver:
     """Read-only public DOM events; no event dispatch, input insertion or product hook."""
     def __init__(self,page,keyboard):
         keyboard.ready();self.page=page;self.keyboard=keyboard;self.key='__OpenGeulOwnedComposition_'+uuid.uuid4().hex
+        self.untrusted_end_stack_cache=None
         page.evaluate('''(key) => {
           const area=document.querySelector('textarea[aria-label="문서 편집 입력"]');
           if(!area || document.activeElement!==area) throw Error('Owned public editor input is not focused');
-          const receipt={events:[],overflow:false};
+          const receipt={events:[],overflow:false,untrustedEndStack:{schemaVersion:1,diagnosticOnly:1,
+            acceptanceEligible:0,sourceQualified:0,eventObserved:0,captureAttempted:0,
+            available:0,overflow:0,unsupported:0,exception:0,observedCallerFrameCount:0,
+            scriptRole:0,sourceKnown:0,line:0,column:0}};
           const observe=e=>{
             const data=typeof e.data==='string'?e.data:'';
             if(receipt.events.length>=256 || data.length>256){receipt.overflow=true;return;}
             receipt.events.push({type:e.type,isTrusted:e.isTrusted,data,inputType:e.inputType??null,
               isComposing:e.isComposing??null,time:performance.now()});
+            const trace=receipt.untrustedEndStack;
+            if(e.type==='compositionend' && e.isTrusted===false && trace.eventObserved===0){
+              // This is a returned V8 frame count, not an emitter/source identity.
+              // Consume once before optional constructors/getters can throw.
+              trace.eventObserved=1;trace.captureAttempted=1;
+              try{
+                const error=new Error(),capture=Error.captureStackTrace;
+                if(typeof capture!=='function'){trace.unsupported=1;return;}
+                capture.call(Error,error,observe);
+                const stack=error.stack;
+                if(typeof stack!=='string'){trace.unsupported=1;return;}
+                if(stack.length>4096){trace.overflow=1;return;}
+                const lines=stack.split(/\\r?\\n/);
+                if(lines[0]!=='Error'){trace.unsupported=1;return;}
+                if(lines.length>9){trace.overflow=1;return;}
+                for(let index=1;index<lines.length;index++){
+                  if(!/^\\s+at\\s+\\S/.test(lines[index])){trace.unsupported=1;return;}
+                }
+                trace.observedCallerFrameCount=lines.length-1;trace.available=1;
+              }catch(_){trace.exception=1;}
+            }
           };
           const types=['compositionstart','compositionupdate','compositionend','beforeinput','input'];
           for(const type of types) area.addEventListener(type,observe,true);
@@ -364,10 +534,12 @@ class CompositionObserver:
     def read(self):
         payload=self.page.evaluate('''key=>{
           const value=window[key];if(!value)throw Error('Composition observer disappeared');
-          return {events:value.receipt.events,overflow:value.receipt.overflow};
+          return {events:value.receipt.events,overflow:value.receipt.overflow,
+            untrustedEndStack:value.receipt.untrustedEndStack};
         }''',self.key)
         if not isinstance(payload,dict) or payload.get('overflow') is not False:
             raise AssertionError('Composition event evidence was truncated')
+        self.untrusted_end_stack_cache=_untrusted_end_stack_cache(payload.get('untrustedEndStack'))
         return payload['events']
     def commit(self,expected):
         events=self.read();return {'source':self.keyboard.binding,'focus':self.keyboard.ready(),
@@ -397,11 +569,42 @@ backend does not claim to enumerate or validate every Windows input method.
         self.keyboard.kernel.GetSystemWindowsDirectoryW.restype=W.UINT
         self.keyboard.kernel.GetSystemDirectoryW.argtypes=[W.LPWSTR,W.UINT]
         self.keyboard.kernel.GetSystemDirectoryW.restype=W.UINT
-    def _profile(self,layout):
-        if not self.imm.ImmIsIME(layout):raise AssertionError('Focused Korean layout has no observable IMM IME identity')
+    def _profile(self,layout,*,phase=0):
+        numbers=None
+        try:
+            pending=self._profile_observation
+            if (type(pending) is tuple and len(pending)==2 and type(pending[0]) is object
+                    and type(phase) is int and phase in (1,2)
+                    and type(layout) is int and 0<layout<2**64):
+                numbers=dict(schemaVersion=2,phaseCode=phase,layout=layout,languageId=layout&0xffff,
+                    guardStage=1,isImeObserved=0,isImeResult=0,filenameCallOccurred=0,bufferChars=0,
+                    actualCountObserved=0,actualCount=0,sizeQueryAttempted=0,sizeQueryReturned=0,
+                    sizeQueryCountObserved=0,sizeQueryCount=0,acceptanceEligible=0)
+                self._profile_observation=(pending[0],numbers)
+        except BaseException:numbers=None
+        def observe(**updates):
+            try:
+                if numbers is not None:numbers.update(updates)
+            except BaseException:pass
+        is_ime=self.imm.ImmIsIME(layout)
+        exact=type(is_ime) is int and -(2**31)<=is_ime<2**31
+        observe(guardStage=2,isImeObserved=int(exact),isImeResult=is_ime if exact else 0)
+        if not is_ime:raise AssertionError('Focused Korean layout has no observable IMM IME identity')
         name=ctypes.create_unicode_buffer(1024);description=ctypes.create_unicode_buffer(256)
+        observe(guardStage=3,filenameCallOccurred=1,bufferChars=len(name))
         count=int(self.imm.ImmGetIMEFileNameW(layout,name,len(name)))
+        observe(guardStage=4,actualCountObserved=1,actualCount=count)
+        if count==0 and numbers is not None:
+            observe(sizeQueryAttempted=1)
+            try:
+                required=self.imm.ImmGetIMEFileNameW(layout,None,0)
+                observe(sizeQueryReturned=1)
+                if type(required) is int and 0<=required<2**32:
+                    observe(sizeQueryCountObserved=1,sizeQueryCount=required)
+            except BaseException:
+                pass  # Optional size observation cannot replace the original guard.
         if not 0<count<len(name)-1:raise AssertionError('Actual IME profile file name is unavailable')
+        observe(guardStage=5)
         filename=name.value;self.imm.ImmGetDescriptionW(layout,description,len(description))
         windows=ctypes.create_unicode_buffer(32768);system=ctypes.create_unicode_buffer(32768)
         if (not 0<self.keyboard.kernel.GetSystemWindowsDirectoryW(windows,len(windows))<len(windows)
@@ -428,7 +631,7 @@ backend does not claim to enumerate or validate every Windows input method.
              'description':description.value,'profileBackend':'actual IMM HKL/file identity','sourceQualified':False}
         return require_microsoft_profile(row)
     def active_profile(self):
-        before=self.keyboard.ready(language=0x0412);profile=self._profile(before['layout'])
+        before=self.keyboard.ready(language=0x0412);profile=self._profile(before['layout'],phase=2)
         if self.keyboard.ready(language=0x0412)!=before:raise AssertionError('Actual focused IME profile changed during attestation')
         row={'source':self.keyboard.binding,'focus':before,'profile':profile,'sourceQualified':False}
         self.records.append({'operation':'active-Microsoft-profile',**row});return row
@@ -436,7 +639,7 @@ backend does not claim to enumerate or validate every Windows input method.
         candidates=[]
         for layout in self.keyboard.layouts():
             if layout&0xffff==0x0412 and self.imm.ImmIsIME(layout):
-                candidates.append(self._profile(layout))
+                candidates.append(self._profile(layout,phase=1))
         if len(candidates)!=1:raise AssertionError('Exactly one observable installed Microsoft Korean IME is required')
         chosen=candidates[0];before=self.keyboard.ready();result=ctypes.c_size_t()
         if before['layout']!=chosen['layout']:
@@ -456,3 +659,62 @@ backend does not claim to enumerate or validate every Windows input method.
         row={'operation':'real-OS-Hangul-mode-key','OSKeys':receipt,
              'modeResultVerified':False,'sourceQualified':False}
         self.records.append(row);return row
+
+
+class MicrosoftKoreanTsfIme:
+    """Explicit native input-thread TSF proof; never an IMM failure fallback."""
+    def __init__(self, keyboard, *, attestor=None):
+        self.keyboard=keyboard;self.records=[]
+        if attestor is None:
+            from native_tsf_profile_adapter import NativeTsfProfileAdapter
+            attestor=NativeTsfProfileAdapter.from_environment(keyboard)
+        self.attestor=attestor
+
+    def begin_profile_observation(self, token, phase):
+        if type(token) is not object or type(phase) is not int or phase not in (1,2):raise ValueError()
+        native_token=object()
+        self._tsf_profile_observation=(token,phase,native_token)
+        self.attestor._failure_observation=(native_token,None)
+
+    def profile_failure_packet(self, token, phase):
+        from native_tsf_profile_adapter import failure_observation_empty,profile_failure_packet
+        pending=self._tsf_profile_observation
+        if not (type(pending) is tuple and len(pending)==3 and pending[0] is token
+                and type(phase) is int and phase==pending[1]):raise ValueError()
+        native=self.attestor._failure_observation
+        if not (type(native) is tuple and len(native)==2 and native[0] is pending[2]):raise ValueError()
+        return profile_failure_packet(failure_observation_empty() if native[1] is None else native[1],phase=phase)
+
+    def active_profile(self):
+        # The adapter owns both live keyboard observations and worker retirement
+        # under its one deadline. Do not query again after that deadline here.
+        row=self.attestor.active_profile()
+        self.records.append({'operation':'active-Microsoft-TSF-profile',**row})
+        return row
+
+    def current_mode_ready_profile(self):
+        row=self.attestor.current_mode_ready_profile()
+        self.records.append({'operation':'active-Microsoft-TSF-profile',**row})
+        return row
+
+    def current_mode_readiness_packet(self):
+        return self.attestor.current_mode_readiness_packet()
+
+    def select_installed_profile(self):
+        candidates=[layout for layout in self.keyboard.layouts()
+            if type(layout) is int and 0<layout<2**64 and layout&0xffff==0x0412]
+        if len(candidates)!=1:
+            raise AssertionError('Exactly one installed Korean input layout is required for native TSF proof')
+        chosen=candidates[0];before=self.keyboard.ready();result=ctypes.c_size_t()
+        if before['layout']!=chosen:
+            returned=self.keyboard.user.SendMessageTimeoutW(before['focus'],0x50,0,
+                ctypes.c_ssize_t(chosen).value,0x3,1000,ctypes.byref(result))
+            if not returned:raise OSError('Actual Windows input-language request did not complete')
+        active=self.active_profile()
+        if active['focus']['layout']!=chosen or active['profile']['layout']!=chosen:
+            raise AssertionError('Native TSF active profile does not match the selected installed layout')
+        self.records.append({'operation':'installed-Windows-input-language-selection',
+            'before':before,'requestedLayout':chosen,'sourceQualified':False})
+        return active['profile']
+
+    toggle_mode=MicrosoftKoreanIme.toggle_mode

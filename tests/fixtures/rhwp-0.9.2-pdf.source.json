@@ -1,0 +1,8 @@
+{
+  "repository": "https://github.com/edwardkim/rhwp",
+  "commit": "c5208776a4d6c53eb228ad240a5253f79934eb19",
+  "path": "src/renderer/pdf.rs",
+  "sha256": "cc76381700b24dd58fe194bb97c03605ce01a283d8210e819d4469f49c93ee72",
+  "license": "MIT",
+  "scope": "Exact public source fixture; no fonts or document payloads."
+}

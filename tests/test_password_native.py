@@ -12,6 +12,25 @@ NATIVE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(NATIVE)
 
 
+class FixtureSourceTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location('native_password_actual_wasm_source', ROOT / 'scripts/wasm_artifacts.py')
+        wasm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(wasm)
+        self.source = wasm.expected()
+
+    def test_actual_current_four_pin_fixture_source_is_accepted(self):
+        self.assertEqual(NATIVE.verify_fixture_source(ROOT, self.source), self.source)
+
+    def test_missing_or_changed_svg_patcher_is_rejected(self):
+        for damage in ('missing', 'changed'):
+            with self.subTest(damage=damage):
+                source = dict(self.source)
+                if damage == 'missing': del source['pdfSearchTextPatcher']
+                else: source['pdfSearchTextPatcher'] = '0' * 64
+                with self.assertRaises(AssertionError): NATIVE.verify_fixture_source(ROOT, source)
+
+
 class CompletionPage:
     def __init__(self, title='• protected.hwp - OpenGeul', *, terminal=True, editable=True):
         self.current_title = title

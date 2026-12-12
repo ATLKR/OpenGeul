@@ -48,7 +48,8 @@ class TableHeightIntegrationTests(unittest.TestCase):
             root = Path(folder)
             for relative, data in [('config/upstream.lock.json', '{"rhwp":{"version":"0.8.7","commit":"first-reviewed-commit"}}'),
                                    ('overlay/hwpx_namespaces.rs', 'namespace helper'),
-                                   ('scripts/patch_namespaces.py', 'namespace patch')]:
+                                   ('scripts/patch_namespaces.py', 'namespace patch'),
+                                   ('scripts/pdf_search_text.py', 'print SVG stroke patch')]:
                 target = root/relative; target.parent.mkdir(parents=True, exist_ok=True); target.write_text(data)
             with patch.object(module, 'ROOT', root):
                 before = module.expected()
