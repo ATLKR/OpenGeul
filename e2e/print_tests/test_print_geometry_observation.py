@@ -5,7 +5,8 @@ import ast
 import hashlib
 import importlib.util
 import json
-from pathlib import Path
+import os
+from pathlib import Path, PureWindowsPath
 import shutil
 import subprocess
 import sys
@@ -119,6 +120,20 @@ const observe=vm.runInNewContext(input.expression,context,{timeout:1000});
 const value=observe();process.stdout.write(JSON.stringify(value));
 """
 
+def _node_probe_environment(environment, *, platform):
+    if platform != 'nt':
+        return {'PATH':'/usr/bin:/bin'}
+    system_root=environment.get('SystemRoot')
+    if (type(system_root) is not str or not 0<len(system_root)<=32767
+            or any(ord(char)<32 or char in '<>"|?*' for char in system_root)):
+        raise ValueError('Synthetic Node requires a valid Windows SystemRoot')
+    root=PureWindowsPath(system_root)
+    if (not root.is_absolute() or len(root.drive)!=2 or root.drive[1]!=':'
+            or not root.drive[0].isascii() or not root.drive[0].isalpha()
+            or '..' in root.parts or ':' in system_root[2:]):
+        raise ValueError('Synthetic Node requires a valid Windows SystemRoot')
+    return {'SystemRoot':system_root,'PATH':str(root/'System32')}
+
 @contextmanager
 def bounded_bindings(module,*,error=None,bad_signature=False):
     calls=[];token=object()
@@ -159,7 +174,7 @@ class GeometryTests(unittest.TestCase):
         module=self.module();node=shutil.which('node')
         self.assertIsNotNone(node,'Node is required for actual JavaScript execution')
         result=subprocess.run([node,'-e',NODE_PROBE],input=json.dumps(dict(expression=module.OBSERVATION_JS,**options)).encode(),
-            stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=5,env={'PATH':'/usr/bin:/bin'})
+            stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=5,env=_node_probe_environment(os.environ,platform=os.name))
         self.assertEqual(result.returncode,0,'Synthetic JavaScript DOM observation failed')
         self.assertLessEqual(len(result.stdout),16384)
         return json.loads(result.stdout)
