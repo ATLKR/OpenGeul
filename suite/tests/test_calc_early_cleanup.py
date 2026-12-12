@@ -143,7 +143,87 @@ class EarlyCleanupTests(unittest.TestCase):
                 self.assertEqual(['close-12','close-11','close-13'] if fail!='create' else ['close-13'],calls[-(3 if fail!='create' else 1):])
                 if fail=='assign':self.assertIn('kill-original-suspended',calls);self.assertNotIn('terminate-job',calls)
 
+    def test_without_console_preserves_original_containment_order_and_partial_launch_cleanup(self):
+        self.actor_console_mode_case(True)
+
+    def test_explicit_false_console_mode_keeps_original_default_launch_and_cleanup(self):
+        self.actor_console_mode_case(False)
+
+    def actor_console_mode_case(self, without_console):
+        actor=importlib.import_module('calc_failure_actor')
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'worker'))
+        import native_windows as structs
+        for fail in (None,'create','assign','membership','identity','census','resume'):
+            with self.subTest(fail=fail):
+                calls=[];state={'dead':False,'assigned':False}
+                def create(*args):
+                    calls.append('create-suspended')
+                    self.assertEqual(0x0000000c if without_console else 0x08000004,args[5]);self.assertFalse(args[4])
+                    self.assertEqual(args[5]&(0x10|0x01000000),0)
+                    self.assertEqual(bool(args[5]&0x08000000),not without_console)
+                    self.assertEqual(bool(args[5]&0x8),without_console)
+                    self.assertIsNone(args[6])
+                    startup=args[-2]._obj
+                    self.assertEqual(startup.dwFlags,0)
+                    self.assertTrue(all(getattr(startup,name)is None for name in ('hStdInput','hStdOutput','hStdError')))
+                    if fail=='create':return False
+                    info=args[-1]._obj;info.hProcess=11;info.hThread=12;info.dwProcessId=9
+                    return True
+                def assign(job,handle):
+                    calls.append('assign');self.assertEqual((13,11),(job,handle))
+                    state['assigned']=fail!='assign';return state['assigned']
+                def member(handle,job,out):
+                    calls.append('membership');out._obj.value=fail!='membership';return True
+                def resume(thread):
+                    calls.append('resume');self.assertTrue(state['assigned'])
+                    return 0xffffffff if fail=='resume' else 1
+                def terminate(*args):calls.append('terminate-job');state['dead']=True;return True
+                def kill(*args):calls.append('kill-original-suspended');state['dead']=True;return True
+                def close(handle):calls.append('close-'+str(handle));return True
+                kernel=NS(CreateJobObjectW=lambda *a:13,SetInformationJobObject=lambda *a:True,
+                    CreateProcessW=create,AssignProcessToJobObject=assign,
+                    ResumeThread=resume,CloseHandle=close,TerminateJobObject=terminate,TerminateProcess=kill)
+                class Api:
+                    is_in_job=staticmethod(member)
+                    def identity(self,h):
+                        calls.append('identity')
+                        if fail=='identity':raise ValueError('bad identity')
+                        return dict(image=sys.executable,creationTime=9007199254741007)
+                    def job_pids(self,j,record=None):
+                        pids=([9,10] if fail=='census' else [9]) if state['assigned'] and not state['dead'] else []
+                        if record:record(dict(classification='complete',pids=pids))
+                        return pids
+                    def state(self,h):return dict(waitResult=0 if state['dead'] else 258,exitCode=1 if state['dead'] else 259)
+                module=NS(ProcessDiagnosticsApi=Api,windows_dll=lambda n:kernel,bind=lambda k,n,a,r:getattr(k,n),
+                    ProcessInfo=structs.ProcessInfo,StartupInfo=structs.StartupInfo)
+                # ctypes.WinError is Windows-only; errors are nevertheless retained, never resumed.
+                with patch.object(actor,'native_module',return_value=module):p=actor.ActorProcess([sys.executable,'-B','actor.py'],Path.cwd(),without_console=without_console)
+                if fail:
+                    self.assertIsNotNone(p.launch['launchError'])
+                    if fail!='resume':self.assertNotIn('resume',calls)
+                else:
+                    self.assertEqual(['create-suspended','assign','membership','identity','resume'],calls)
+                    self.assertEqual((11,12,13),(p.handle,p.thread,p.job))
+                p.terminate();p.close()
+                self.assertEqual(['close-12','close-11','close-13'] if fail!='create' else ['close-13'],calls[-(3 if fail!='create' else 1):])
+                if fail=='assign':self.assertIn('kill-original-suspended',calls);self.assertNotIn('terminate-job',calls)
+
+
+    def test_without_console_requires_strict_bool_before_environment_or_resources(self):
+        actor=importlib.import_module('calc_failure_actor')
+        with patch.object(actor,'native_module',side_effect=AssertionError('Resource opened')), \
+                patch.object(actor,'environment_block',side_effect=AssertionError('Environment read')):
+            for index,value in enumerate((None,0,1,'true',[],{})):
+                with self.subTest(case=index),self.assertRaises(ValueError):
+                    actor.ActorProcess([sys.executable],Path.cwd(),without_console=value)
+
     def test_explicit_actor_environment_is_unicode_and_does_not_read_parent(self):
+        self.actor_environment_case()
+
+    def test_without_console_keeps_explicit_unicode_environment_and_no_parent_read(self):
+        self.actor_environment_case(without_console=True)
+
+    def actor_environment_case(self, *, without_console=False):
         actor=importlib.import_module('calc_failure_actor')
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'worker'))
         import native_windows as structs
@@ -154,6 +234,8 @@ class EarlyCleanupTests(unittest.TestCase):
             def copy(self):raise AssertionError('Parent environment copied')
         def create(*args):
             observed['flags']=args[5]
+            self.assertFalse(args[4])
+            self.assertEqual(args[5]&(0x10|0x01000000),0)
             observed['block']=args[6][:]
             info=args[-1]._obj;info.hProcess=11;info.hThread=12;info.dwProcessId=9
             return True
@@ -170,9 +252,11 @@ class EarlyCleanupTests(unittest.TestCase):
             bind=lambda k,n,a,r:getattr(k,n),ProcessInfo=structs.ProcessInfo,StartupInfo=structs.StartupInfo)
         supplied={'SystemRoot':'C:\\Windows','SYNTHETIC_ONLY':'한글'}
         with patch.object(actor,'native_module',return_value=module),patch.object(actor.os,'environ',ForbiddenEnvironment()):
-            owned=actor.ActorProcess([sys.executable,'-B','actor.py'],Path.cwd(),environment=supplied)
+            options={'environment':supplied}
+            if without_console:options['without_console']=True
+            owned=actor.ActorProcess([sys.executable,'-B','actor.py'],Path.cwd(),**options)
         self.assertIsNone(owned.launch['launchError'])
-        self.assertEqual(0x08000404,observed['flags'])
+        self.assertEqual(0x0000040c if without_console else 0x08000404,observed['flags'])
         self.assertEqual('SYNTHETIC_ONLY=한글\0SystemRoot=C:\\Windows\0\0\0',observed['block'])
         self.assertEqual({'SystemRoot':'C:\\Windows','SYNTHETIC_ONLY':'한글'},supplied)
         owned.close()

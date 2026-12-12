@@ -435,7 +435,7 @@ def run_owned_cases(source,run,work):
         from calc_failure_actor import ActorProcess
         executable=binding['suite']/'Office/program/python.exe'
         return ActorProcess([str(executable),'-B',str(Path(__file__).resolve()),'--child-request',str(path),
-            '--request-sha256',digest,'--request-nonce',str(request['nonce'])],executable.parent,environment=child_environment(os.environ))
+            '--request-sha256',digest,'--request-nonce',str(request['nonce'])],executable.parent,environment=child_environment(os.environ),without_console=True)
     def read_case(code):
         folder=work/('case-'+str(code));paths=sorted(folder.glob('[0-9][0-9].json'))
         require(0<len(paths)<=20);return read(paths[-1])[0]

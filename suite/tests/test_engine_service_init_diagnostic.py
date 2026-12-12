@@ -525,6 +525,22 @@ class BoundaryTests(unittest.TestCase):
                     with self.assertRaises(self.m.Rejected):
                         self.m.child(path,hashlib.sha256(raw).hexdigest(),nonce)
 
+    def test_production_service_actor_explicitly_uses_the_same_without_console_mode(self):
+        import calc_failure_actor as actor
+        seen=[]
+        with tempfile.TemporaryDirectory()as folder:
+            root=Path(folder);binding={'suite':root/'suite','pins':{'synthetic':'a'*64}}
+            def launch_actor(argv,cwd,*,environment,without_console=False):
+                seen.append(without_console);return NS()
+            def collect(binding,**callbacks):
+                callbacks['launch'](6,127.,130.);return {'synthetic':1}
+            with patch.object(self.m,'admission',return_value=(binding,lambda:None,lambda:None)), \
+                    patch.object(self.m,'collect',side_effect=collect),patch.object(self.m.time,'monotonic',return_value=100.), \
+                    patch.object(self.m,'child_environment',return_value={'SYNTHETIC_ONLY':'1'}), \
+                    patch.object(actor,'ActorProcess',side_effect=launch_actor):
+                self.m.run_owned_cases('1'*40,48937942837,root)
+        self.assertEqual(seen,[True])
+
     def test_unknown_cli_argument_does_not_emit_argument_or_exception_text(self):
         stream=io.StringIO()
         with redirect_stdout(stream):result=self.m.main(['--unknown','synthetic-private'])
@@ -573,7 +589,7 @@ class NativeImmediateJobTests(unittest.TestCase):
             code=job_probe_code(hanging)
             started=time.monotonic()
             actor=ActorProcess([sys.executable,'-I','-B','-S','-c',code,str(Path(m.__file__).parent),str(marker)],root,
-                environment=m.child_environment(os.environ))
+                environment=m.child_environment(os.environ),without_console=True)
             result=await_actor(actor,started+7,started+10)
             probe,known=read_job_probe(marker)
             proof=json.dumps(dict(probeReadKnown=known,probe=probe,actor=actor_probe_summary(actor,result)),separators=(',',':'))

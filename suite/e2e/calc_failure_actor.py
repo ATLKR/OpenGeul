@@ -52,9 +52,11 @@ def environment_block(environment):
 
 class ActorProcess:
     """Retain original process/thread/job; never change the product's jobs."""
-    def __init__(self, argv, cwd, *, environment=None):
+    def __init__(self, argv, cwd, *, environment=None, without_console=False):
+        if type(without_console) is not bool:
+            raise ValueError('Actor console mode must be boolean')
         env_block = environment_block(environment)
-        flags = 0x08000004 | (0x400 if env_block is not None else 0)
+        flags = (0x8 if without_console else 0x08000000) | 0x4 | (0x400 if env_block is not None else 0)
         n = native_module()
         self.api = n.ProcessDiagnosticsApi()
         kernel = n.windows_dll('kernel32')
