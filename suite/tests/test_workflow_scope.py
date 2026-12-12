@@ -124,7 +124,7 @@ class WorkflowScopeTests(unittest.TestCase):
                 self.assertNotEqual(changed,normal)
                 self.assertNotEqual(hashlib.sha256(original_normal_oracle_text(changed).encode()).hexdigest(),expected)
         # The exact probe tail is sealed; appended steps fail before hashing.
-        with self.assertRaisesRegex(ValueError, '(?:Reviewed (?:bundled Clang observation delta differs|ARM branding control position or exact bytes differ|ARM stock control position or exact bytes differ|ARM service-init position or exact bytes differ)|Independent blank-menu observation exact bytes differ)'):
+        with self.assertRaisesRegex(ValueError, '(?:Reviewed (?:bundled Clang observation delta differs|ARM branding control position or exact bytes differ|ARM stock control position or exact bytes differ|ARM service-init position or exact bytes differ)|Independent blank-menu observation exact bytes differ|Independent direct-factory observation exact bytes differ)'):
             original_normal_oracle_text(normal+'    - run: unreviewed_gate\n')
 
     def test_both_original_ui_install_routes_pin_the_observed_comtypes_version(self):
@@ -191,8 +191,11 @@ class OriginalAcceptanceViewTests(unittest.TestCase):
             BUNDLED_CLANG_PROBE_START, _without_engine_summary_artifacts, _without_engine_branding_control,
             _without_engine_stock_control, _without_engine_service_init, _without_factory_failure_menu_observation)
         header,full_normal=self.scope.suite_workflow_sections(self.source)
-        before_observation=_without_factory_failure_menu_observation(full_normal)
-        self.assertEqual(full_normal.count('    - name:')-before_observation.count('    - name:'),2)
+        from suite.tests.reviewed_normal_workflow import _without_direct_factory_control
+        before_direct=_without_direct_factory_control(full_normal)
+        self.assertEqual(full_normal.count('    - name:')-before_direct.count('    - name:'),2)
+        before_observation=_without_factory_failure_menu_observation(before_direct)
+        self.assertEqual(before_direct.count('    - name:')-before_observation.count('    - name:'),2)
         stock_normal=_without_engine_service_init(before_observation)
         reviewed_normal=_without_engine_stock_control(stock_normal)
         normal=_without_engine_branding_control(reviewed_normal)

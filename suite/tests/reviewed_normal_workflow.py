@@ -123,6 +123,7 @@ def _without_factory_failure_menu_observation(normal):
     import hashlib
     if type(normal) is not str:
         raise ValueError('Normal workflow text required')
+    normal = _without_direct_factory_control(normal)
     if FACTORY_MENU_OBSERVATION_START not in normal:
         return normal
     if normal.count(FACTORY_MENU_OBSERVATION_START) != 1 or normal.count(FACTORY_MENU_OBSERVATION_BEFORE) != 1:
@@ -252,3 +253,32 @@ def _without_engine_summary_artifacts(normal):
         raise ValueError('Reviewed repeated engine step identity differs')
     normal=normal.replace(ENGINE_SUMMARY_FIRST_BLOCK,'',1).replace(ENGINE_SUMMARY_REPEATED_BLOCK,'',1)
     return normal.replace(tagged,ENGINE_SUMMARY_REPEAT_NAME,1)
+
+
+DIRECT_FACTORY_CONTROL_START = '    - name: Observe original ARM factory RPC after failed acceptance (diagnostic only)\n'
+DIRECT_FACTORY_CONTROL_BEFORE = '    - name: 독립 ARM64 빈 문서 메뉴 관측 기록 (수용 아님)\n'
+DIRECT_FACTORY_CONTROL_SHA256 = 'a9cf5f4c741a2aaaace926748440205d80bf563429126ea6e0d635aa8815ef9d'
+
+
+def _without_direct_factory_control(normal):
+    """Remove only the exact two-step factory diagnostic after the sealed menu tail."""
+    import hashlib
+    if type(normal) is not str:
+        raise ValueError('Normal workflow text required')
+    signals = (DIRECT_FACTORY_CONTROL_START, '      id: arm-direct-factory-control',
+               'suite/e2e/engine_factory_control.py', '.work/suite-engine-factory-direct')
+    if not any(value in normal for value in signals):
+        return normal
+    if (normal.count(DIRECT_FACTORY_CONTROL_START) != 1 or
+            normal.count(DIRECT_FACTORY_CONTROL_BEFORE) != 1 or
+            normal.count(FACTORY_MENU_OBSERVATION_START) != 1):
+        raise ValueError('Independent direct-factory observation exact bytes differ')
+    start = normal.index(DIRECT_FACTORY_CONTROL_START)
+    prefix, block = normal[:start], normal[start:]
+    if (not prefix.endswith('\n\n') or
+            prefix.rfind('    - name:') != prefix.index(DIRECT_FACTORY_CONTROL_BEFORE) or
+            hashlib.sha256(prefix[prefix.index(FACTORY_MENU_OBSERVATION_START):-1].encode()).hexdigest() != FACTORY_MENU_OBSERVATION_SHA256 or
+            block.count('    - name:') != 2 or
+            hashlib.sha256(block.encode()).hexdigest() != DIRECT_FACTORY_CONTROL_SHA256):
+        raise ValueError('Independent direct-factory observation exact bytes differ')
+    return prefix[:-1]
