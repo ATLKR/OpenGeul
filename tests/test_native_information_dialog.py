@@ -248,16 +248,16 @@ class NativeInformationTests(unittest.TestCase):
         # Import this mixin only; no setUp, native process or product is started.
         with patch.object(os, 'environ', {'E2E_FIXTURES': str(ROOT), 'E2E_OUTPUT': str(ROOT)}):
             module = importlib.import_module('test_supported_features')
-        case = SimpleNamespace(recent_guard=Mock(), assertEqual=self.assertEqual)
+        case = SimpleNamespace(recent_guard=Mock(), assertEqual=self.assertEqual, assertIn=self.assertIn)
         case.session = SimpleNamespace(dialogs=[],
             acknowledge_native_information=Mock(side_effect=native_error))
         dialog = Mock(); dialog.is_visible.return_value = False; dialog.count.return_value = 0
         status = Mock(); status.inner_text.return_value = '최근 문서가 없습니다'
-        case.page = SimpleNamespace(locator=lambda selector: dialog if selector == '.recent-documents-dialog' else status)
+        case.page = SimpleNamespace(evaluate=lambda expression:1, locator=lambda selector: dialog if selector == '.recent-documents-dialog' else status)
         with patch.object(module, 'menu') as public_menu, patch.object(module, 'until', side_effect=lambda predicate, **kwargs: predicate()):
             result = module.SupportedNativeTests.recent_paths(case)
         public_menu.assert_called_once_with(case.page, 'file:open-recent')
-        case.session.acknowledge_native_information.assert_called_once_with('최근 문서가 없습니다.', operation='file:open-recent-empty')
+        case.session.acknowledge_native_information.assert_called_once_with('최근 문서가 없습니다.', operation='file:open-recent-empty', locale_code=1)
         return result
 
     def test_empty_recent_uses_actual_native_confirmation_without_browser_alert_event(self):
@@ -266,3 +266,44 @@ class NativeInformationTests(unittest.TestCase):
     def test_native_confirmation_failure_cannot_be_reported_as_empty_recent(self):
         with self.assertRaisesRegex(AssertionError, 'native ownership'):
             self.recent(native_error=AssertionError('native ownership'))
+
+
+class SourceErrorLocaleTests(unittest.TestCase):
+    def exercise(self, message, *, code=2, purpose='open', buttons=1):
+        import types
+        from unittest.mock import patch
+        events=[]
+        button=SimpleNamespace(is_visible=lambda:True,is_enabled=lambda:True,window_text=lambda:'OK',
+                               click_input=lambda:events.append('click'))
+        dialog=SimpleNamespace(handle=66,descendants=lambda **kwargs:[button]*buttons,
+                               set_focus=lambda:events.append('focus'),
+                               wait_not=lambda state,**kwargs:events.append((state,kwargs)))
+        text=SimpleNamespace(window_text=lambda:message)
+        accessible=SimpleNamespace(descendants=lambda **kwargs:[text])
+        def desktop(*,backend):
+            if backend=='uia':return SimpleNamespace(window=lambda **kwargs:accessible)
+            return object()
+        module=types.ModuleType('pywinauto');module.Desktop=desktop
+        with patch.dict(sys.modules,{'pywinauto':module}),patch.object(native_controls,'bind_dialog',return_value=dialog) as bind:
+            try:value=native_controls.dismiss_error_dialog(202,locale_code=code,purpose=purpose)
+            except BaseException as error:
+                error.synthetic_events=events;error.synthetic_bind_count=bind.call_count;raise
+        return value,events,bind.call_count
+
+    def test_only_the_source_defined_localized_open_alert_has_one_original_click(self):
+        for code,prefix in ((1,'파일 열기에 실패했습니다:\n'),(2,'Open file failed:\n')):
+            message=prefix+'synthetic'
+            value,events,count=self.exercise(message,code=code)
+            self.assertEqual((value,count),(message,1))
+            self.assertEqual(events,['focus','click',('visible',{'timeout':20})])
+        for code,message in ((2,'파일 열기에 실패했습니다:\nsynthetic'),(1,'Open file failed:\nsynthetic'),
+                             (2,'prefix Open file failed:\nsynthetic'),(1,'파일 열기 실패:\nsynthetic')):
+            with self.subTest(code=code),self.assertRaises(AssertionError) as caught:self.exercise(message,code=code)
+            self.assertEqual(caught.exception.synthetic_events,[])
+        for options in ({'code':0},{'code':True},{'purpose':'drop'},{'purpose':'unknown'}):
+            with self.subTest(options=options),self.assertRaises((AssertionError,ValueError)) as caught:
+                self.exercise('synthetic',**options)
+            self.assertEqual(caught.exception.synthetic_events,[])
+            self.assertEqual(caught.exception.synthetic_bind_count,0)
+        with self.assertRaises(AssertionError) as caught:self.exercise('Open file failed:\nsynthetic',buttons=2)
+        self.assertEqual(caught.exception.synthetic_events,[])

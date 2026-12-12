@@ -62,6 +62,12 @@ NATIVE_PUBLIC_TEXT = {
     'textboxKeepRatio': {1: '비율 유지', 2: 'Keep ratio'},
     'about': {1: '제품 정보', 2: 'About'},
     'replaceAll': {1: '모두 바꾸기', 2: 'Replace All'},
+    'openFailurePrefix': {1: '파일 열기 실패: ', 2: 'Open file failed: '},
+    'openErrorAlertPrefix': {1: '파일 열기에 실패했습니다:\n', 2: 'Open file failed:\n'},
+    'dropFailurePrefix': {1: '파일 로드 실패: ', 2: 'Failed to load the file: '},
+    'noRecent': {1: '최근 문서가 없습니다', 2: 'No recent documents'},
+    'noRecentAlert': {1: '최근 문서가 없습니다.', 2: 'No recent documents.'},
+    'cancel': {1: '취소', 2: 'Cancel'},
 }
 NATIVE_LOADED_PREDICATE = r"""(request) => {
     const nodes = document.querySelectorAll('#sb-message');
@@ -85,8 +91,13 @@ def native_locale_code(page):
 def native_public_text(page, key):
     if type(key) is not str or key not in NATIVE_PUBLIC_TEXT:
         raise ValueError('Unknown public native text key')
-    code = native_locale_code(page)
-    if code not in (1, 2):
+    return native_public_text_for_locale(native_locale_code(page), key)
+
+
+def native_public_text_for_locale(code, key):
+    if type(key) is not str or key not in NATIVE_PUBLIC_TEXT:
+        raise ValueError('Unknown public native text key')
+    if type(code) is not int or code not in (1, 2):
         raise ValueError('Unknown public native locale')
     return NATIVE_PUBLIC_TEXT[key][code]
 
@@ -374,19 +385,39 @@ class Session:
             return False
         return until(completed, timeout=60, pump=lambda n: self.page.wait_for_timeout(n*1000))
 
-    def wait_open_failure(self):
-        """실제 DnD의 공개 status/native 오류를 관측하고 소유 modal만 닫는다."""
+    def wait_open_failure(self, *, purpose='drop', locale_code=None):
+        """Observe one closed file-error purpose, preserving the existing owned input."""
         if self.mode != 'native':
             raise ValueError('Native file-drop failure observation requires native UI')
+        if type(purpose) is not str or purpose not in ('open', 'drop'):
+            raise ValueError('Unknown native file-error purpose')
+        if locale_code is not None and (type(locale_code) is not int or locale_code not in (1, 2)):
+            raise ValueError('Unknown pre-input native file-error locale')
+        if purpose == 'open' and locale_code is None:
+            raise ValueError('Native open-error needs its pre-input locale context')
         from pywinauto import Desktop
+        modal_attempted = modal_dismissed = False
         def failed():
+            nonlocal modal_attempted, modal_dismissed
+            if modal_attempted and not modal_dismissed:
+                return False  # Keep the original failed attempt as until's last error.
             dialogs = [w for w in Desktop(backend='win32').windows(process=self.proc.pid, class_name='#32770') if w.is_visible()]
             if dialogs:
+                if purpose != 'open':
+                    raise RuntimeError('Unexpected native modal in the source no-alert drop path')
                 from native_controls import dismiss_error_dialog
-                message = dismiss_error_dialog(self.proc.pid)
+                if modal_attempted:
+                    raise RuntimeError('Repeated native error modal after its original confirmation')
+                modal_attempted = True
+                message = dismiss_error_dialog(self.proc.pid, locale_code=locale_code, purpose=purpose)
                 self.dialogs.append({'type': 'native-error', 'message': message})
+                modal_dismissed = True
+            code = locale_code if locale_code is not None else native_locale_code(self.page)
+            if code == 0 or purpose == 'open' and not modal_dismissed:
+                return False
+            prefix = native_public_text_for_locale(code, 'openFailurePrefix' if purpose == 'open' else 'dropFailurePrefix')
             status = self.page.locator('#sb-message').inner_text()
-            return status if '파일 열기 실패' in status or '파일 로드 실패' in status else False
+            return status if status.startswith(prefix) else False
         return until(failed, timeout=30, pump=lambda n: self.page.wait_for_timeout(n*1000))
 
     def explorer_drop(self, path: Path):
@@ -559,10 +590,17 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
         except Exception:
             pass
 
-    def acknowledge_native_information(self, message, *, operation=None):
+    def acknowledge_native_information(self, message, *, operation=None, locale_code=None):
         """Physically acknowledge an exact informational dialog of this native PID."""
         if self.mode != 'native' or os.name != 'nt':
             raise ValueError('Actual Windows information dialog is required')
+        information_options = {'operation': operation}
+        if operation == 'file:open-recent-empty':
+            # Bind locale before triggering a native/JS alert; no DOM RPC while it is open.
+            native_public_text_for_locale(locale_code, 'noRecentAlert')
+            information_options['locale_code'] = locale_code
+        elif locale_code is not None:
+            raise ValueError('Unknown locale context for native information operation')
         from pywinauto import Desktop, mouse
         from print_focus import WindowsFocusProbe, _bind_native_print_processes
         probe = WindowsFocusProbe()
@@ -576,7 +614,7 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
             accessible = Desktop(backend='uia').window(handle=hwnd).wrapper_object()
             dialog.set_focus()
             record = acknowledge_information_dialog(probe, dialog, accessible, self.proc.pid,
-                records[self.proc.pid], message, lambda point: mouse.click(coords=point), operation=operation)
+                records[self.proc.pid], message, lambda point: mouse.click(coords=point), **information_options)
             def closed():
                 probe.verify_process(self.proc.pid, records[self.proc.pid])
                 if not probe.user.IsWindow(hwnd): return True

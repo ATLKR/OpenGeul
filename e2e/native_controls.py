@@ -147,8 +147,12 @@ def require_explorer_selection(row, target, hwnd, *, diagnostic=None):
     return row
 
 
-def dismiss_error_dialog(pid: int) -> str:
+def dismiss_error_dialog(pid: int, *, locale_code=1, purpose='open') -> str:
     """Read the actual TaskDialog text through its HWND, then dismiss it physically."""
+    from driver import native_public_text_for_locale
+    if type(purpose) is not str or purpose != 'open':
+        raise AssertionError('Unknown source-defined native error purpose')
+    prefix = native_public_text_for_locale(locale_code, 'openErrorAlertPrefix')
     from pywinauto import Desktop
     dialog=bind_dialog(Desktop(backend='win32'), pid)
     # Win32 exposes the button but not the DirectUI message. UIA root enumeration
@@ -156,7 +160,7 @@ def dismiss_error_dialog(pid: int) -> str:
     accessible=Desktop(backend='uia').window(handle=dialog.handle)
     message='\n'.join(control.window_text() for control in accessible.descendants(control_type='Text')
                       if control.window_text())
-    if '실패' not in message and '오류' not in message:
+    if not message.startswith(prefix):
         raise AssertionError(f'Expected the native file-open error, got {message!r}')
     buttons=[control for control in dialog.descendants(class_name='Button')
              if control.is_visible() and control.is_enabled()
@@ -261,10 +265,11 @@ def _attach_information_button_failure(error, probe, controls, hwnd, pid, proces
     except Exception:pass  # Diagnostic collection cannot replace the original failure.
 
 
-def information_dialog_binding(probe, dialog, accessible, pid, process_record, message, *, expected=None, operation=None):
+def information_dialog_binding(probe, dialog, accessible, pid, process_record, message, *, expected=None, operation=None, locale_code=1):
     """Bind one exact public native message and its actual confirmation point."""
     recent_empty = type(operation) is str and operation == 'file:open-recent-empty'
-    if operation is not None and not recent_empty or recent_empty and message != '최근 문서가 없습니다.':
+    from driver import native_public_text_for_locale
+    if operation is not None and not recent_empty or recent_empty and message != native_public_text_for_locale(locale_code, 'noRecentAlert'):
         raise AssertionError('Unknown source-defined native information operation')
     probe.verify_process(pid, process_record)
     hwnd = dialog.handle
@@ -344,8 +349,8 @@ def information_dialog_binding(probe, dialog, accessible, pid, process_record, m
     return record
 
 
-def acknowledge_information_dialog(probe, dialog, accessible, pid, process_record, message, click, *, operation=None):
-    first = information_dialog_binding(probe, dialog, accessible, pid, process_record, message, operation=operation)
-    information_dialog_binding(probe, dialog, accessible, pid, process_record, message, expected=first, operation=operation)
+def acknowledge_information_dialog(probe, dialog, accessible, pid, process_record, message, click, *, operation=None, locale_code=1):
+    first = information_dialog_binding(probe, dialog, accessible, pid, process_record, message, operation=operation, locale_code=locale_code)
+    information_dialog_binding(probe, dialog, accessible, pid, process_record, message, expected=first, operation=operation, locale_code=locale_code)
     click(tuple(first['point']))
     return first

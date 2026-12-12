@@ -372,7 +372,7 @@ class ReviewedNativeStatusInverseTests(unittest.TestCase):
     def test_exact_current_sources_restore_only_the_fixed_b695_preimages(self):
         contracts = self.contracts()
         for name, expected in self.PREIMAGES.items():
-            raw = contracts.without_reviewed_native_pdf_status(name, contracts.without_reviewed_new_document_locale(name, (ROOT / 'e2e' / name).read_bytes()))
+            raw = contracts.without_reviewed_native_pdf_status(name, contracts.without_reviewed_new_document_locale(name, contracts.without_reviewed_error_recent_locale(name, (ROOT / 'e2e' / name).read_bytes())))
             restored = contracts.without_reviewed_status_locale(name, raw)
             self.assertEqual(hashlib.sha256(restored).hexdigest(), expected)
             self.assertEqual(contracts.current_reviewed_source(name), restored)
@@ -381,7 +381,7 @@ class ReviewedNativeStatusInverseTests(unittest.TestCase):
     def test_missing_duplicate_drift_and_other_save_guard_changes_are_rejected(self):
         contracts = self.contracts()
         for name in self.PREIMAGES:
-            raw = contracts.without_reviewed_native_pdf_status(name, contracts.without_reviewed_new_document_locale(name, (ROOT / 'e2e' / name).read_bytes()))
+            raw = contracts.without_reviewed_native_pdf_status(name, contracts.without_reviewed_new_document_locale(name, contracts.without_reviewed_error_recent_locale(name, (ROOT / 'e2e' / name).read_bytes())))
             before = contracts.without_reviewed_status_locale(name, raw)
             after_hunk = ''.join(contracts.NATIVE_STATUS_LOCALE_INVERSE[name]['hunks'][0]['afterLines']).encode()
             changed_guard = raw.replace(b'startsWith', b'endsWith', 1)
@@ -392,7 +392,7 @@ class ReviewedNativeStatusInverseTests(unittest.TestCase):
 
     def test_forged_postimage_pin_still_requires_literal_hunks_and_original_preimage(self):
         contracts = self.contracts()
-        raw = contracts.without_reviewed_native_pdf_status('driver.py', contracts.without_reviewed_new_document_locale('driver.py', (ROOT / 'e2e/driver.py').read_bytes()))
+        raw = contracts.without_reviewed_native_pdf_status('driver.py', contracts.without_reviewed_new_document_locale('driver.py', contracts.without_reviewed_error_recent_locale('driver.py', (ROOT / 'e2e/driver.py').read_bytes())))
         rows = copy.deepcopy(contracts.NATIVE_STATUS_LOCALE_INVERSE)
         rows['driver.py']['hunks'][0]['afterLines'][0] += '# synthetic hunk drift'
         with patch.object(contracts, 'NATIVE_STATUS_LOCALE_INVERSE', rows):
@@ -426,7 +426,7 @@ class ReviewedNativePdfStatusInverseTests(unittest.TestCase):
 
     def test_exact_pdf_status_hunks_restore_the_fixed_565_driver(self):
         contracts, helper = self.helper()
-        raw = contracts.without_reviewed_new_document_locale('driver.py', (ROOT / 'e2e/driver.py').read_bytes())
+        raw = contracts.without_reviewed_new_document_locale('driver.py', contracts.without_reviewed_error_recent_locale('driver.py', (ROOT / 'e2e/driver.py').read_bytes()))
         prior = helper('driver.py', raw)
         self.assertEqual(hashlib.sha256(prior).hexdigest(),
                          'a3beb5200f74beddc48f67406637ce4f0782c0c9f62227207ced9ba8d07c4666')
@@ -437,7 +437,7 @@ class ReviewedNativePdfStatusInverseTests(unittest.TestCase):
 
     def test_pdf_status_missing_duplicate_drift_and_other_guard_changes_are_rejected(self):
         contracts, helper = self.helper()
-        raw = contracts.without_reviewed_new_document_locale('driver.py', (ROOT / 'e2e/driver.py').read_bytes())
+        raw = contracts.without_reviewed_new_document_locale('driver.py', contracts.without_reviewed_error_recent_locale('driver.py', (ROOT / 'e2e/driver.py').read_bytes()))
         for changed in (raw.replace(b"exportedPdf: 'PDF exported'", b"exportedPdf: 'Exporting PDF...'", 1),
                         raw + b'\n', raw + b"# exportedPdf\n",
                         raw.replace(b'startsWith', b'endsWith', 1)):
@@ -446,7 +446,7 @@ class ReviewedNativePdfStatusInverseTests(unittest.TestCase):
 
     def test_forged_pdf_postimage_pin_still_requires_literal_hunks_and_original_sha(self):
         contracts, helper = self.helper()
-        raw = contracts.without_reviewed_new_document_locale('driver.py', (ROOT / 'e2e/driver.py').read_bytes())
+        raw = contracts.without_reviewed_new_document_locale('driver.py', contracts.without_reviewed_error_recent_locale('driver.py', (ROOT / 'e2e/driver.py').read_bytes()))
         row = copy.deepcopy(contracts.NATIVE_PDF_STATUS_INVERSE)
         row['hunks'][0]['afterLines'][0] += '# synthetic hunk drift'
         with patch.object(contracts, 'NATIVE_PDF_STATUS_INVERSE', row):
@@ -548,9 +548,9 @@ class ReviewedNewDocumentLocaleInverseTests(unittest.TestCase):
         return contracts, helper
 
     def test_exact_current_locale_hunks_restore_only_the_fixed_e65_preimages(self):
-        _, helper = self.helper()
+        contracts, helper = self.helper()
         for name, expected in self.PREIMAGES.items():
-            raw = (ROOT / 'e2e' / name).read_bytes()
+            raw = contracts.without_reviewed_error_recent_locale(name, (ROOT / 'e2e' / name).read_bytes())
             prior = helper(name, raw)
             self.assertEqual(hashlib.sha256(prior).hexdigest(), expected)
             self.assertNotEqual(prior, raw)
@@ -559,7 +559,7 @@ class ReviewedNewDocumentLocaleInverseTests(unittest.TestCase):
 
     def test_postimage_forgery_cannot_bypass_literal_hunk_or_other_original_guards(self):
         contracts, helper = self.helper()
-        raw = (ROOT / 'e2e/driver.py').read_bytes()
+        raw = contracts.without_reviewed_error_recent_locale('driver.py', (ROOT / 'e2e/driver.py').read_bytes())
         rows = copy.deepcopy(contracts.NATIVE_NEW_DOCUMENT_LOCALE_INVERSE)
         rows['driver.py']['hunks'][0]['afterLines'][0] += '# synthetic hunk drift'
         with patch.object(contracts, 'NATIVE_NEW_DOCUMENT_LOCALE_INVERSE', rows):
@@ -571,6 +571,151 @@ class ReviewedNewDocumentLocaleInverseTests(unittest.TestCase):
         with patch.object(contracts, 'NATIVE_NEW_DOCUMENT_LOCALE_INVERSE', rows):
             with self.assertRaisesRegex(ValueError, 'Reviewed new-document locale original bytes differ'):
                 helper('driver.py', changed)
+
+
+class NativeFailureLocaleTests(unittest.TestCase):
+    def observe(self, text, *, code=2, purpose='drop', modal=False):
+        from types import ModuleType
+        session = driver.Session.__new__(driver.Session)
+        session.mode='native';session.proc=SimpleNamespace(pid=202);session.dialogs=[]
+        reads=[]
+        session.page=SimpleNamespace(evaluate=lambda expression:(reads.append('locale') or code),
+            locator=lambda selector:SimpleNamespace(inner_text=lambda:text), wait_for_timeout=lambda milliseconds:None)
+        desktop=SimpleNamespace(windows=lambda **kwargs: [SimpleNamespace(is_visible=lambda:True)] if modal else [])
+        module=ModuleType('pywinauto');module.Desktop=lambda **kwargs:desktop
+        def once(check, *, timeout, pump):
+            self.assertEqual(timeout,30);return check()
+        with patch.dict(sys.modules,{'pywinauto':module}), patch.object(driver,'until',side_effect=once), \
+                patch('native_controls.dismiss_error_dialog', return_value='source-known synthetic modal') as dismiss:
+            value=session.wait_open_failure(purpose=purpose, **({'locale_code':code} if purpose=='open' else {}))
+        return value,reads,dismiss
+
+    def test_source_defined_open_and_drop_status_prefixes_accept_both_locales(self):
+        for code, opening, dropping in ((1,'파일 열기 실패: ','파일 로드 실패: '),
+                                       (2,'Open file failed: ','Failed to load the file: ')):
+            for purpose,prefix in (('open',opening),('drop',dropping)):
+                with self.subTest(code=code,purpose=purpose):
+                    text=prefix+'synthetic'
+                    value,reads,dismiss=self.observe(text,code=code,purpose=purpose,modal=purpose=='open')
+                    self.assertEqual(value,text)
+                    if purpose=='open':
+                        dismiss.assert_called_once_with(202,locale_code=code,purpose='open');self.assertEqual(reads,[])
+                    else:dismiss.assert_not_called()
+        for code,text in ((2,'파일 로드 실패: synthetic'),(1,'Failed to load the file: synthetic'),
+                          (2,'prefix Failed to load the file: synthetic'),(2,'Failed to load the file')):
+            self.assertFalse(self.observe(text,code=code)[0])
+
+    def test_drop_never_dismisses_an_unexpected_modal_or_unknown_language(self):
+        with self.assertRaises(RuntimeError):self.observe('Failed to load the file: synthetic',modal=True)
+        self.assertFalse(self.observe('Failed to load the file: synthetic',code=0)[0])
+        self.assertFalse(self.observe('Open file failed: synthetic',purpose='open',modal=False)[0])
+        with self.assertRaises(ValueError):self.observe('synthetic',purpose='unknown')
+        with self.assertRaises(ValueError):self.observe('synthetic',purpose='open',code=0)
+
+    def test_repeated_matching_modal_during_status_wait_never_sends_a_second_confirmation(self):
+        from types import ModuleType
+        session=driver.Session.__new__(driver.Session)
+        session.mode='native';session.proc=SimpleNamespace(pid=202);session.dialogs=[]
+        session.page=SimpleNamespace(locator=lambda selector:SimpleNamespace(inner_text=lambda:'Loading file...'),
+            evaluate=lambda expression:self.fail('No DOM RPC during open-error modal'), wait_for_timeout=lambda milliseconds:None)
+        module=ModuleType('pywinauto');module.Desktop=lambda **kwargs:SimpleNamespace(
+            windows=lambda **kwargs:[SimpleNamespace(is_visible=lambda:True)])
+        def two_polls(check, *, timeout, pump):
+            self.assertEqual(timeout,30);self.assertFalse(check());return check()
+        caught=None
+        with patch.dict(sys.modules,{'pywinauto':module}),patch.object(driver,'until',side_effect=two_polls), \
+                patch('native_controls.dismiss_error_dialog',return_value='source-known synthetic modal') as dismiss:
+            try:session.wait_open_failure(purpose='open',locale_code=2)
+            except RuntimeError as error:caught=error
+        self.assertEqual(dismiss.call_count,1)
+        self.assertIsNotNone(caught)
+
+    def test_failed_confirmation_attempt_is_not_repeated_or_replaced(self):
+        from types import ModuleType
+        session=driver.Session.__new__(driver.Session)
+        session.mode='native';session.proc=SimpleNamespace(pid=202);session.dialogs=[]
+        session.page=SimpleNamespace(wait_for_timeout=lambda milliseconds:None)
+        module=ModuleType('pywinauto');module.Desktop=lambda **kwargs:SimpleNamespace(
+            windows=lambda **kwargs:[SimpleNamespace(is_visible=lambda:True)])
+        original=AssertionError('Synthetic original confirmation failure');observed=[]
+        def two_polls(check, *, timeout, pump):
+            try:check()
+            except AssertionError as error:observed.append(error)
+            return check()
+        with patch.dict(sys.modules,{'pywinauto':module}),patch.object(driver,'until',side_effect=two_polls), \
+                patch('native_controls.dismiss_error_dialog',side_effect=original) as dismiss:
+            self.assertFalse(session.wait_open_failure(purpose='open',locale_code=2))
+        self.assertEqual(dismiss.call_count,1);self.assertEqual(len(observed),1)
+        self.assertIs(observed[0],original)
+
+    def test_real_until_cannot_heal_an_unexpected_or_repeated_native_modal(self):
+        from types import ModuleType
+        for purpose in ('open','drop'):
+            with self.subTest(purpose=purpose):
+                session=driver.Session.__new__(driver.Session)
+                session.mode='native';session.proc=SimpleNamespace(pid=202);session.dialogs=[]
+                statuses=iter(['Loading file...','Open file failed: synthetic'] if purpose=='open' else ['Failed to load the file: synthetic'])
+                session.page=SimpleNamespace(evaluate=lambda expression:2,wait_for_timeout=lambda milliseconds:None,
+                    locator=lambda selector:SimpleNamespace(inner_text=lambda:next(statuses)))
+                modal=[SimpleNamespace(is_visible=lambda:True)]
+                windows=SimpleNamespace(windows=__import__('unittest.mock',fromlist=['Mock']).Mock(
+                    side_effect=[modal,modal,[]] if purpose=='open' else [modal,[]]))
+                module=ModuleType('pywinauto');module.Desktop=lambda **kwargs:windows
+                with patch.dict(sys.modules,{'pywinauto':module}),patch.object(driver.time,'monotonic',side_effect=range(10)), \
+                        patch('native_controls.dismiss_error_dialog',return_value='source-known synthetic modal') as dismiss:
+                    with self.assertRaises(RuntimeError):
+                        session.wait_open_failure(purpose=purpose,**({'locale_code':2} if purpose=='open' else {}))
+                self.assertEqual(dismiss.call_count,1 if purpose=='open' else 0)
+                self.assertEqual(windows.windows.call_count,2 if purpose=='open' else 1)
+
+
+class NativeFailureCatalogueTests(unittest.TestCase):
+    def test_all_error_and_recent_keys_match_the_fixed_public_hop_catalogue(self):
+        helper=driver.native_public_text_for_locale
+        for code,locale in ((1,'ko'),(2,'en')):
+            raw=(ROOT/f'tests/fixtures/hop-0.5.6-locale-{locale}.ts').read_bytes()
+            self.assertEqual(hashlib.sha256(raw).hexdigest(),CATALOGUE_SHA[locale])
+            def text(key):
+                found=re.findall(r'^\s*"'+re.escape(key)+r'": ("(?:[^"\\]|\\.)*"),?$',raw.decode(),re.M)
+                self.assertEqual(len(found),1);return json.loads(found[0])
+            action=text('hop.action.openFile')
+            expected={'openFailurePrefix':text('hop.status.actionFailed').replace('{action}',action).split('{message}')[0],
+                'openErrorAlertPrefix':text('hop.status.actionFailedAlert').replace('{action}',action).split('{message}')[0],
+                'dropFailurePrefix':text('hop.status.fileLoadFailed').split('{error}')[0],
+                'noRecent':text('hop.status.noRecent'),'noRecentAlert':text('hop.status.noRecentAlert'),
+                'cancel':text('hop.common.cancel')}
+            for key,value in expected.items():self.assertEqual(helper(code,key),value)
+        for code in (0,True,None,'en',3):
+            with self.subTest(code=code),self.assertRaises(ValueError):helper(code,'noRecent')
+        with self.assertRaises(ValueError):helper(2,'unknown')
+
+class ReviewedNativeErrorRecentInverseTests(unittest.TestCase):
+    PREIMAGES = {'driver.py': 'a3fb7ef0e93252625a5e8000c9545f10e826d22855f2c468d43d9ad62bdc071f', 'native_controls.py': '61c484a862b80c13bfbbf6b830c8b812c51914e464ac3c879d49580cb739466a', 'test_editor.py': '962bf44fd48d2ce47a2807ae45f8ad3607c7b2c2a898f1b714902275552d8783', 'test_supported_features.py': 'f3772e1946df6a78c1882ad7548cdede012b0757297fc484bd9173a59b6d7ef8'}
+    def test_current_hunks_restore_only_the_fixed_core_preimages(self):
+        import test_clipboard_callback_observation as contracts
+        for name,expected in self.PREIMAGES.items():
+            raw=(ROOT/'e2e'/name).read_bytes()
+            before=contracts.without_reviewed_error_recent_locale(name,raw)
+            self.assertEqual(hashlib.sha256(before).hexdigest(),expected)
+            self.assertNotEqual(before,raw)
+            self.assertEqual(contracts.without_reviewed_error_recent_locale(name,before),before)
+            for damaged in (raw+b'\n', raw+''.join(contracts.NATIVE_ERROR_RECENT_LOCALE_INVERSE[name]['hunks'][0]['afterLines']).encode()):
+                with self.assertRaises(ValueError):contracts.without_reviewed_error_recent_locale(name,damaged)
+
+    def test_forged_postimage_still_cannot_change_literal_hunks_or_original_guards(self):
+        import test_clipboard_callback_observation as contracts
+        raw=(ROOT/'e2e/driver.py').read_bytes()
+        rows=copy.deepcopy(contracts.NATIVE_ERROR_RECENT_LOCALE_INVERSE)
+        rows['driver.py']['hunks'][0]['afterLines'][0]+='# synthetic hunk drift'
+        with patch.object(contracts,'NATIVE_ERROR_RECENT_LOCALE_INVERSE',rows):
+            with self.assertRaisesRegex(ValueError,'Reviewed native error/recent locale hunk differs'):
+                contracts.without_reviewed_error_recent_locale('driver.py',raw)
+        changed=raw.replace(b'startsWith',b'endsWith',1)
+        rows=copy.deepcopy(contracts.NATIVE_ERROR_RECENT_LOCALE_INVERSE)
+        rows['driver.py'].update(afterBytes=len(changed),afterSha256=hashlib.sha256(changed).hexdigest())
+        with patch.object(contracts,'NATIVE_ERROR_RECENT_LOCALE_INVERSE',rows):
+            with self.assertRaisesRegex(ValueError,'Reviewed native error/recent locale original bytes differ'):
+                contracts.without_reviewed_error_recent_locale('driver.py',changed)
 
 
 if __name__ == '__main__':

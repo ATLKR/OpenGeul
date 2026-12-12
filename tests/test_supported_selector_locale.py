@@ -194,8 +194,9 @@ class SupportedSelectorLocaleTests(unittest.TestCase):
             self.assertEqual(page.observations, 0)
 
     def test_only_the_three_literals_and_driver_imports_change_the_original_ast(self):
+        from test_clipboard_callback_observation import without_reviewed_error_recent_locale
         for filename, (_, key, old, expected) in CASES.items():
-            tree = ast.parse((ROOT / 'e2e' / filename).read_text())
+            tree = ast.parse(without_reviewed_error_recent_locale(filename, (ROOT / 'e2e' / filename).read_bytes()))
             restored = copy.deepcopy(tree)
             calls = [n for n in ast.walk(restored) if isinstance(n, ast.Call)
                      and isinstance(n.func, ast.Name) and n.func.id == 'native_public_text']

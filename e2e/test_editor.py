@@ -8,9 +8,8 @@ import unittest
 import zipfile
 import xml.etree.ElementTree as ET
 from playwright.sync_api import expect
-from driver import Session, digest, edit, menu, until, primary_modifier, native_public_text
+from driver import Session, digest, edit, menu, until, primary_modifier, native_public_text, native_locale_code
 from hwpx_oracle import inspect_hwpx
-from native_controls import dismiss_error_dialog
 
 FIXTURES=Path(os.environ['E2E_FIXTURES']).resolve()
 OUTPUT=Path(os.environ['E2E_OUTPUT']).resolve()
@@ -228,11 +227,11 @@ class NativeTests(EditorTests):
 
     def test_corrupt_open_leaves_original_document_usable(self):
         original=digest(self.document)
+        locale_code=native_locale_code(self.page)
+        self.assertIn(locale_code,(1,2))
         menu(self.page,'file:open')
         self.session.native_dialog(FIXTURES/'invalid.hwpx')
-        message=dismiss_error_dialog(self.session.proc.pid)
-        self.session.dialogs.append({'type':'native-error','message':message})
-        expect(self.page.locator('#sb-message')).to_contain_text('파일 열기 실패')
+        self.session.wait_open_failure(purpose='open',locale_code=locale_code)
         self.assertEqual(digest(self.document),original)
         edit(self.page,' AFTER-ERROR ')
         self.assertIn('AFTER-ERROR',inspect_hwpx(self.save())['text'])

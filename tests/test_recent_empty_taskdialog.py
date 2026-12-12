@@ -46,12 +46,12 @@ def fixture():
 
 
 class RecentEmptyTaskDialogTests(unittest.TestCase):
-    def acknowledge(self, *, mutate=None, operation=OPERATION, message=MESSAGE):
+    def acknowledge(self, *, mutate=None, operation=OPERATION, message=MESSAGE, locale_code=1):
         self.inputs=[]
         probe,dialog,accessible,button=fixture()
         if mutate:mutate(probe,dialog,accessible,button)
         value=native_controls.acknowledge_information_dialog(probe,dialog,accessible,202,
-            {'creation':123,'session':1},message,self.inputs.append,operation=operation)
+            {'creation':123,'session':1},message,self.inputs.append,operation=operation,locale_code=locale_code)
         return value,probe
 
     def test_zero_physical_gwl_is_separate_from_the_source_default_ok_definition(self):
@@ -64,6 +64,20 @@ class RecentEmptyTaskDialogTests(unittest.TestCase):
         self.assertNotIn('buttonId',value)
         self.assertNotIn('callbackObserved',value)
         self.assertEqual((probe.reads,probe.owner_reads,probe.verified),(2,2,4))
+
+    def test_english_recent_alert_keeps_two_bindings_one_input_and_exact_message(self):
+        def english(probe,dialog,accessible,button):
+            accessible.descendants=lambda **kwargs:[Control('No recent documents.')]
+        value,probe=self.acknowledge(mutate=english,message='No recent documents.',locale_code=2)
+        self.assertEqual(self.inputs,[(50,60)])
+        self.assertEqual(value['message'],'No recent documents.')
+        self.assertEqual((probe.reads,probe.owner_reads,probe.verified),(2,2,4))
+        for code in (0,True,3):
+            with self.subTest(code=code),self.assertRaises((AssertionError,ValueError)):
+                self.acknowledge(mutate=english,message='No recent documents.',locale_code=code)
+            self.assertEqual(self.inputs,[])
+        with self.assertRaises(AssertionError):self.acknowledge(message=MESSAGE,locale_code=2)
+        self.assertEqual(self.inputs,[])
 
     def test_explicit_operation_is_required_and_no_other_request_can_use_this_branch(self):
         for operation,message in ((None,MESSAGE),('other',MESSAGE),(OPERATION,'other'),(True,MESSAGE)):
@@ -178,10 +192,10 @@ class RecentSessionTests(unittest.TestCase):
             dialog.text='OpenGeul'
             base_window=probe.window
             probe.window=lambda hwnd:dict(hwnd=20,root=20,pid=202,tid=90,cls='Tauri Window',visible=True,enabled=False,owners=[]) if hwnd==20 else base_window(hwnd)
-            self.assertEqual(kwargs,{'operation':OPERATION})
+            self.assertEqual(kwargs,{'operation':OPERATION,'locale_code':1})
             return original(probe,dialog,accessible,pid,record,message,click,**kwargs)
         method=driver.Session.acknowledge_native_information
-        def call(session,message):return method(session,message,operation=OPERATION)
+        def call(session,message):return method(session,message,operation=OPERATION,locale_code=1)
         with patch.object(driver.Session,'acknowledge_native_information',call),patch.object(driver,'acknowledge_information_dialog',operation):
             record=legacy.NativeInformationTests.session_acknowledge(self,button_id=0)
         self.assertEqual(self.physical_inputs,[(50,60)])

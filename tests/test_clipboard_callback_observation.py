@@ -1269,9 +1269,505 @@ def without_reviewed_new_document_locale(name, raw):
         raise ValueError('Reviewed new-document locale original bytes differ')
     return restored
 
+
+NATIVE_ERROR_RECENT_LOCALE_INVERSE = {'driver.py': {'beforeBytes': 48642,
+               'beforeSha256': 'a3fb7ef0e93252625a5e8000c9545f10e826d22855f2c468d43d9ad62bdc071f',
+               'afterBytes': 51224,
+               'afterSha256': '0eb111e342b5093ea5354d104d8ceab6cd04720106f8ba79933fde3b8ce720e4',
+               'hunks': [{'afterStart': 62,
+                          'beforeLines': ["    'about': {1: '제품 정보', 2: 'About'},\n",
+                                          "    'replaceAll': {1: '모두 바꾸기', 2: 'Replace All'},\n",
+                                          '}\n',
+                                          'NATIVE_LOADED_PREDICATE = r"""(request) => {\n'],
+                          'afterLines': ["    'about': {1: '제품 정보', 2: 'About'},\n",
+                                         "    'replaceAll': {1: '모두 바꾸기', 2: 'Replace All'},\n",
+                                         "    'openFailurePrefix': {1: '파일 열기 실패: ', 2: 'Open file "
+                                         "failed: '},\n",
+                                         "    'openErrorAlertPrefix': {1: '파일 열기에 실패했습니다:\\n', 2: 'Open "
+                                         "file failed:\\n'},\n",
+                                         "    'dropFailurePrefix': {1: '파일 로드 실패: ', 2: 'Failed to load "
+                                         "the file: '},\n",
+                                         "    'noRecent': {1: '최근 문서가 없습니다', 2: 'No recent "
+                                         "documents'},\n",
+                                         "    'noRecentAlert': {1: '최근 문서가 없습니다.', 2: 'No recent "
+                                         "documents.'},\n",
+                                         "    'cancel': {1: '취소', 2: 'Cancel'},\n",
+                                         '}\n',
+                                         'NATIVE_LOADED_PREDICATE = r"""(request) => {\n']},
+                         {'afterStart': 91,
+                          'beforeLines': ['    if type(key) is not str or key not in '
+                                          'NATIVE_PUBLIC_TEXT:\n',
+                                          "        raise ValueError('Unknown public native text key')\n",
+                                          '    code = native_locale_code(page)\n',
+                                          '    if code not in (1, 2):\n',
+                                          "        raise ValueError('Unknown public native locale')\n",
+                                          '    return NATIVE_PUBLIC_TEXT[key][code]\n'],
+                          'afterLines': ['    if type(key) is not str or key not in '
+                                         'NATIVE_PUBLIC_TEXT:\n',
+                                         "        raise ValueError('Unknown public native text key')\n",
+                                         '    return '
+                                         'native_public_text_for_locale(native_locale_code(page), '
+                                         'key)\n',
+                                         '\n',
+                                         '\n',
+                                         'def native_public_text_for_locale(code, key):\n',
+                                         '    if type(key) is not str or key not in '
+                                         'NATIVE_PUBLIC_TEXT:\n',
+                                         "        raise ValueError('Unknown public native text key')\n",
+                                         '    if type(code) is not int or code not in (1, 2):\n',
+                                         "        raise ValueError('Unknown public native locale')\n",
+                                         '    return NATIVE_PUBLIC_TEXT[key][code]\n']},
+                         {'afterStart': 385,
+                          'beforeLines': ['        return until(completed, timeout=60, pump=lambda n: '
+                                          'self.page.wait_for_timeout(n*1000))\n',
+                                          '\n',
+                                          '    def wait_open_failure(self):\n',
+                                          '        """실제 DnD의 공개 status/native 오류를 관측하고 소유 modal만 '
+                                          '닫는다."""\n',
+                                          "        if self.mode != 'native':\n",
+                                          "            raise ValueError('Native file-drop failure "
+                                          "observation requires native UI')\n",
+                                          '        from pywinauto import Desktop\n',
+                                          '        def failed():\n',
+                                          '            dialogs = [w for w in '
+                                          "Desktop(backend='win32').windows(process=self.proc.pid, "
+                                          "class_name='#32770') if w.is_visible()]\n",
+                                          '            if dialogs:\n',
+                                          '                from native_controls import '
+                                          'dismiss_error_dialog\n',
+                                          '                message = '
+                                          'dismiss_error_dialog(self.proc.pid)\n',
+                                          "                self.dialogs.append({'type': 'native-error', "
+                                          "'message': message})\n",
+                                          '            status = '
+                                          "self.page.locator('#sb-message').inner_text()\n",
+                                          "            return status if '파일 열기 실패' in status or '파일 로드 "
+                                          "실패' in status else False\n",
+                                          '        return until(failed, timeout=30, pump=lambda n: '
+                                          'self.page.wait_for_timeout(n*1000))\n',
+                                          '\n'],
+                          'afterLines': ['        return until(completed, timeout=60, pump=lambda n: '
+                                         'self.page.wait_for_timeout(n*1000))\n',
+                                         '\n',
+                                         "    def wait_open_failure(self, *, purpose='drop', "
+                                         'locale_code=None):\n',
+                                         '        """Observe one closed file-error purpose, preserving '
+                                         'the existing owned input."""\n',
+                                         "        if self.mode != 'native':\n",
+                                         "            raise ValueError('Native file-drop failure "
+                                         "observation requires native UI')\n",
+                                         '        if type(purpose) is not str or purpose not in '
+                                         "('open', 'drop'):\n",
+                                         "            raise ValueError('Unknown native file-error "
+                                         "purpose')\n",
+                                         '        if locale_code is not None and (type(locale_code) is '
+                                         'not int or locale_code not in (1, 2)):\n',
+                                         "            raise ValueError('Unknown pre-input native "
+                                         "file-error locale')\n",
+                                         "        if purpose == 'open' and locale_code is None:\n",
+                                         "            raise ValueError('Native open-error needs its "
+                                         "pre-input locale context')\n",
+                                         '        from pywinauto import Desktop\n',
+                                         '        modal_attempted = modal_dismissed = False\n',
+                                         '        def failed():\n',
+                                         '            nonlocal modal_attempted, modal_dismissed\n',
+                                         '            if modal_attempted and not modal_dismissed:\n',
+                                         '                return False  # Keep the original failed '
+                                         "attempt as until's last error.\n",
+                                         '            dialogs = [w for w in '
+                                         "Desktop(backend='win32').windows(process=self.proc.pid, "
+                                         "class_name='#32770') if w.is_visible()]\n",
+                                         '            if dialogs:\n',
+                                         "                if purpose != 'open':\n",
+                                         "                    raise RuntimeError('Unexpected native "
+                                         "modal in the source no-alert drop path')\n",
+                                         '                from native_controls import '
+                                         'dismiss_error_dialog\n',
+                                         '                if modal_attempted:\n',
+                                         "                    raise RuntimeError('Repeated native error "
+                                         "modal after its original confirmation')\n",
+                                         '                modal_attempted = True\n',
+                                         '                message = dismiss_error_dialog(self.proc.pid, '
+                                         'locale_code=locale_code, purpose=purpose)\n',
+                                         "                self.dialogs.append({'type': 'native-error', "
+                                         "'message': message})\n",
+                                         '                modal_dismissed = True\n',
+                                         '            code = locale_code if locale_code is not None '
+                                         'else native_locale_code(self.page)\n',
+                                         "            if code == 0 or purpose == 'open' and not "
+                                         'modal_dismissed:\n',
+                                         '                return False\n',
+                                         '            prefix = native_public_text_for_locale(code, '
+                                         "'openFailurePrefix' if purpose == 'open' else "
+                                         "'dropFailurePrefix')\n",
+                                         '            status = '
+                                         "self.page.locator('#sb-message').inner_text()\n",
+                                         '            return status if status.startswith(prefix) else '
+                                         'False\n',
+                                         '        return until(failed, timeout=30, pump=lambda n: '
+                                         'self.page.wait_for_timeout(n*1000))\n',
+                                         '\n']},
+                         {'afterStart': 590,
+                          'beforeLines': ['            pass\n',
+                                          '\n',
+                                          '    def acknowledge_native_information(self, message, *, '
+                                          'operation=None):\n',
+                                          '        """Physically acknowledge an exact informational '
+                                          'dialog of this native PID."""\n',
+                                          "        if self.mode != 'native' or os.name != 'nt':\n",
+                                          "            raise ValueError('Actual Windows information "
+                                          "dialog is required')\n",
+                                          '        from pywinauto import Desktop, mouse\n',
+                                          '        from print_focus import WindowsFocusProbe, '
+                                          '_bind_native_print_processes\n'],
+                          'afterLines': ['            pass\n',
+                                         '\n',
+                                         '    def acknowledge_native_information(self, message, *, '
+                                         'operation=None, locale_code=None):\n',
+                                         '        """Physically acknowledge an exact informational '
+                                         'dialog of this native PID."""\n',
+                                         "        if self.mode != 'native' or os.name != 'nt':\n",
+                                         "            raise ValueError('Actual Windows information "
+                                         "dialog is required')\n",
+                                         "        information_options = {'operation': operation}\n",
+                                         "        if operation == 'file:open-recent-empty':\n",
+                                         '            # Bind locale before triggering a native/JS '
+                                         'alert; no DOM RPC while it is open.\n',
+                                         '            native_public_text_for_locale(locale_code, '
+                                         "'noRecentAlert')\n",
+                                         "            information_options['locale_code'] = "
+                                         'locale_code\n',
+                                         '        elif locale_code is not None:\n',
+                                         "            raise ValueError('Unknown locale context for "
+                                         "native information operation')\n",
+                                         '        from pywinauto import Desktop, mouse\n',
+                                         '        from print_focus import WindowsFocusProbe, '
+                                         '_bind_native_print_processes\n']},
+                         {'afterStart': 614,
+                          'beforeLines': ['            dialog.set_focus()\n',
+                                          '            record = acknowledge_information_dialog(probe, '
+                                          'dialog, accessible, self.proc.pid,\n',
+                                          '                records[self.proc.pid], message, lambda '
+                                          'point: mouse.click(coords=point), operation=operation)\n',
+                                          '            def closed():\n',
+                                          '                probe.verify_process(self.proc.pid, '
+                                          'records[self.proc.pid])\n'],
+                          'afterLines': ['            dialog.set_focus()\n',
+                                         '            record = acknowledge_information_dialog(probe, '
+                                         'dialog, accessible, self.proc.pid,\n',
+                                         '                records[self.proc.pid], message, lambda '
+                                         'point: mouse.click(coords=point), **information_options)\n',
+                                         '            def closed():\n',
+                                         '                probe.verify_process(self.proc.pid, '
+                                         'records[self.proc.pid])\n']}]},
+ 'native_controls.py': {'beforeBytes': 21169,
+                        'beforeSha256': '61c484a862b80c13bfbbf6b830c8b812c51914e464ac3c879d49580cb739466a',
+                        'afterBytes': 21605,
+                        'afterSha256': '6a2113f0cbc3afa36ee9e6551795b85159b94bb78a25a95b13b2b96a5909692a',
+                        'hunks': [{'afterStart': 147,
+                                   'beforeLines': ['\n',
+                                                   '\n',
+                                                   'def dismiss_error_dialog(pid: int) -> str:\n',
+                                                   '    """Read the actual TaskDialog text through its '
+                                                   'HWND, then dismiss it physically."""\n',
+                                                   '    from pywinauto import Desktop\n',
+                                                   "    dialog=bind_dialog(Desktop(backend='win32'), "
+                                                   'pid)\n'],
+                                   'afterLines': ['\n',
+                                                  '\n',
+                                                  'def dismiss_error_dialog(pid: int, *, locale_code=1, '
+                                                  "purpose='open') -> str:\n",
+                                                  '    """Read the actual TaskDialog text through its '
+                                                  'HWND, then dismiss it physically."""\n',
+                                                  '    from driver import '
+                                                  'native_public_text_for_locale\n',
+                                                  '    if type(purpose) is not str or purpose != '
+                                                  "'open':\n",
+                                                  "        raise AssertionError('Unknown source-defined "
+                                                  "native error purpose')\n",
+                                                  '    prefix = '
+                                                  'native_public_text_for_locale(locale_code, '
+                                                  "'openErrorAlertPrefix')\n",
+                                                  '    from pywinauto import Desktop\n',
+                                                  "    dialog=bind_dialog(Desktop(backend='win32'), "
+                                                  'pid)\n']},
+                                  {'afterStart': 160,
+                                   'beforeLines': ["    message='\\n'.join(control.window_text() for "
+                                                   'control in '
+                                                   "accessible.descendants(control_type='Text')\n",
+                                                   '                      if control.window_text())\n',
+                                                   "    if '실패' not in message and '오류' not in "
+                                                   'message:\n',
+                                                   "        raise AssertionError(f'Expected the native "
+                                                   "file-open error, got {message!r}')\n",
+                                                   '    buttons=[control for control in '
+                                                   "dialog.descendants(class_name='Button')\n"],
+                                   'afterLines': ["    message='\\n'.join(control.window_text() for "
+                                                  'control in '
+                                                  "accessible.descendants(control_type='Text')\n",
+                                                  '                      if control.window_text())\n',
+                                                  '    if not message.startswith(prefix):\n',
+                                                  "        raise AssertionError(f'Expected the native "
+                                                  "file-open error, got {message!r}')\n",
+                                                  '    buttons=[control for control in '
+                                                  "dialog.descendants(class_name='Button')\n"]},
+                                  {'afterStart': 265,
+                                   'beforeLines': ['\n',
+                                                   '\n',
+                                                   'def information_dialog_binding(probe, dialog, '
+                                                   'accessible, pid, process_record, message, *, '
+                                                   'expected=None, operation=None):\n',
+                                                   '    """Bind one exact public native message and its '
+                                                   'actual confirmation point."""\n',
+                                                   '    recent_empty = type(operation) is str and '
+                                                   "operation == 'file:open-recent-empty'\n",
+                                                   '    if operation is not None and not recent_empty '
+                                                   "or recent_empty and message != '최근 문서가 없습니다.':\n",
+                                                   "        raise AssertionError('Unknown "
+                                                   "source-defined native information operation')\n",
+                                                   '    probe.verify_process(pid, process_record)\n'],
+                                   'afterLines': ['\n',
+                                                  '\n',
+                                                  'def information_dialog_binding(probe, dialog, '
+                                                  'accessible, pid, process_record, message, *, '
+                                                  'expected=None, operation=None, locale_code=1):\n',
+                                                  '    """Bind one exact public native message and its '
+                                                  'actual confirmation point."""\n',
+                                                  '    recent_empty = type(operation) is str and '
+                                                  "operation == 'file:open-recent-empty'\n",
+                                                  '    from driver import '
+                                                  'native_public_text_for_locale\n',
+                                                  '    if operation is not None and not recent_empty or '
+                                                  'recent_empty and message != '
+                                                  'native_public_text_for_locale(locale_code, '
+                                                  "'noRecentAlert'):\n",
+                                                  "        raise AssertionError('Unknown source-defined "
+                                                  "native information operation')\n",
+                                                  '    probe.verify_process(pid, process_record)\n']},
+                                  {'afterStart': 349,
+                                   'beforeLines': ['\n',
+                                                   '\n',
+                                                   'def acknowledge_information_dialog(probe, dialog, '
+                                                   'accessible, pid, process_record, message, click, *, '
+                                                   'operation=None):\n',
+                                                   '    first = information_dialog_binding(probe, '
+                                                   'dialog, accessible, pid, process_record, message, '
+                                                   'operation=operation)\n',
+                                                   '    information_dialog_binding(probe, dialog, '
+                                                   'accessible, pid, process_record, message, '
+                                                   'expected=first, operation=operation)\n',
+                                                   "    click(tuple(first['point']))\n",
+                                                   '    return first\n'],
+                                   'afterLines': ['\n',
+                                                  '\n',
+                                                  'def acknowledge_information_dialog(probe, dialog, '
+                                                  'accessible, pid, process_record, message, click, *, '
+                                                  'operation=None, locale_code=1):\n',
+                                                  '    first = information_dialog_binding(probe, '
+                                                  'dialog, accessible, pid, process_record, message, '
+                                                  'operation=operation, locale_code=locale_code)\n',
+                                                  '    information_dialog_binding(probe, dialog, '
+                                                  'accessible, pid, process_record, message, '
+                                                  'expected=first, operation=operation, '
+                                                  'locale_code=locale_code)\n',
+                                                  "    click(tuple(first['point']))\n",
+                                                  '    return first\n']}]},
+ 'test_editor.py': {'beforeBytes': 12873,
+                    'beforeSha256': '962bf44fd48d2ce47a2807ae45f8ad3607c7b2c2a898f1b714902275552d8783',
+                    'afterBytes': 12786,
+                    'afterSha256': '42aa8a18ed2498c4370ef0001e422ee75640a84d3fe2d6913c5c07ba58842336',
+                    'hunks': [{'afterStart': 8,
+                               'beforeLines': ['import xml.etree.ElementTree as ET\n',
+                                               'from playwright.sync_api import expect\n',
+                                               'from driver import Session, digest, edit, menu, until, '
+                                               'primary_modifier, native_public_text\n',
+                                               'from hwpx_oracle import inspect_hwpx\n',
+                                               'from native_controls import dismiss_error_dialog\n',
+                                               '\n',
+                                               "FIXTURES=Path(os.environ['E2E_FIXTURES']).resolve()\n"],
+                               'afterLines': ['import xml.etree.ElementTree as ET\n',
+                                              'from playwright.sync_api import expect\n',
+                                              'from driver import Session, digest, edit, menu, until, '
+                                              'primary_modifier, native_public_text, '
+                                              'native_locale_code\n',
+                                              'from hwpx_oracle import inspect_hwpx\n',
+                                              '\n',
+                                              "FIXTURES=Path(os.environ['E2E_FIXTURES']).resolve()\n"]},
+                              {'afterStart': 227,
+                               'beforeLines': ['    def '
+                                               'test_corrupt_open_leaves_original_document_usable(self):\n',
+                                               '        original=digest(self.document)\n',
+                                               "        menu(self.page,'file:open')\n",
+                                               '        '
+                                               "self.session.native_dialog(FIXTURES/'invalid.hwpx')\n",
+                                               '        '
+                                               'message=dismiss_error_dialog(self.session.proc.pid)\n',
+                                               '        '
+                                               "self.session.dialogs.append({'type':'native-error','message':message})\n",
+                                               '        '
+                                               "expect(self.page.locator('#sb-message')).to_contain_text('파일 "
+                                               "열기 실패')\n",
+                                               '        '
+                                               'self.assertEqual(digest(self.document),original)\n',
+                                               "        edit(self.page,' AFTER-ERROR ')\n"],
+                               'afterLines': ['    def '
+                                              'test_corrupt_open_leaves_original_document_usable(self):\n',
+                                              '        original=digest(self.document)\n',
+                                              '        locale_code=native_locale_code(self.page)\n',
+                                              '        self.assertIn(locale_code,(1,2))\n',
+                                              "        menu(self.page,'file:open')\n",
+                                              '        '
+                                              "self.session.native_dialog(FIXTURES/'invalid.hwpx')\n",
+                                              '        '
+                                              "self.session.wait_open_failure(purpose='open',locale_code=locale_code)\n",
+                                              '        '
+                                              'self.assertEqual(digest(self.document),original)\n',
+                                              "        edit(self.page,' AFTER-ERROR ')\n"]}]},
+ 'test_supported_features.py': {'beforeBytes': 22249,
+                                'beforeSha256': 'f3772e1946df6a78c1882ad7548cdede012b0757297fc484bd9173a59b6d7ef8',
+                                'afterBytes': 22574,
+                                'afterSha256': '59289771cf2044aae1e0f50cd5f9fbafa81ae9a1385c9beb7a8fd8a682767b3f',
+                                'hunks': [{'afterStart': 12,
+                                           'beforeLines': ['import subprocess\n',
+                                                           'from playwright.sync_api import expect\n',
+                                                           'from driver import Session, digest, edit, '
+                                                           'menu, primary_modifier, until, '
+                                                           'native_public_text\n',
+                                                           'from hwpx_oracle import inspect_hwpx\n',
+                                                           'from native_architecture import '
+                                                           'verify_process\n'],
+                                           'afterLines': ['import subprocess\n',
+                                                          'from playwright.sync_api import expect\n',
+                                                          'from driver import Session, digest, edit, '
+                                                          'menu, primary_modifier, until, '
+                                                          'native_public_text, native_locale_code, '
+                                                          'native_public_text_for_locale\n',
+                                                          'from hwpx_oracle import inspect_hwpx\n',
+                                                          'from native_architecture import '
+                                                          'verify_process\n']},
+                                          {'afterStart': 160,
+                                           'beforeLines': ['    def recent_paths(self):\n',
+                                                           '        self.recent_guard()\n',
+                                                           '        menu(self.page, '
+                                                           "'file:open-recent')\n",
+                                                           '        dialog = '
+                                                           "self.page.locator('.recent-documents-dialog')\n"],
+                                           'afterLines': ['    def recent_paths(self):\n',
+                                                          '        self.recent_guard()\n',
+                                                          '        '
+                                                          'locale_code=native_locale_code(self.page)\n',
+                                                          '        self.assertIn(locale_code,(1,2))\n',
+                                                          '        '
+                                                          "empty_status=native_public_text_for_locale(locale_code,'noRecent')\n",
+                                                          '        '
+                                                          "empty_alert=native_public_text_for_locale(locale_code,'noRecentAlert')\n",
+                                                          '        menu(self.page, '
+                                                          "'file:open-recent')\n",
+                                                          '        dialog = '
+                                                          "self.page.locator('.recent-documents-dialog')\n"]},
+                                          {'afterStart': 169,
+                                           'beforeLines': ['            if dialog.is_visible():\n',
+                                                           "                return 'list'\n",
+                                                           '            if '
+                                                           "self.page.locator('#sb-message').inner_text() "
+                                                           "== '최근 문서가 없습니다':\n",
+                                                           "                return 'empty'\n",
+                                                           '            return False\n'],
+                                           'afterLines': ['            if dialog.is_visible():\n',
+                                                          "                return 'list'\n",
+                                                          '            if '
+                                                          "self.page.locator('#sb-message').inner_text() "
+                                                          '== empty_status:\n',
+                                                          "                return 'empty'\n",
+                                                          '            return False\n']},
+                                          {'afterStart': 177,
+                                           'beforeLines': ['            # The status alone cannot '
+                                                           'qualify empty: bind and confirm its exact\n',
+                                                           '            # native message before '
+                                                           'accepting the restart-empty observation.\n',
+                                                           '            '
+                                                           "self.session.acknowledge_native_information('최근 "
+                                                           "문서가 없습니다.', "
+                                                           "operation='file:open-recent-empty')\n",
+                                                           '            '
+                                                           'self.assertEqual(dialog.count(), 0)\n',
+                                                           '            return None, []\n'],
+                                           'afterLines': ['            # The status alone cannot '
+                                                          'qualify empty: bind and confirm its exact\n',
+                                                          '            # native message before '
+                                                          'accepting the restart-empty observation.\n',
+                                                          '            '
+                                                          'self.session.acknowledge_native_information(empty_alert, '
+                                                          "operation='file:open-recent-empty', "
+                                                          'locale_code=locale_code)\n',
+                                                          '            self.assertEqual(dialog.count(), '
+                                                          '0)\n',
+                                                          '            return None, []\n']},
+                                          {'afterStart': 341,
+                                           'beforeLines': ['        dialog, _ = self.recent_paths()\n',
+                                                           '        if dialog is not None:\n',
+                                                           "            dialog.get_by_role('button', "
+                                                           "name='취소', exact=True).click()\n",
+                                                           "        self.checked('owned-inventory')\n",
+                                                           '        source = '
+                                                           "text_fixture(FIXTURES/'blank.hwpx', "
+                                                           "self.folder/'owned-recent.hwpx', "
+                                                           "['OWNED-RECENT-MARKER'])\n"],
+                                           'afterLines': ['        dialog, _ = self.recent_paths()\n',
+                                                          '        if dialog is not None:\n',
+                                                          "            dialog.get_by_role('button', "
+                                                          "name=native_public_text(self.page,'cancel'), "
+                                                          'exact=True).click()\n',
+                                                          "        self.checked('owned-inventory')\n",
+                                                          '        source = '
+                                                          "text_fixture(FIXTURES/'blank.hwpx', "
+                                                          "self.folder/'owned-recent.hwpx', "
+                                                          "['OWNED-RECENT-MARKER'])\n"]},
+                                          {'afterStart': 390,
+                                           'beforeLines': ['        before = digest(saved)\n',
+                                                           '        '
+                                                           'self.session.explorer_drop(invalid)\n',
+                                                           '        '
+                                                           'self.assertTrue(self.session.wait_open_failure())\n',
+                                                           '        self.assertEqual(digest(saved), '
+                                                           "before); self.checked('invalid-drop')\n",
+                                                           "        edit(self.page, ' "
+                                                           "AFTER-INVALID-DROP')\n"],
+                                           'afterLines': ['        before = digest(saved)\n',
+                                                          '        '
+                                                          'self.session.explorer_drop(invalid)\n',
+                                                          '        '
+                                                          "self.assertTrue(self.session.wait_open_failure(purpose='drop'))\n",
+                                                          '        self.assertEqual(digest(saved), '
+                                                          "before); self.checked('invalid-drop')\n",
+                                                          "        edit(self.page, ' "
+                                                          "AFTER-INVALID-DROP')\n"]}]}}
+
+def without_reviewed_error_recent_locale(name, raw):
+    if name not in NATIVE_ERROR_RECENT_LOCALE_INVERSE:
+        return raw
+    row = NATIVE_ERROR_RECENT_LOCALE_INVERSE[name]
+    if (type(raw) is bytes and len(raw) == row['beforeBytes']
+            and hashlib.sha256(raw).hexdigest() == row['beforeSha256']):
+        return raw
+    if (type(raw) is not bytes or len(raw) != row['afterBytes']
+            or hashlib.sha256(raw).hexdigest() != row['afterSha256']):
+        raise ValueError('Reviewed native error/recent locale postimage differs')
+    lines = raw.splitlines(keepends=True)
+    for hunk in reversed(row['hunks']):
+        start = hunk['afterStart']
+        after = [line.encode('utf-8') for line in hunk['afterLines']]
+        if raw.count(b''.join(after)) != 1 or lines[start:start+len(after)] != after:
+            raise ValueError('Reviewed native error/recent locale hunk differs')
+        lines[start:start+len(after)] = [line.encode('utf-8') for line in hunk['beforeLines']]
+    restored = b''.join(lines)
+    if len(restored) != row['beforeBytes'] or hashlib.sha256(restored).hexdigest() != row['beforeSha256']:
+        raise ValueError('Reviewed native error/recent locale original bytes differ')
+    return restored
+
 def current_reviewed_source(name):
     # Normalize current files before legacy tests apply their original mutations.
-    return without_reviewed_status_locale(name, without_reviewed_native_pdf_status(name, without_reviewed_new_document_locale(name, (E2E / name).read_bytes())))
+    return without_reviewed_status_locale(name, without_reviewed_native_pdf_status(name, without_reviewed_new_document_locale(name, without_reviewed_error_recent_locale(name, (E2E / name).read_bytes()))))
 
 # Fixed public a64/V2 source contracts; expected values are never derived from the tested output.
 BASE_CLIPBOARD_PREFIX_BYTES = 24779

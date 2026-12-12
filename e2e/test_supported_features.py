@@ -12,7 +12,7 @@ import re
 import shutil
 import subprocess
 from playwright.sync_api import expect
-from driver import Session, digest, edit, menu, primary_modifier, until, native_public_text
+from driver import Session, digest, edit, menu, primary_modifier, until, native_public_text, native_locale_code, native_public_text_for_locale
 from hwpx_oracle import inspect_hwpx
 from native_architecture import verify_process
 from supported_feature_oracle import (
@@ -160,12 +160,16 @@ class SupportedNativeTests(SupportedTests):
 
     def recent_paths(self):
         self.recent_guard()
+        locale_code=native_locale_code(self.page)
+        self.assertIn(locale_code,(1,2))
+        empty_status=native_public_text_for_locale(locale_code,'noRecent')
+        empty_alert=native_public_text_for_locale(locale_code,'noRecentAlert')
         menu(self.page, 'file:open-recent')
         dialog = self.page.locator('.recent-documents-dialog')
         def observed():
             if dialog.is_visible():
                 return 'list'
-            if self.page.locator('#sb-message').inner_text() == '최근 문서가 없습니다':
+            if self.page.locator('#sb-message').inner_text() == empty_status:
                 return 'empty'
             return False
         state = until(observed, pump=lambda n: self.page.wait_for_timeout(n*1000))
@@ -173,7 +177,7 @@ class SupportedNativeTests(SupportedTests):
             # Tauri's public alert is an OS message, not a Playwright JS dialog.
             # The status alone cannot qualify empty: bind and confirm its exact
             # native message before accepting the restart-empty observation.
-            self.session.acknowledge_native_information('최근 문서가 없습니다.', operation='file:open-recent-empty')
+            self.session.acknowledge_native_information(empty_alert, operation='file:open-recent-empty', locale_code=locale_code)
             self.assertEqual(dialog.count(), 0)
             return None, []
         paths = dialog.locator('.recent-documents-path').all_text_contents()
@@ -337,7 +341,7 @@ class SupportedNativeTests(SupportedTests):
         self.recent_guard(); self.checked('hosted-guard')
         dialog, _ = self.recent_paths()
         if dialog is not None:
-            dialog.get_by_role('button', name='취소', exact=True).click()
+            dialog.get_by_role('button', name=native_public_text(self.page,'cancel'), exact=True).click()
         self.checked('owned-inventory')
         source = text_fixture(FIXTURES/'blank.hwpx', self.folder/'owned-recent.hwpx', ['OWNED-RECENT-MARKER'])
         original = digest(source)
@@ -386,7 +390,7 @@ class SupportedNativeTests(SupportedTests):
         self.document = saved
         before = digest(saved)
         self.session.explorer_drop(invalid)
-        self.assertTrue(self.session.wait_open_failure())
+        self.assertTrue(self.session.wait_open_failure(purpose='drop'))
         self.assertEqual(digest(saved), before); self.checked('invalid-drop')
         edit(self.page, ' AFTER-INVALID-DROP')
         self.assertEqual(inspect_hwpx(self.save())['text'], 'OWNED-DROP-MARKER AFTER-INVALID-DROP'); self.checked('next-save')
