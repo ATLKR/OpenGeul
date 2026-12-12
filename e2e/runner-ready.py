@@ -1607,6 +1607,16 @@ class WindowsProbe:
             api = getattr(self.user, name); api.argtypes = args; api.restype = result
         callback = wndproc(lambda hwnd, message, wparam, lparam: self.user.DefWindowProcW(hwnd, message, wparam, lparam))
         pid = int(self.kernel.GetCurrentProcessId()); instance = self.kernel.GetModuleHandleW(None)
+        self.kernel.GetCurrentThreadId.argtypes = []; self.kernel.GetCurrentThreadId.restype = W.DWORD
+        original_tid = int(self.kernel.GetCurrentThreadId())
+        require(pid > 0 and original_tid > 0, 'probe 생성 PID/TID가 유효하지 않습니다')
+
+        def require_owner(window):
+            # A failed GetWindowThreadProcessId need not overwrite its PID out parameter.
+            owner = W.DWORD()
+            tid = int(self.user.GetWindowThreadProcessId(window, ctypes.byref(owner)))
+            require(tid == original_tid and owner.value == pid, 'probe HWND PID/TID 소유권이 다릅니다')
+
         name = f'OpenGeulRunnerReadyOwnedProbe_{pid}'; window_class = WindowClass()
         window_class.proc = callback; window_class.instance = instance; window_class.name = name
         require(self.user.RegisterClassW(ctypes.byref(window_class)), '소유 focus probe class 생성 실패')
@@ -1616,13 +1626,12 @@ class WindowsProbe:
         try:
             hwnd = self.user.CreateWindowExW(0, name, 'OpenGeul CI owned focus probe', 0x00CF0000,
                                             20, 20, 360, 180, None, None, instance, None)
-            require(hwnd, '소유 focus probe 창 생성 실패'); hwnd = int(hwnd); owner = W.DWORD()
-            original_tid = int(self.user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner)))
-            require(owner.value == pid, 'probe PID가 다릅니다')
+            require(hwnd, '소유 focus probe 창 생성 실패'); hwnd = int(hwnd)
+            require_owner(hwnd)
             result.update({'hwnd': hwnd, 'foregroundBefore': int(self.user.GetForegroundWindow() or 0), **self.host()})
             self.wait_startup_foreground(hwnd, result)
-            self.user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
-            require(self.user.IsWindow(hwnd) and owner.value == pid, '기다림 뒤 probe HWND 소유권이 다릅니다')
+            require(self.user.IsWindow(hwnd), '기다림 뒤 probe HWND가 없습니다')
+            require_owner(hwnd)
             self.startup_activation_guard(hwnd)
             # 처음에는 숨겨 둔다. 관찰/자연 종료가 끝난 뒤에도 표시 자체로 전경을 바꾸지 않는다.
             deadline = self._startup_activation_guard['deadline']
@@ -1640,6 +1649,7 @@ class WindowsProbe:
                 result['foregroundPolicyObservation'] = foreground_policy_observation(observation_end)
             except Exception:
                 pass
+            require_owner(hwnd)
             self.startup_activation_guard(hwnd)
             require(time.monotonic() < deadline, 'owned foreground setter 직전 시작 시간이 초과했습니다')
             result['setForegroundReturned'] = bool(self.startup_native_call(self.user.SetForegroundWindow, hwnd, deadline=deadline))
@@ -1659,8 +1669,8 @@ class WindowsProbe:
                 observation['knownMask'] |= 32
             except Exception:
                 pass
-            self.user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
-            result['foregroundMatched'] = result['foregroundAfter'] == hwnd and owner.value == pid
+            require_owner(hwnd)
+            result['foregroundMatched'] = result['foregroundAfter'] == hwnd
             try:
                 result['desktopInputObservation'] = focus_desktop_input_observation_empty()
                 result['desktopInputObservation'] = focus_desktop_input_observation(
@@ -1677,8 +1687,7 @@ class WindowsProbe:
                 try:
                     if hwnd and self.user.IsWindow(hwnd):
                         cleanup_stage = 'ownedWindowOwnership'
-                        owner = W.DWORD(); self.user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
-                        require(owner.value == pid, 'probe cleanup HWND 소유권이 다릅니다')
+                        require_owner(hwnd)
                         cleanup_stage = 'ownedWindowDestroy'
                         self.user.DestroyWindow(hwnd)
                     cleanup_stage = 'ownedWindowRemoved'

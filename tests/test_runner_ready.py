@@ -147,6 +147,7 @@ class StartupFixture:
         self.user.IsWindowVisible = api(lambda hwnd: self._enum_rows[hwnd]['visible'] if self._enum_active else self.exists(hwnd))
         self.user.IsWindowEnabled = api(lambda hwnd: self._enum_rows[hwnd]['enabled'] if self._enum_active else True)
         self.kernel = SimpleNamespace(GetModuleHandleW=api(lambda *a: 1), GetCurrentProcessId=api(lambda: 100),
+            GetCurrentThreadId=api(lambda: 101),
             OpenProcess=api(lambda *a: self.opened.append(a) or 11), CloseHandle=api(lambda h: self.closed.append(h) or 1),
             GetProcessTimes=api(self.times), IsWow64Process2=api(self.native), GetExitCodeProcess=api(self.exit_code),
             ProcessIdToSessionId=api(self.session))
@@ -602,6 +603,51 @@ class RunnerReadyTests(unittest.TestCase):
             result = json.loads((Path(d) / 'ready/preparation.json').read_text())
             self.assertFalse(result['hostReadyQualified']); self.assertFalse(result['sourceQualified'])
             self.assertEqual(result['stage'], 'ownedFocusProbe'); self.assertEqual(result['actions'], [])
+
+    def test_focus_probe_rejects_missing_or_changed_owner_at_each_boundary(self):
+        for stage in ('created', 'waited', 'shown', 'activated', 'cleanup'):
+            for drift in ('missing', 'stalePid', 'newThread', 'zeroThread'):
+                with self.subTest(stage=stage, drift=drift):
+                    fixture = StartupFixture(module(), expires=.25)
+                    original = fixture.user.GetWindowThreadProcessId
+                    phase = ['created']
+                    def advance(api, next_stage):
+                        def wrapped(*args):
+                            value = api(*args)
+                            phase[0] = next_stage
+                            return value
+                        return wrapped
+                    fixture.probe.wait_startup_foreground = advance(fixture.probe.wait_startup_foreground, 'waited')
+                    fixture.user.ShowWindow = ApiCall(advance(fixture.user.ShowWindow, 'shown'))
+                    fixture.user.SetForegroundWindow = ApiCall(advance(fixture.user.SetForegroundWindow, 'activated'))
+                    def owner(hwnd, pid):
+                        if hwnd != 500:
+                            return original(hwnd, pid)
+                        current = phase[0]
+                        if current == 'activated':
+                            phase[0] = 'cleanup'
+                        if current != stage:
+                            return original(hwnd, pid)
+                        phase[0] = 'injected'
+                        if drift == 'missing':
+                            return 0  # Failed Win32 reads leave the output variable untouched.
+                        if drift == 'stalePid':
+                            return 101
+                        original(hwnd, pid)
+                        return 0 if drift == 'zeroThread' else 102
+                    fixture.user.GetWindowThreadProcessId = ApiCall(owner)
+                    with self.assertRaises(ValueError):
+                        fixture.run()
+                    self.assertEqual(phase[0], 'injected')
+                    result = fixture.probe.last_focus_probe_result
+                    if stage == 'cleanup':
+                        self.assertEqual(result['cleanupFailure']['stage'], 'ownedWindowOwnership')
+                        self.assertTrue(fixture.probe_exists)
+                    else:
+                        self.assertFalse(result['foregroundMatched'])
+                        self.assertTrue(result['ownedWindowRemoved'])
+                    self.assertEqual(len(fixture.calls), int(stage in ('activated', 'cleanup')))
+                    self.assertEqual(len(fixture.shows), int(stage in ('shown', 'activated', 'cleanup')))
 
     def test_actual_probe_waits_for_wsl_appearing_during_create_then_one_setter(self):
         fixture = StartupFixture(module())
