@@ -371,7 +371,7 @@ class _FirstSaveReadiness:
     _data=('_identity_scope','_source_generation_binding','_point_source','_source_point_uses',
         '_source_input_points','_source_input_receipt','_source_input_use_code','_point_sequence',
         '_source_focus_popup','_source_focus_proof','_source_focus_branch','_uses_comparison',
-        '_physical_file_refresh','_native_point_profile_version','_native_identity_diagnostic',
+        '_physical_file_refresh','_native_point_profile_version','_native_identity_diagnostic','_source_file_header',
         '_provider_started','_provider_closed')
     _action_objects=('binding','pointers','keys','pointUses','elementIdentityScope','sourceMenu')
 
@@ -1110,6 +1110,14 @@ def _run(api,process,document,record,operation,*,gesture=False,probe=None,clock=
                 break
             measured['stageCode']=12;value['observationStage']=12
             return row
+        def remember_header(snapshot):
+            if source_admission is None or type(probe) is not NativeMenuProbe:return
+            assert _source_bound_admission(probe) is source_admission
+            assert snapshot['binding']==binding and snapshot['fileIndex']==0
+            anchor=_scope_anchor(probe._identity_scope,binding,process.pid)
+            # Preserve only a search location from the validated File opener.
+            # Each popup observation must reacquire and verify the live header.
+            probe._source_file_header=(anchor,tuple(snapshot['control']['rectangle']))
         def pointer(target):
             assert not diagnostic or target=='file', 'A diagnostic cannot send target input'
             row=observe(target);anchor=_validate(row,binding,process.pid,target,menu_scope=menu_scope,
@@ -1130,6 +1138,7 @@ def _run(api,process,document,record,operation,*,gesture=False,probe=None,clock=
             check();retain();continuity();_arm_source_input(probe,item,item['hits'][-1:],3);probe.click(item);budget()
             assert all(type(item[k]) is int for k in ('inputCallAttempts','requestedInputs','insertedInputs'))
             assert item['inputCallAttempts']==1 and item['requestedInputs']==item['insertedInputs']==2
+            if target=='file':remember_header(item['snapshots'][-1])
         def keyboard(shortcut):
             assert not diagnostic, 'A diagnostic cannot send menu keys'
             if shortcut=='ALT_F':
@@ -1145,6 +1154,7 @@ def _run(api,process,document,record,operation,*,gesture=False,probe=None,clock=
                 assert item['identityAdmission']['scope']==value['elementIdentityScope']
             assert all(type(item[k]) is int for k in ('inputCallAttempts','requestedInputs','insertedInputs'))
             assert item['inputCallAttempts']==1 and item['requestedInputs']==item['insertedInputs']==KEY_COUNTS[shortcut]
+            if shortcut=='ALT_F':remember_header(before)
         if gesture:editor(1)
         def discarded_observe(target):
             row=observe(target)
@@ -1553,7 +1563,7 @@ class NativeMenuProbe(NativeControlProbe):
             shellCreationTime=shell['creationTime'],officeCreationTime=engine['creationTime'],
             startedAt=start,deadline=deadline,operation=operation,gesture=gesture)
         _scope_anchor(self._identity_scope,binding,shell['pid'])
-        self._identity_refs={};self._uses_comparison=False
+        self._identity_refs={};self._uses_comparison=False;self._source_file_header=None
         return copy.deepcopy(self._identity_scope)
     def _same(self,left,right):
         observation=dict(callReturned=False,returnTypeCode=0,areSameObserved=False)
@@ -1691,9 +1701,9 @@ class NativeMenuProbe(NativeControlProbe):
         # Geometry proposes a point only; fresh identity checks below still
         # authorize the retained File, its distinct roles and original peer.
         profile=getattr(self,'_native_point_profile_version',1)
+        proposal=getattr(self,'_source_file_header',None)
         if type(profile) is int and profile==4:
-            def geometry():
-                element=refs['file']
+            def geometry(element):
                 pid=self._uia_call(8,lambda:element.CurrentProcessId)
                 kind=self._uia_call(9,lambda:element.CurrentControlType)
                 assert type(pid) is type(kind) is int and pid==binding['officePid'] and kind==50011
@@ -1702,14 +1712,24 @@ class NativeMenuProbe(NativeControlProbe):
                 assert all(type(n) is int and -(1<<31)<=n<1<<31 for n in rect)
                 visible=not bool(self._uia_call(11,lambda:element.CurrentIsOffscreen))
                 enabled=bool(self._uia_call(12,lambda:element.CurrentIsEnabled))
+                assert visible and enabled
                 return dict(pid=pid,controlType='MenuItem',rectangle=rect,visible=visible,enabled=enabled)
-            file_row=_getter_call_site(self,1,geometry)
+            if proposal is None:
+                rect=_getter_call_site(self,1,geometry,refs['file'])['rectangle']
+            else:
+                _source_bound_admission(self)
+                anchor,rect=proposal
+                assert anchor==_scope_anchor(self._identity_scope,binding,context['shellPid'])
+                # The v4 point lease temporarily narrows the five-second action.
+                assert self._identity_scope['startedAt']<self.deadline<=self._identity_scope['deadline']
         else:
             # Historical profiles keep the existing complete chrome query.
+            assert proposal is None
             file_row=_getter_call_site(self,1,self._chrome,refs['file'],False)
-        assert file_row['pid']==binding['officePid'] and file_row['controlType']=='MenuItem'
-        assert file_row['visible'] is file_row['enabled'] is True
-        rect=file_row['rectangle'];assert len(rect)==4 and all(type(n) is int for n in rect)
+            assert file_row['pid']==binding['officePid'] and file_row['controlType']=='MenuItem'
+            assert file_row['visible'] is file_row['enabled'] is True
+            rect=file_row['rectangle']
+        assert len(rect)==4 and all(type(n) is int for n in rect)
         assert rect[0]<rect[2] and rect[1]<rect[3]
         point=[(rect[0]+rect[2])//2,(rect[1]+rect[3])//2];observation['point']=point
         hit=int(self._call(self.user.WindowFromPhysicalPoint,Point(*point)) or 0)
@@ -1719,6 +1739,9 @@ class NativeMenuProbe(NativeControlProbe):
         observation['physicalHit']=dict(hwnd=hit,pid=int(pid.value),threadId=thread,rootHwnd=root)
         assert (pid.value,thread,root)==(binding['officePid'],before['threadId'],binding['document'])
         fresh_file=self._uia_call(4,self.uia.iuia.ElementFromPoint,self._point_type(*point))
+        if proposal is not None:
+            live=_getter_call_site(self,2,geometry,fresh_file)
+            assert tuple(live['rectangle'])==rect, 'Physical File header moved after opening'
         observation['fileEqualsRetained']=self._same(fresh_file,refs['file'])
         assert observation['fileEqualsRetained'] is True, 'Global File header identity changed'
         for role,ref in refs.items():
@@ -2626,7 +2649,19 @@ class NativeMenuProbe(NativeControlProbe):
             (sink if isinstance(sink,dict) else self.interop)['menuDiscovery']=row
         except Exception:row=None
         condition=self._call(lambda:self.uia.build_condition(control_type='MenuItem'))
-        found=self._uia_call(2,root.FindAll,self.uia.tree_scope[scope],condition)
+        # One cache per source-menu scan. Keep full COM elements, and only
+        # batch role and visibility. Hidden labels are never requested.
+        cached=(getattr(self,'_native_point_profile_version',1)==4
+            and getattr(self,'source_selection',None) is not None)
+        if cached:
+            request=self._call(self.uia.iuia.CreateCacheRequest)
+            self._call(setattr,request,'TreeScope',1)  # TreeScope_Element
+            self._call(setattr,request,'AutomationElementMode',1)  # Full
+            self._call(request.AddProperty,30003)  # ControlType
+            self._call(request.AddProperty,30022)  # IsOffscreen
+            found=self._uia_call(2,root.FindAllBuildCache,self.uia.tree_scope[scope],condition,request)
+        else:
+            found=self._uia_call(2,root.FindAll,self.uia.tree_scope[scope],condition)
         raw_count=self._uia_call(17,lambda:found.Length)
         count=int(raw_count);assert 0<=count<=512
         if row is not None:row.update(candidateCount=count,observedMask=1)
@@ -2634,8 +2669,8 @@ class NativeMenuProbe(NativeControlProbe):
         for i in range(count):
             element=self._uia_call(18,found.GetElement,i)
             if row is not None:row['examinedCount']=i+1
-            if int(self._uia_call(9,lambda:element.CurrentControlType))!=50011:continue
-            if self._uia_call(11,lambda:element.CurrentIsOffscreen):
+            if int(self._uia_call(9,lambda:element.CachedControlType if cached else element.CurrentControlType))!=50011:continue
+            if self._uia_call(11,lambda:element.CachedIsOffscreen if cached else element.CurrentIsOffscreen):
                 if row is not None:row['observedMask']|=2
                 continue
             if row is not None:row['visibleCount']+=1;row['observedMask']|=2
@@ -2649,6 +2684,12 @@ class NativeMenuProbe(NativeControlProbe):
             if row is not None and type(raw_count) is int and count==0:raise _EmptyMenuQuery(self,root,labels,row)
             raise NativeMenuPending('Native chrome target not visible yet')
         if row is not None:row['observedMask']|=16
+        if cached:
+            selected=matches[0]
+            assert self._uia_call(9,lambda:selected.CurrentControlType)==50011
+            assert not self._uia_call(11,lambda:selected.CurrentIsOffscreen)
+            current=str(self._uia_call(16,lambda:selected.CurrentName))
+            assert len(current)<=256 and _label(current) in labels
         return matches[0]
     def _find(self,root,target,*,scope='descendants'):
         assert target in LABELS

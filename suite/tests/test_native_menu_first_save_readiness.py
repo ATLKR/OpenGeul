@@ -131,6 +131,68 @@ class FirstSaveReadinessTests(unittest.TestCase):
         self.assertEqual(len(fixture[3]['nativeMenuActions'][0]['pointers']), 1)
         self.assertEqual(fixture[3]['nativeMenuActions'][0]['keys'], [])
 
+    def test_popup_uses_fresh_file_not_retained_provider_for_geometry(self):
+        for operation in ('open-escape', 'keyboard-escape'):
+            with self.subTest(operation=operation):
+                fixture = self.fixture(empty=0)
+                boundary = fixture[5]
+                pid = boundary.Node.CurrentProcessId.fget
+                queried = []
+                def get_pid(node):
+                    if boundary.native.opened and node.key == 'file':
+                        if node is boundary.probe._identity_refs['file']:
+                            raise TimeoutError('Retained File getter blocked in popup')
+                        queried.append(node)
+                    return pid(node)
+                boundary.Node.CurrentProcessId = property(get_pid)
+                error = self.invoke(fixture, operation)
+                self.assertIs(type(error), VisibleSavePointReached)
+                self.assertTrue(queried)
+                proof = boundary.probe.interop['graphRefresh']
+                self.assertTrue(proof['fileEqualsRetained'] and proof['ownershipAfter'])
+                self.assertEqual(fixture[6].sleeps, [])
+
+    def test_header_refresh_accepts_only_a_tighter_point_deadline(self):
+        for widen in (False, True):
+            with self.subTest(widen=widen):
+                completed = []
+                def point(m):
+                    probe = fixture[5].probe
+                    original = probe.deadline
+                    try:
+                        probe.deadline = original+1 if widen else min(original,probe.clock()+1.5)
+                        self.assertNotEqual(probe.deadline,original)
+                        proof, fresh = probe._fresh_proof_with_refs('save')
+                        completed.append((proof['scope']['deadline'], fresh['file'].key))
+                    finally:
+                        probe.deadline = original
+                    return VisibleSavePointReached()
+                fixture = self.fixture(empty=0, point_error=point)
+                error = self.invoke(fixture)
+                self.assertIs(type(error), AssertionError if widen else VisibleSavePointReached)
+                self.assertEqual(completed, [] if widen else [(fixture[5].probe.deadline, 'file')])
+                self.assertEqual(fixture[3]['nativeMenuActions'][0]['keys'], [])
+
+    def test_live_header_mismatch_blocks_query_even_after_a_valid_click(self):
+        for field, damage in (
+                ('CurrentProcessId', 99), ('CurrentControlType', 50010),
+                ('CurrentIsEnabled', False), ('CurrentIsOffscreen', True),
+                ('CurrentBoundingRectangle', NS(left=12, top=5, right=84, bottom=40))):
+            with self.subTest(field=field):
+                fixture = self.fixture(empty=0)
+                boundary = fixture[5]
+                getter = getattr(boundary.Node, field).fget
+                def read(node):
+                    if (boundary.native.opened and node.key == 'file'
+                            and node is not boundary.probe._identity_refs['file']):
+                        return damage
+                    return getter(node)
+                setattr(boundary.Node, field, property(read))
+                self.assertIs(type(self.invoke(fixture)), AssertionError)
+                self.assertEqual(fixture[6].save_queries, 0)
+                self.assertEqual(fixture[6].sleeps, [])
+                self.assertEqual(fixture[3]['nativeMenuActions'][0]['keys'], [])
+
     def test_a_short_remaining_deadline_never_starts_another_observation(self):
         def late(probe, process, record, clock): clock.now=probe.deadline-.009
         fixture=self.fixture(empty=1000, mutation=late)
@@ -142,6 +204,69 @@ class FirstSaveReadinessTests(unittest.TestCase):
         action=fixture[3]['nativeMenuActions'][0]
         self.assertEqual(action['deadline'], action['startedAt']+5)
         self.assertEqual(action['keys'], [])
+
+    def test_popup_scan_fetches_only_role_and_visibility_together_and_rechecks_match(self):
+        fixture = self.fixture(empty=0)
+        m, _, _, _, _, boundary, trace, _ = fixture
+        probe = boundary.probe
+        root = boundary.Node('file')
+        boundary.native.opened = True
+        found = boundary.Node.FindAllBuildCache
+        requests, live = [], []
+        def scan(node, scope, condition, request):
+            requests.append(request)
+            self.assertEqual((scope, condition), (4, (30003, 50011)))
+            result = found(node, scope, condition, request)
+            for i in range(result.Length):
+                result.GetElement(i).completed_scan = True
+            return result
+        boundary.Node.FindAllBuildCache = scan
+        for key in ('CurrentIsOffscreen', 'CurrentControlType'):
+            original = getattr(boundary.Node, key).fget
+            def get(node, original=original):
+                if getattr(node, 'completed_scan', False):
+                    live.append(node.key)
+                return original(node)
+            setattr(boundary.Node, key, property(get))
+        for _ in range(2):
+            self.assertEqual(probe._find(root, 'save').key, 'save')
+        self.assertEqual(live, ['save']*4)
+        self.assertEqual(len(requests), 2)
+        self.assertIsNot(requests[0], requests[1])
+        self.assertEqual(trace.save_queries, 2)
+
+    def test_cache_error_duplicate_or_stale_match_blocks_before_popup_input(self):
+        for fault in ('request', 'duplicate', 'visibility', 'name', 'type', 'missing'):
+            with self.subTest(fault=fault):
+                fixture = self.fixture(empty=0)
+                boundary = fixture[5]
+                build = boundary.Node.FindAllBuildCache
+                def scan(node, scope, condition, request):
+                    if node.key == 'file' and fault == 'request':
+                        raise TimeoutError('Synthetic cache failure')
+                    result = build(node, scope, condition, request)
+                    if node.key != 'file': return result
+                    first = result.GetElement(0)
+                    if fault == 'missing': del first.CachedControlType
+                    if fault == 'duplicate': result.GetElement(1).key = 'save'
+                    first.after_scan = True
+                    return result
+                boundary.Node.FindAllBuildCache = scan
+                for field, fail, changed in (('CurrentName', 'name', 'Other'),
+                                              ('CurrentControlType', 'type', 50010),
+                                              ('CurrentIsOffscreen', 'visibility', True)):
+                    original = getattr(boundary.Node, field).fget
+                    def get(node, fail=fail, changed=changed, original=original):
+                        if getattr(node, 'after_scan', False) and fault == fail:
+                            if fail != 'name' or getattr(node, 'seen', False): return changed
+                            node.seen = True
+                        return original(node)
+                    setattr(boundary.Node, field, property(get))
+                error = self.invoke(fixture)
+                self.assertIs(type(error), {'request':TimeoutError, 'missing':AttributeError}.get(fault, AssertionError))
+                self.assertEqual(fixture[6].save_queries, int(fault != 'request'))
+                self.assertEqual(fixture[6].sleeps, [])
+                self.assertEqual(fixture[3]['nativeMenuActions'][0]['keys'], [])
 
     def test_other_pending_boundaries_and_provider_failures_are_terminal(self):
         for branch in ('generic','com','contrast','retained','foreign-query','stale'):

@@ -121,8 +121,22 @@ class ChromeBoundary:
                 if mode=='listRuntime':return []
                 return ()
             def FindAll(self,scope,condition):return boundary.find(self.key,scope,condition)
+            def FindAllBuildCache(self,scope,condition,request):
+                assert request.TreeScope==1 and request.AutomationElementMode==1
+                assert request.properties==[30003,30022]
+                found=boundary.find(self.key,scope,condition)
+                if type(found.Length) is not int or not 0<found.Length<=512:return found
+                nodes=[found.GetElement(i) for i in range(found.Length)]
+                for node in nodes:
+                    node.CachedControlType=node.CurrentControlType
+                    node.CachedIsOffscreen=node.CurrentIsOffscreen
+                return NS(Length=found.Length,GetElement=nodes.__getitem__)
+        def cache_request():
+            properties=[]
+            return NS(properties=properties,AddProperty=properties.append)
         self.Node=Node
         client=NS(CompareElements=self.compare,ElementFromHandle=self.from_handle,
+            CreateCacheRequest=cache_request,
             ElementFromPoint=self.from_point,GetFocusedElement=self.focused,
             ControlViewWalker=NS(GetParentElement=self.parent),
             CreatePropertyCondition=lambda key,value:(key,value),

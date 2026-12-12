@@ -15,6 +15,73 @@ sys.path[:0]=[str(REPO/'suite/tests'),str(REPO/'suite/e2e'),str(REPO)]
 import test_owned_native_menu as original
 
 
+def without_popup_header_and_scan(test, tree):
+    """Reverse only the reviewed opener and discovery edits before all old pins."""
+    def named(nodes, name):
+        found=[n for n in nodes if isinstance(n,(ast.FunctionDef,ast.ClassDef)) and n.name==name]
+        test.assertEqual(len(found),1)
+        return found[0]
+    def replace(body, added, original=''):
+        expected=[ast.dump(n) for n in ast.parse(added).body]
+        actual=[ast.dump(n) for n in body]
+        positions=[i for i in range(len(body)) if actual[i:i+len(expected)]==expected]
+        test.assertEqual(len(positions),1)
+        i=positions[0]
+        body[i:i+len(expected)]=ast.parse(original).body
+        return i
+
+    readiness=named(tree.body,'_FirstSaveReadiness')
+    fields,=[n.value for n in readiness.body if isinstance(n,ast.Assign)
+        and isinstance(n.targets[0],ast.Name) and n.targets[0].id=='_data']
+    index=next((i for i,n in enumerate(fields.elts) if n.value=='_source_file_header'),None)
+    test.assertIsNotNone(index)
+    test.assertEqual(fields.elts[index-1].value,'_native_identity_diagnostic')
+    del fields.elts[index]
+    run=named(tree.body,'_run')
+    blocks=[n.body for n in run.body if isinstance(n,ast.Try)
+        and any(isinstance(x,ast.FunctionDef) and x.name=='pointer' for x in n.body)]
+    test.assertEqual(len(blocks),1)
+    block=blocks[0]
+    pointer=named(block,'pointer')
+    keyboard=named(block,'keyboard')
+    index=replace(block,"""def remember_header(snapshot):
+    if source_admission is None or type(probe) is not NativeMenuProbe:return
+    assert _source_bound_admission(probe) is source_admission
+    assert snapshot['binding']==binding and snapshot['fileIndex']==0
+    anchor=_scope_anchor(probe._identity_scope,binding,process.pid)
+    probe._source_file_header=(anchor,tuple(snapshot['control']['rectangle']))""")
+    test.assertIs(block[index],pointer)
+    test.assertEqual(replace(pointer.body,"if target=='file':remember_header(item['snapshots'][-1])"),len(pointer.body))
+    test.assertEqual(replace(keyboard.body,"if shortcut=='ALT_F':remember_header(before)"),len(keyboard.body))
+
+    scan=named(named(tree.body,'NativeMenuProbe').body,'_find_labels')
+    replace(scan.body,"""cached=(getattr(self,'_native_point_profile_version',1)==4
+    and getattr(self,'source_selection',None) is not None)
+if cached:
+    request=self._call(self.uia.iuia.CreateCacheRequest)
+    self._call(setattr,request,'TreeScope',1)
+    self._call(setattr,request,'AutomationElementMode',1)
+    self._call(request.AddProperty,30003)
+    self._call(request.AddProperty,30022)
+    found=self._uia_call(2,root.FindAllBuildCache,self.uia.tree_scope[scope],condition,request)
+else:
+    found=self._uia_call(2,root.FindAll,self.uia.tree_scope[scope],condition)""",
+        "found=self._uia_call(2,root.FindAll,self.uia.tree_scope[scope],condition)")
+    for field in ('ControlType','IsOffscreen'):
+        expression=ast.parse('element.Cached'+field+' if cached else element.Current'+field,mode='eval').body
+        nodes=[n for n in ast.walk(scan) if isinstance(n,ast.Lambda) and ast.dump(n.body)==ast.dump(expression)]
+        test.assertEqual(len(nodes),1)
+        nodes[0].body=nodes[0].body.orelse
+    replace(scan.body,"""if cached:
+    selected=matches[0]
+    assert self._uia_call(9,lambda:selected.CurrentControlType)==50011
+    assert not self._uia_call(11,lambda:selected.CurrentIsOffscreen)
+    current=str(self._uia_call(16,lambda:selected.CurrentName))
+    assert len(current)<=256 and _label(current) in labels
+return matches[0]""","return matches[0]")
+    return tree
+
+
 # Reverse exactly this reviewed SDK-call replacement before the original 14
 # guard hashes are checked. Extra queries, weaker type guards or another branch
 # cannot be normalized by this inverse. The original fixture remains immutable.
@@ -385,6 +452,7 @@ class FocusedBoundaryTests(unittest.TestCase):
                         result['.'.join(path)]=hashlib.sha256(ast.dump(child,include_attributes=False).encode()).hexdigest()
                     visit(child,path)
             tree=without_pre_uia_win32(without_compiled_runtime(without_source_primary_capture(ast.parse(text))))
+            tree=without_popup_header_and_scan(self,tree)
             probe,=[node for node in tree.body if isinstance(node,ast.ClassDef) and node.name=='NativeMenuProbe']
             # Independently reviewed final Base source 441b2892. These are new
             # boundaries, not replacements for any of the immutable 14 hashes.
@@ -563,6 +631,11 @@ class FocusedBoundaryTests(unittest.TestCase):
                 with self.assertRaises(AssertionError):functions(source.replace(segment,segment.replace(before,after,1),1))
         for before,after in (
                 ('_SAVE_STATE_MISSING=object()','_SAVE_STATE_MISSING=None'),
+                ("if target=='file':remember_header", "if True:remember_header"),
+                ("if shortcut=='ALT_F':remember_header", "if shortcut=='DOWN':remember_header"),
+                ("self._call(request.AddProperty,30022)", "self._call(request.AddProperty,30005)"),
+                ("assert not self._uia_call(11,lambda:selected.CurrentIsOffscreen)", "assert True"),
+                ("_label(current) in labels", "True"),
                 ('self.attempts>=101','self.attempts>=102'),
                 ("self.attempts<101, 'First Save observation limit exceeded'",
                  "self.attempts<102, 'First Save observation limit exceeded'"),
