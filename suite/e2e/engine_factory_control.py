@@ -36,7 +36,10 @@ KIND=34
 FACTORY_RPC,DOCUMENT_CLOSE,ENGINE_CLEANUP=1,2,4
 
 def ast_hash(node):
-    return hashlib.sha256(ast.dump(node,include_attributes=False).encode()).hexdigest()
+    # The controller's 3.12 pins include empty fields. The engine's 3.13
+    # interpreter omits them by default, even for the identical source bytes.
+    options={'show_empty':True} if sys.version_info>=(3,13) else {}
+    return hashlib.sha256(ast.dump(node,include_attributes=False,**options).encode()).hexdigest()
 
 class SourceContext:
     """Actual caller and baseline compatibility are separate admission predicates."""
@@ -56,18 +59,29 @@ class SourceContext:
 
     def _read(self,path,cap=1024*1024):
         self._plain(path);before=path.stat()
-        identity=lambda info:(info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+        def identity(info):
+            require(stat.S_ISREG(info.st_mode)and info.st_nlink==1,15)
+            # On Windows CPython path stat can project creation time as ctime,
+            # while fstat reports ChangeTime. Compare creation across views
+            # and keep each view's own ctime invariant throughout the read.
+            stamp=info.st_birthtime_ns if os.name=='nt' else info.st_ctime_ns
+            return info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,stamp
+        def unchanged(current,original):
+            return identity(current)==identity(original)and current.st_ctime_ns==original.st_ctime_ns
         require(stat.S_ISREG(before.st_mode)and before.st_nlink==1 and 0<before.st_size<=cap,15)
         with path.open('rb')as stream:
             held=os.fstat(stream.fileno());require(identity(held)==identity(before),15)
-            raw=stream.read(cap+1);require(identity(os.fstat(stream.fileno()))==identity(held),15)
-        require(len(raw)==before.st_size and identity(path.stat())==identity(before),15)
+            raw=stream.read(cap+1);require(unchanged(os.fstat(stream.fileno()),held),15)
+        require(len(raw)==before.st_size and unchanged(path.stat(),before),15)
         return raw
 
     def _git(self,args):
         env={'PATH':self.observed.get('PATH',''),'GIT_CONFIG_GLOBAL':os.devnull,
              'GIT_CONFIG_NOSYSTEM':'1','GIT_NO_LAZY_FETCH':'1'}
         require(type(env['PATH'])is str and env['PATH'],15)
+        if sys.platform=='win32':
+            env['SystemRoot']=self.observed.get('SystemRoot')
+            require(type(env['SystemRoot'])is str and env['SystemRoot'],15)
         result=self.runner(['git','--no-replace-objects','-C',str(self.root),*args],env=env,
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10)
         require(result.returncode==0 and type(result.stdout)is bytes and len(result.stdout)<=2*1024*1024,15)

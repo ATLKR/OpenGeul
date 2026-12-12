@@ -21,7 +21,9 @@ AST_PINS=Path(__file__).with_name('fixtures')/'engine_factory_control_ast.json'
 CALLER='a'*40
 
 def digest(raw):return hashlib.sha256(raw).hexdigest()
-def ast_digest(node):return digest(ast.dump(node,include_attributes=False).encode())
+def ast_digest(node):
+    options={'show_empty':True} if sys.version_info>=(3,13) else {}
+    return digest(ast.dump(node,include_attributes=False,**options).encode())
 def blob(raw):return hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest().encode()
 def nodes(raw):return {n.name:n for n in ast.parse(raw).body if isinstance(n,(ast.FunctionDef,ast.ClassDef))}
 def load_entry():
@@ -33,7 +35,7 @@ def load_entry():
 class GetOnly:
     def __init__(self,sha=CALLER):self.sha=sha;self.names=[]
     def get(self,name,default=None):
-        self.names.append(name);return {'GITHUB_SHA':self.sha,'PATH':'SYNTHETIC_PATH'}.get(name,default)
+        self.names.append(name);return {'GITHUB_SHA':self.sha,'PATH':'SYNTHETIC_PATH','SystemRoot':r'C:\Windows'}.get(name,default)
     def __iter__(self):raise RuntimeError('Environment iteration forbidden')
     def copy(self):raise RuntimeError('Environment copy forbidden')
     def __repr__(self):raise RuntimeError('Environment repr forbidden')
@@ -42,7 +44,9 @@ class GitOnly:
     def __init__(self,root):self.root=root;self.head=CALLER;self.dirty=b'';self.calls=0
     def __call__(self,argv,**kwargs):
         self.calls+=1
-        assert set(kwargs['env'])=={'PATH','GIT_CONFIG_GLOBAL','GIT_CONFIG_NOSYSTEM','GIT_NO_LAZY_FETCH'}
+        names={'PATH','GIT_CONFIG_GLOBAL','GIT_CONFIG_NOSYSTEM','GIT_NO_LAZY_FETCH'}
+        if sys.platform=='win32':names.add('SystemRoot')
+        assert set(kwargs['env'])==names
         if argv[-1]=='--show-toplevel':raw=str(self.root).encode()+b'\n'
         elif argv[-1]=='HEAD':raw=self.head.encode()+b'\n'
         elif 'status'in argv:raw=self.dirty
@@ -120,7 +124,7 @@ class PortableFactoryTests(unittest.TestCase):
     def test_caller_clean_head_and_ci_identity_are_distinct_from_baseline(self):
         observed=GetOnly();runner=GitOnly(REPO);ctx=self.context(runner=runner,observed=observed)
         ctx.caller();self.assertEqual(runner.calls,3)
-        self.assertEqual(set(observed.names),{'GITHUB_SHA','PATH'})
+        self.assertEqual(set(observed.names),{'GITHUB_SHA','PATH'}|({'SystemRoot'}if sys.platform=='win32'else set()))
         proof=ctx.binding_proof(dict(source=CALLER,sourceWords=[int(CALLER[i:i+8],16)for i in range(0,40,8)],runtimeWords=[1]*8,run=48967347543))
         self.assertNotEqual(proof['actualCallerSourceWords'],proof['baselineSourceWords'])
         self.assertEqual((proof['authority'],proof['acceptanceEligible']),(0,0))
@@ -130,6 +134,19 @@ class PortableFactoryTests(unittest.TestCase):
         for value in ('b'*40,True):
             with self.assertRaises(self.m.Rejected):self.context(observed=GetOnly(value))
         with self.assertRaises(self.m.Rejected):self.m.SourceContext(file=ENTRY,expected='A'*40,observed=GetOnly())
+
+    def test_windows_git_passes_only_required_system_root_and_existing_allowlist(self):
+        calls=[]
+        def run(argv,**kwargs):
+            calls.append(kwargs['env'])
+            return types.SimpleNamespace(returncode=0,stdout=b'')
+        context=self.context(runner=run)
+        with patch.object(self.m,'sys',types.SimpleNamespace(platform='win32')):
+            context._git(['status'])
+            context.observed={'PATH':'SYNTHETIC_PATH'}
+            with self.assertRaises(self.m.Rejected):context._git(['status'])
+        self.assertEqual(calls,[{'PATH':'SYNTHETIC_PATH','SystemRoot':r'C:\Windows',
+            'GIT_CONFIG_GLOBAL':self.m.os.devnull,'GIT_CONFIG_NOSYSTEM':'1','GIT_NO_LAZY_FETCH':'1'}])
 
     def test_tracked_read_is_unchanged_and_unsafe_paths_are_rejected_before_read(self):
         with tempfile.TemporaryDirectory()as folder:
@@ -142,6 +159,37 @@ class PortableFactoryTests(unittest.TestCase):
                 self.assertEqual(read.call_count,0)
             path.write_bytes(b'VALUE=43\n')
             with self.assertRaises(self.m.Rejected):ctx.checked(path)
+
+    def test_windows_source_identity_compares_creation_time_across_views(self):
+        with tempfile.TemporaryDirectory()as folder:
+            path=Path(folder)/'probe.py';path.write_bytes(b'VALUE=42\n')
+            ctx=self.small_context(path.parent)
+            info=path.stat()
+            fields={key:getattr(info,key)for key in
+                ('st_mode','st_nlink','st_dev','st_ino','st_size','st_mtime_ns','st_ctime_ns')}
+            fields['st_birthtime_ns']=fields['st_ctime_ns']
+            handle=dict(fields,st_ctime_ns=fields['st_ctime_ns']+100)
+            def read(*,platform='nt',first=handle,last=handle,after=fields):
+                views=iter(types.SimpleNamespace(**row)for row in(first,last))
+                fake=types.SimpleNamespace(name=platform,fstat=lambda fd:next(views))
+                original=Path.stat
+                paths=iter(types.SimpleNamespace(**row)for row in(fields,after))
+                def observe(item,**kwargs):
+                    if item==path and kwargs.get('follow_symlinks',True):return next(paths)
+                    return original(item,**kwargs)
+                with patch.object(self.m,'os',fake),patch.object(Path,'stat',observe):
+                    return ctx._read(path)
+            self.assertEqual(read(),b'VALUE=42\n')
+            with self.assertRaises(self.m.Rejected):read(platform='posix')
+            for field in ('st_dev','st_ino','st_size','st_mtime_ns','st_birthtime_ns','st_nlink'):
+                wrong={**handle,field:handle[field]+1}
+                with self.subTest(cross_view=field),self.assertRaises(self.m.Rejected):
+                    read(first=wrong,last=wrong)
+            for field in ('st_ctime_ns','st_birthtime_ns','st_mtime_ns','st_nlink'):
+                with self.subTest(handle_drift=field),self.assertRaises(self.m.Rejected):
+                    read(last={**handle,field:handle[field]+1})
+                with self.subTest(path_drift=field),self.assertRaises(self.m.Rejected):
+                    read(after={**fields,field:fields[field]+1})
 
     def test_verified_bytes_avoid_stale_pyc_and_restore_owned_loader_state(self):
         with tempfile.TemporaryDirectory()as folder:
@@ -174,7 +222,7 @@ class PortableFactoryTests(unittest.TestCase):
         dispatch=types.ModuleType('dispatch');dispatch.make_interaction_handler=lambda:handler
         with uncached_sources(ctx),ctx.imports(),patch.object(self.m,'_context',ctx),patch.object(self.m.os,'environ',{'PYTHONDONTWRITEBYTECODE':'1'}):
             backend=ctx.backend();self.assertEqual(ast_digest(nodes(ctx.raw['suite/e2e/engine_service_init_diagnostic.py'])['owner']),self.pins['ownerContract']['originalAstSha256'])
-            self.assertTrue(backend.owner.__code__.co_filename.endswith('suite/e2e/engine_service_init_diagnostic.py'))
+            self.assertEqual(backend.owner.__code__.co_filename,str(REPO/'suite/e2e/engine_service_init_diagnostic.py'))
             self.assertIn('direct-factory-diagnostic-boundary',backend.owner.__code__.co_consts)
             self.assertNotIn('service-diagnostic-boundary',backend.owner.__code__.co_consts)
             module=ctx.load_file('engine_smoke',REPO/'suite/e2e/engine_smoke.py');engine=module.Engine.__new__(module.Engine)
