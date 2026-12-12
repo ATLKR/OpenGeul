@@ -1028,6 +1028,9 @@ class ReviewedNormalWorkflowTests(unittest.TestCase):
         legacy=self.oracle._without_engine_branding_control(reviewed)
         self.assertTrue(self.normal.startswith(legacy))
         steps=self.policy().load_workflow(ROOT.parent/'.github/workflows/office-suite.yml')['jobs']['windows-suite']['steps']
+        self.assertEqual([step.get('id') for step in steps[-2:]],[
+            'arm-factory-failure-menu-observation','arm-factory-failure-menu-evidence'])
+        steps=steps[:-2]
         self.assertEqual([step.get('id') for step in steps[-3:]],[
             'engine-service-init','engine-service-init-report','engine-service-init-upload'])
         steps=steps[:-3]

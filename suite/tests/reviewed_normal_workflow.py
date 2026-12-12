@@ -114,7 +114,7 @@ def original_normal_oracle_text(normal):
 
 
 FACTORY_MENU_OBSERVATION_START = '    - name: ARM64 엔진 생성 실패 뒤 독립 빈 문서 메뉴 관측 (수용 아님)\n'
-FACTORY_MENU_OBSERVATION_AFTER = '    - name: Enter 없이 실제 Calc Ctrl+S·저장·독립 재열기\n'
+FACTORY_MENU_OBSERVATION_BEFORE = '    - name: Preserve only the closed ARM service boundary receipt\n'
 FACTORY_MENU_OBSERVATION_SHA256 = '2572ffc3a3c579b8c6eb76e89ce547055b583e54172ccedd491b19a79141cc3b'
 
 
@@ -125,14 +125,17 @@ def _without_factory_failure_menu_observation(normal):
         raise ValueError('Normal workflow text required')
     if FACTORY_MENU_OBSERVATION_START not in normal:
         return normal
-    if normal.count(FACTORY_MENU_OBSERVATION_START) != 1 or normal.count(FACTORY_MENU_OBSERVATION_AFTER) != 1:
+    if normal.count(FACTORY_MENU_OBSERVATION_START) != 1 or normal.count(FACTORY_MENU_OBSERVATION_BEFORE) != 1:
         raise ValueError('Independent blank-menu observation position differs')
     start = normal.index(FACTORY_MENU_OBSERVATION_START)
-    end = normal.index(FACTORY_MENU_OBSERVATION_AFTER)
-    if (end <= start or normal[start:end].count('    - name:') != 2 or
-            hashlib.sha256(normal[start:end].encode()).hexdigest() != FACTORY_MENU_OBSERVATION_SHA256):
+    prefix, block = normal[:start], normal[start:]
+    if (not prefix.endswith('\n\n') or prefix.count(ENGINE_SERVICE_INIT_START) != 1 or
+            prefix.rfind('    - name:') != prefix.index(FACTORY_MENU_OBSERVATION_BEFORE) or
+            hashlib.sha256(prefix[prefix.index(ENGINE_SERVICE_INIT_START):-1].encode()).hexdigest() != ENGINE_SERVICE_INIT_SHA256 or
+            block.count('    - name:') != 2 or
+            hashlib.sha256(block.encode()).hexdigest() != FACTORY_MENU_OBSERVATION_SHA256):
         raise ValueError('Independent blank-menu observation exact bytes differ')
-    return normal[:start] + normal[end:]
+    return prefix[:-1]
 
 
 # One exact reviewed read-only probe block; no production or broad-name fallback.
@@ -190,6 +193,7 @@ ENGINE_SERVICE_INIT_SHA256 = '8b973fd38a5cca59a39283a15b40018f9fdb89ffbfb666055e
 def _without_engine_service_init(normal):
     """Remove only the sealed three-step diagnostic after the unchanged stock tail."""
     import hashlib
+    normal = _without_factory_failure_menu_observation(normal)
     if type(normal) is not str or normal.count(ENGINE_SERVICE_INIT_START) != 1:
         raise ValueError('Exactly one reviewed ARM service-init tail is required')
     start = normal.index(ENGINE_SERVICE_INIT_START)
@@ -208,7 +212,6 @@ def _without_engine_service_init(normal):
 def _without_engine_stock_control(normal):
     """Remove only the sealed five-step stock tail after the unchanged B/U tail."""
     import hashlib
-    normal = _without_factory_failure_menu_observation(normal)
     if type(normal) is str and 'engine-service-init' in normal:
         normal = _without_engine_service_init(normal)
     if type(normal) is not str or normal.count(ENGINE_STOCK_CONTROL_START) != 1:

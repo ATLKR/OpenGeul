@@ -124,7 +124,7 @@ class WorkflowScopeTests(unittest.TestCase):
                 self.assertNotEqual(changed,normal)
                 self.assertNotEqual(hashlib.sha256(original_normal_oracle_text(changed).encode()).hexdigest(),expected)
         # The exact probe tail is sealed; appended steps fail before hashing.
-        with self.assertRaisesRegex(ValueError, 'Reviewed (?:bundled Clang observation delta differs|ARM branding control position or exact bytes differ|ARM stock control position or exact bytes differ|ARM service-init position or exact bytes differ)'):
+        with self.assertRaisesRegex(ValueError, '(?:Reviewed (?:bundled Clang observation delta differs|ARM branding control position or exact bytes differ|ARM stock control position or exact bytes differ|ARM service-init position or exact bytes differ)|Independent blank-menu observation exact bytes differ)'):
             original_normal_oracle_text(normal+'    - run: unreviewed_gate\n')
 
     def test_both_original_ui_install_routes_pin_the_observed_comtypes_version(self):

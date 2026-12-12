@@ -69,6 +69,12 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             original_acceptance_source(source.replace(block, mutated, 1))
 
+    def test_independent_observation_preserves_the_entire_previous_job_prefix(self):
+        from suite.tests.reviewed_normal_workflow import _without_factory_failure_menu_observation
+        source = normal_suite_source((ROOT.parent / '.github/workflows/office-suite.yml').read_text())
+        previous = _without_factory_failure_menu_observation(source)
+        self.assertTrue(source.startswith(previous))
+
 
 class EntryPointTests(unittest.TestCase):
     def load(self):
