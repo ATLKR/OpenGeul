@@ -20,6 +20,7 @@ from suite_window_activation import NativeActivationProbe, Rect
 _OWNED_WINDLL_TYPE=getattr(C,'WinDLL',None)
 _OWNED_ACTIVATION_INIT=NativeActivationProbe.__init__
 _OWNED_CFUNC_CALL=C._CFuncPtr.__call__
+_THREAD_WINDOW_CALLBACK=getattr(C,'WINFUNCTYPE',C.CFUNCTYPE)(C.c_int32,C.c_void_p,C.c_ssize_t)
 _NATIVE_USER_EXPORTS=('IsWindow','IsWindowVisible','IsWindowEnabled','IsIconic','GetAncestor',
     'GetForegroundWindow','GetWindowThreadProcessId','GetWindowRect','GetTitleBarInfo',
     'WindowFromPhysicalPoint','SetPhysicalCursorPos','GetPhysicalCursorPos','SetThreadDpiAwarenessContext',
@@ -362,8 +363,15 @@ def _save_state_value(value, *, depth=0, remaining=None):
     return (kind,tuple(_save_state_value(item,depth=depth+1,remaining=remaining) for item in value))
 
 
-class _FirstSaveReadiness:
-    """One unchanged source scope may observe an empty post-click Save query."""
+class _FilePopupReadiness:
+    """Hold one source scope across exposure checks without granting any input."""
+    def _check_action(self,action):
+        assert action['gesture'] is False and action['command'] in COMMANDS
+
+    def first_target(self):
+        command=self.action['command']
+        return 'new' if command.startswith('new-') and command!='new-hwp' else command
+
     _objects=('file_element','menu_bar_element','current_control','_identity_refs','_identity_scope',
         '_source_generation_binding','_menu_classification_context','_point_source','_source_point_uses',
         '_source_input_points','_source_input_receipt','_source_process','_source_bound_selection',
@@ -407,7 +415,7 @@ class _FirstSaveReadiness:
         assert p._physical_file_refresh is True and p._provider_closed is False
         _scope_anchor(p._identity_scope,a['binding'],a['shellPid'])
         assert p.deadline==a['deadline']==p._identity_scope['deadline']
-        assert a['gesture'] is True and a['command']=='open-escape'
+        self._check_action(a)
         assert len(a['pointers'])==1 and a['keys']==[]
         pointer=a['pointers'][0]
         assert pointer['target']=='file' and pointer['clickCompleted'] is True
@@ -434,6 +442,46 @@ class _FirstSaveReadiness:
     def check(self):
         assert self.phase!='stopped', 'First Save observation was stopped'
         assert self.state()==self.original, 'First Save readiness context changed'
+
+    def wait_for_popup(self,binding):
+        """Before the first UIA query only. A popup cannot identify a menu item."""
+        if type(self) is _FirstSaveReadiness:
+            assert self.phase=='query' and self.attempts==1
+        else:
+            assert type(self) is _FilePopupReadiness and self.phase=='ready' and self.attempts==0
+            self.phase='command'
+        p=self.probe
+        scope,continuity=p._menu_classification_context
+        assert scope['binding']==self.action['binding']==binding
+        anchor=None
+        for ordinal in range(101):
+            self.check()
+            continuity()
+            attachment=p.attachment_snapshot(binding)
+            assert attachment['valid'] is True
+            child=p.window_snapshot(binding['child'])
+            assert (child['pid'],child['rootHwnd'])==(binding['officePid'],binding['document'])
+            assert child['visible'] is child['enabled'] is True
+            thread=child['threadId']
+            assert type(thread) is int and thread>0 and attachment['windows']['child']['threadId']==thread
+            if anchor is None:anchor=(copy.deepcopy(attachment),copy.deepcopy(child))
+            assert (attachment,child)==anchor and p.foreground()==binding['document']
+            assert p.clock()<p.deadline
+            exposed=p._thread_popup_exposed(binding,thread)
+            self.check()
+            continuity()
+            assert (p.attachment_snapshot(binding),p.window_snapshot(binding['child']))==anchor
+            assert p.foreground()==binding['document'] and p.clock()<p.deadline
+            if exposed is True:return
+            assert exposed is False and ordinal<100, 'No owned File popup before first UIA query'
+            time.sleep(min(.01,max(0,p.deadline-p.clock())))
+            assert p.clock()<p.deadline
+
+
+class _FirstSaveReadiness(_FilePopupReadiness):
+    """Only open-escape can reobserve a completed empty first Save query."""
+    def _check_action(self,action):
+        assert action['gesture'] is True and action['command']=='open-escape'
 
     def enter(self,probe,binding,target):
         assert probe is self.probe and binding==self.action['binding'] and target=='save'
@@ -1053,10 +1101,18 @@ def _run(api,process,document,record,operation,*,gesture=False,probe=None,clock=
                 value.update(menuObservation=measured,observationStage=20,observationPhase=0)
                 continuity()
                 measured['stageCode']=21;value['observationStage']=21
+                command_popup=None
+                if (source_admission is not None and type(probe) is NativeMenuProbe and not gesture
+                        and target!='file' and operation in COMMANDS
+                        and len(value['pointers'])==1 and not value['keys']):
+                    command_popup=_FilePopupReadiness(probe,process,value,source_admission)
                 if first_save:first_save.check()
                 try:
-                    row=(probe.snapshot(binding,target,_first_save=first_save) if first_save
-                        else probe.snapshot(binding,target))
+                    if command_popup:
+                        row=probe.snapshot(binding,target,_command_popup=command_popup)
+                    else:
+                        row=(probe.snapshot(binding,target,_first_save=first_save) if first_save
+                            else probe.snapshot(binding,target))
                 except _FirstSavePending as pending:
                     assert first_save is not None
                     first_save.retry(pending);continuity();first_save.check();budget()
@@ -1485,6 +1541,8 @@ class NativeMenuProbe(NativeControlProbe):
             ('GetWindowLongW',(H,B),B),
             ('GetMenuBarInfo',(H,B,B,C.POINTER(MenuBarInfo)),B),
             ('GetGUIThreadInfo',(D,C.POINTER(GuiThreadInfo)),B)]
+        if source_selection is not None:
+            signatures.append(('EnumThreadWindows',(D,_THREAD_WINDOW_CALLBACK,C.c_ssize_t),B))
         for name,args,result in signatures:
             function=getattr(self.user,name);function.argtypes,function.restype=args,result
         self._native_exports=()
@@ -2418,6 +2476,49 @@ class NativeMenuProbe(NativeControlProbe):
             self.deadline=action_deadline
             # This marker is distinct from the observation retry exception.
             raise NativeIdentityDiagnosticTerminal('Read-only identity diagnostic ended') from None
+    def _thread_popup_exposed(self,binding,thread):
+        # EnumThreadWindows is synchronous. Keep only HWNDs during the callback.
+        # Never query a UIA provider, window caption or client text here.
+        windows=[];failed=False
+        @_THREAD_WINDOW_CALLBACK
+        def collect(hwnd,param):
+            nonlocal failed
+            try:
+                if (failed or param or type(hwnd) is not int or hwnd<=0 or hwnd in windows
+                        or len(windows)>=128 or not self.clock()<self.deadline):
+                    failed=True
+                    return 0
+                windows.append(hwnd)
+                return 1
+            except BaseException:
+                failed=True
+                return 0
+        complete=self._call(self.user.EnumThreadWindows,thread,collect,0)
+        assert complete and not failed and windows, 'Incomplete Office popup enumeration'
+        candidate=None
+        for hwnd in windows:
+            pid=C.c_uint32()
+            actual=self._call(self.user.GetWindowThreadProcessId,hwnd,C.byref(pid))
+            assert (actual,pid.value)==(thread,binding['officePid'])
+            if not self._call(self.user.IsWindowVisible,hwnd):continue
+            name=C.create_unicode_buffer(64)
+            size=self._call(self.user.GetClassNameW,hwnd,name,len(name))
+            assert type(size) is int and 0<size<len(name)
+            if name.value!='SALTMPSUBFRAME':continue
+            assert candidate is None, 'Ambiguous Office menu popup'
+            candidate=hwnd
+        if candidate is None:return False
+        row=self.window_snapshot(candidate)
+        assert (row['pid'],row['threadId'],row['rootHwnd'])==(binding['officePid'],thread,candidate)
+        left,top,right,bottom=row['rectangle']
+        assert left<right and top<bottom
+        x,y=(left+right)//2,(top+bottom)//2
+        # This single pixel is an exposure witness only. No input uses it.
+        popup=self._popup_exposure(binding,[x,y],[x,y,x+1,y+1])
+        assert popup['hwnd']==candidate and popup['rectangle']==row['rectangle']
+        assert popup['pid']==binding['officePid'] and popup['threadId']==thread
+        return True
+
     def _popup_exposure(self,binding,point,target_rect):
         """The exact pinned VCL popup at a physical point, not target identity.
 
@@ -3416,7 +3517,7 @@ class NativeMenuProbe(NativeControlProbe):
             if result['errorCode']==0:result['errorCode']=7
             result.update(verifiedSystemCount=0,unknownCount=count,proofs=[])
         return result
-    def snapshot(self,binding,target,*,_first_save=None):
+    def snapshot(self,binding,target,*,_first_save=None,_command_popup=None):
         if _first_save is not None:
             assert type(_first_save) is _FirstSaveReadiness
             _first_save.enter(self,binding,target)
@@ -3426,6 +3527,11 @@ class NativeMenuProbe(NativeControlProbe):
         doc=binding['document'];child=binding['child'];pid=binding['officePid']
         self._active_target=target
         _observe_pre_uia_win32(self,binding,target)
+        if _command_popup is not None:
+            assert _first_save is None and type(_command_popup) is _FilePopupReadiness
+            assert _command_popup.probe is self and _command_popup.first_target()==target
+            _command_popup.wait_for_popup(binding)
+        if _first_save is not None and _first_save.attempts==1:_first_save.wait_for_popup(binding)
         physical=(getattr(self,'_physical_file_refresh',False) and hasattr(self,'file_element') and
             'contrast-edit' in self._identity_refs)
         fresh=self._physical_base() if physical else None

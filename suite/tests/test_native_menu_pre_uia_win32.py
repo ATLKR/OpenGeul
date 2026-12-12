@@ -211,7 +211,8 @@ class PreUiaWin32Tests(unittest.TestCase):
         self.assertEqual(last,[123]);self.assertEqual(restored,[1])
 
     def test_exact_one_call_inverse_preserves_the_entire_original_snapshot_ast(self):
-        tree=ast.parse((E2E/'owned_native_menu.py').read_text())
+        from test_focused_menu_boundary_observer import without_first_popup_observation
+        tree=ast.parse(without_first_popup_observation(self,(E2E/'owned_native_menu.py').read_text()))
         probe=next(n for n in tree.body if isinstance(n,ast.ClassDef)and n.name=='NativeMenuProbe')
         method=next(n for n in probe.body if isinstance(n,ast.FunctionDef)and n.name=='snapshot')
         expected=ast.dump(ast.parse('_observe_pre_uia_win32(self,binding,target)').body[0],include_attributes=False)
@@ -224,8 +225,8 @@ class PreUiaWin32Tests(unittest.TestCase):
             '8814bae4ef03ccda0f34c07e1f57d1c977701d63d683624c5c1480aeb71f9b90')
 
     def test_shared_ledger_inverse_rejects_missing_duplicate_moved_and_foreign_delta(self):
-        from test_focused_menu_boundary_observer import without_pre_uia_win32
-        source=(E2E/'owned_native_menu.py').read_text()
+        from test_focused_menu_boundary_observer import without_pre_uia_win32,without_first_popup_observation
+        source=without_first_popup_observation(self,(E2E/'owned_native_menu.py').read_text())
         call='_observe_pre_uia_win32(self,binding,target)'
         for damage in ('missing','duplicate','moved','changed','extra'):
             tree=ast.parse(source)

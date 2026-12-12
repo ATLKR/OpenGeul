@@ -51,6 +51,25 @@ class FirstSaveReadinessTests(unittest.TestCase):
                 'child': dict(hwnd=56,pid=88,threadId=9,rootHwnd=11)})
         original_find = boundary.find
         trace = NS(save_queries=0, snapshots=0, sleeps=[], wait=None)
+        trace.popup_scans=0
+        original_window=probe.window_snapshot
+        def window(hwnd):
+            row=original_window(hwnd)
+            if hwnd==99:row.update(rectangle=[20,50,260,480],iconic=False,cloaked=0)
+            return row
+        def enumerate_windows(thread,callback,param):
+            self.assertEqual(thread,9)
+            trace.popup_scans+=1
+            return callback(99,param)
+        def class_name(hwnd,name,count):
+            self.assertEqual(hwnd,99)
+            name.value='SALTMPSUBFRAME'
+            return len(name.value)
+        probe.window_snapshot=window
+        probe.user.EnumThreadWindows=enumerate_windows
+        probe.user.GetClassNameW=class_name
+        probe.user.IsWindowVisible=lambda hwnd:int(hwnd==99 and boundary.native.opened)
+        probe.user.GetWindowLongW=lambda hwnd,flag:0x94000000 if flag==-16 else 0x80
         original_snapshot=probe.snapshot
         def snapshot(*args,**kwargs):
             trace.snapshots+=1
@@ -93,17 +112,201 @@ class FirstSaveReadinessTests(unittest.TestCase):
             clock.pause(seconds)
         return m, api, process, record, clock, boundary, trace, sleep
 
-    def invoke(self, fixture, operation='open-escape'):
+    def invoke(self, fixture, operation='open-escape', *, command=False):
         import native_menu_source_selection as selected
         m, api, process, record, clock, boundary, trace, sleep = fixture
         error = None
         with patch.object(selected.time, 'monotonic', clock), patch.object(m.time, 'sleep', sleep):
             try:
-                m.inspect_native_menu(api, process, 11, record, operation,
+                run=m.click_native_menu_action if command else m.inspect_native_menu
+                run(api, process, 11, record, operation,
                     probe=boundary.probe, clock=clock)
             except BaseException as exc:
                 error = exc
         return error
+
+    def test_physical_file_click_waits_for_own_thread_popup_before_first_provider_query(self):
+        fixture=self.fixture(empty=0)
+        m,api,process,record,clock,boundary,trace,_=fixture
+        probe=boundary.probe
+        calls=[]
+        probe.user.IsWindowVisible=lambda hwnd:int(trace.popup_scans>2)
+        provider=probe.uia.iuia.ElementFromPoint
+        def point(*args):
+            if boundary.native.opened:
+                calls.append(trace.popup_scans)
+                if trace.popup_scans<3:raise TimeoutError
+            return provider(*args)
+        probe.uia.iuia.ElementFromPoint=point
+        self.assertIs(type(self.invoke(fixture)),VisibleSavePointReached)
+        self.assertEqual(trace.popup_scans,3)
+        self.assertEqual(trace.sleeps,[.01,.01])
+        self.assertTrue(calls and all(n==3 for n in calls))
+        action,=record['nativeMenuActions']
+        self.assertEqual(action['deadline'],action['startedAt']+5)
+        self.assertEqual(len(action['pointers']),1)
+        self.assertEqual(action['keys'],[])
+        self.assertEqual(action['pointers'][0]['insertedInputs'],2)
+
+    def test_first_physical_command_waits_for_exposure_but_never_retries_a_provider_failure(self):
+        for command in ('open','save','saveAs'):
+            with self.subTest(command=command):
+                f=self.fixture(empty=0)
+                probe,trace=f[5].probe,f[6]
+                probe.user.IsWindowVisible=lambda hwnd:int(trace.popup_scans>1)
+                point=probe.uia.iuia.ElementFromPoint
+                calls=[]
+                def provider(*args):
+                    if f[5].native.opened:
+                        calls.append(trace.popup_scans)
+                        raise TimeoutError
+                    return point(*args)
+                probe.uia.iuia.ElementFromPoint=provider
+                self.assertIs(type(self.invoke(f,command,command=True)),TimeoutError)
+                self.assertEqual((trace.popup_scans,trace.sleeps,calls),(2,[.01],[2]))
+                self.assertIsNone(trace.wait)
+                action,=f[3]['nativeMenuActions']
+                self.assertEqual(action['deadline'],action['startedAt']+5)
+                self.assertEqual([(p['target'],p['insertedInputs']) for p in action['pointers']],[('file',2)])
+                self.assertEqual(action['keys'],[])
+
+    def test_each_command_checks_only_its_first_file_popup_target_before_discovery(self):
+        for command in ('new-writer','new-calc','new-impress','new-draw','new-math','new-base',
+                        'new-hwp','home','close','exit','printPreview'):
+            with self.subTest(command=command):
+                f=self.fixture(empty=0)
+                probe,trace=f[5].probe,f[6]
+                point=probe.uia.iuia.ElementFromPoint
+                seen=[]
+                def provider(*args):
+                    if f[5].native.opened:
+                        seen.append((trace.popup_scans,probe._active_target))
+                        raise TimeoutError
+                    return point(*args)
+                probe.uia.iuia.ElementFromPoint=provider
+                self.assertIs(type(self.invoke(f,command,command=True)),TimeoutError)
+                expected='new' if command in ('new-writer','new-calc','new-impress','new-draw','new-math','new-base') else command
+                self.assertEqual(seen,[(1,expected)])
+                self.assertIsNone(trace.wait)
+                action,=f[3]['nativeMenuActions']
+                self.assertEqual([(p['target'],p['insertedInputs']) for p in action['pointers']],[('file',2)])
+                self.assertEqual(action['keys'],[])
+                self.assertFalse(action['success'])
+
+    def test_command_does_not_gain_the_empty_query_retry_of_open_escape(self):
+        f=self.fixture(empty=1)
+        self.assertIsInstance(self.invoke(f,'save',command=True),AssertionError)
+        self.assertEqual((f[6].popup_scans,f[6].save_queries,f[6].sleeps),(1,1,[]))
+        self.assertIsNone(f[6].wait)
+        self.assertEqual(len(f[3]['nativeMenuActions'][0]['pointers']),1)
+
+    def test_command_must_stop_on_attachment_change_while_waiting_for_popup(self):
+        f=self.fixture(empty=0)
+        probe=f[5].probe
+        def changed(hwnd):
+            probe.attachment_snapshot=lambda binding:dict(valid=False)
+            return 0
+        probe.user.IsWindowVisible=changed
+        self.assertIsInstance(self.invoke(f,'save',command=True),AssertionError)
+        self.assertEqual((f[6].popup_scans,f[6].save_queries,f[6].sleeps),(1,0,[]))
+        self.assertEqual(len(f[3]['nativeMenuActions'][0]['pointers']),1)
+
+    def test_no_popup_has_bounded_native_observations_and_cannot_reach_uia_or_resend(self):
+        f=self.fixture(empty=0)
+        f[5].probe.user.IsWindowVisible=lambda hwnd:0
+        self.assertIsInstance(self.invoke(f),AssertionError)
+        self.assertEqual((f[6].popup_scans,len(f[6].sleeps),f[6].save_queries),(101,100,0))
+        a,=f[3]['nativeMenuActions']
+        self.assertTrue(a['engineHandleReleased'] and a['providerClientReleased'])
+        self.assertEqual((len(a['pointers']),a['keys']),(1,[]))
+
+    def test_wrong_popup_or_changed_scope_cannot_authorize_a_provider_read(self):
+        for fault in ('wrongpid','wrongthread','ambiguous','foreignowner','style','covered','late',
+                      'enumeration','duplicate','overflow','changed','drift','cloaked','callback'):
+            with self.subTest(fault=fault):
+                f=self.fixture(empty=0);probe=f[5].probe;user=probe.user
+                original=user.EnumThreadWindows;pid=user.GetWindowThreadProcessId
+                hit=user.WindowFromPhysicalPoint
+                def enumerate_windows(thread,callback,param):
+                    if fault=='enumeration':return 0
+                    if fault=='duplicate':return callback(99,param) and callback(99,param)
+                    if fault=='ambiguous':return callback(99,param) and callback(100,param)
+                    if fault=='overflow':
+                        for index in range(300):
+                            if not callback(99+index,param):break
+                        return 1
+                    if fault=='late':f[4].pause(5)
+                    if fault=='changed':probe._source_file_header=None
+                    if fault=='callback':return callback(None,param) or 1
+                    return original(thread,callback,param)
+                def owner(hwnd,ptr):
+                    tid=pid(hwnd,ptr)
+                    if hwnd==99 and fault=='wrongpid':ptr._obj.value=111
+                    if hwnd==99 and fault=='wrongthread':return 70
+                    return tid
+                user.EnumThreadWindows=enumerate_windows
+                user.GetWindowThreadProcessId=owner
+                if fault=='ambiguous':
+                    user.IsWindowVisible=lambda hwnd:1
+                    user.GetClassNameW=lambda hwnd,buf,cap:(setattr(buf,'value','SALTMPSUBFRAME') or 14)
+                if fault=='foreignowner':user.GetWindow=lambda hwnd,flag:0
+                if fault=='style':user.GetWindowLongW=lambda hwnd,flag:0
+                if fault=='covered':user.WindowFromPhysicalPoint=lambda point:56 if point.y>=50 else hit(point)
+                if fault=='cloaked':
+                    original_window=probe.window_snapshot
+                    probe.window_snapshot=lambda hwnd:dict(original_window(hwnd),cloaked=1) if hwnd==99 else original_window(hwnd)
+                if fault=='drift':probe.foreground=lambda:88 if f[5].native.opened else 11
+                self.assertIsInstance(self.invoke(f),AssertionError)
+                self.assertEqual(f[6].save_queries,0)
+                a,=f[3]['nativeMenuActions']
+                self.assertEqual((len(a['pointers']),a['keys']),(1,[]))
+                self.assertFalse(a['success'])
+
+    def test_popup_ready_does_not_allow_retry_after_provider_timeout(self):
+        f=self.fixture(empty=0);b=f[5];probe=b.probe
+        point=probe.uia.iuia.ElementFromPoint
+        calls=[]
+        def timeout(*args):
+            if b.native.opened:
+                calls.append(1)
+                raise TimeoutError
+            return point(*args)
+        probe.uia.iuia.ElementFromPoint=timeout
+        self.assertIs(type(self.invoke(f)),TimeoutError)
+        self.assertEqual((calls,f[6].popup_scans,f[6].sleeps),([1],1,[]))
+        self.assertEqual(f[6].save_queries,0)
+
+    def test_popup_enumeration_timeout_identifies_save_and_preserves_the_failed_call(self):
+        f=self.fixture(empty=0);probe=f[5].probe
+        original=probe.user.EnumThreadWindows
+        def late(thread,callback,param):
+            result=original(thread,callback,param)
+            f[4].pause(5)
+            return result
+        probe.user.EnumThreadWindows=late
+        self.assertIsInstance(self.invoke(f),AssertionError)
+        self.assertEqual(f[6].save_queries,0)
+        raw=probe.interop
+        self.assertEqual(raw['preUiaWin32']['targetCode'],2)
+        for key in ('lastCall','primaryFailureCall'):
+            self.assertEqual(raw[key]['targetCode'],2)
+            self.assertTrue(raw[key]['failed'])
+
+    def test_popup_enumeration_timeout_identifies_open_command_before_any_provider_call(self):
+        f=self.fixture(empty=0);probe=f[5].probe
+        original=probe.user.EnumThreadWindows
+        def late(thread,callback,param):
+            result=original(thread,callback,param)
+            f[4].pause(5)
+            return result
+        probe.user.EnumThreadWindows=late
+        self.assertIsInstance(self.invoke(f,'open',command=True),AssertionError)
+        self.assertEqual(f[6].save_queries,0)
+        raw=probe.interop
+        self.assertEqual(raw['preUiaWin32']['targetCode'],4)
+        for key in ('lastCall','primaryFailureCall'):
+            self.assertEqual(raw[key]['targetCode'],4)
+            self.assertTrue(raw[key]['failed'])
 
     def test_actual_observe_snapshot_reaches_existing_point_after_empty_save_queries(self):
         fixture = self.fixture(empty=2)

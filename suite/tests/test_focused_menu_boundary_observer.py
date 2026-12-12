@@ -15,6 +15,72 @@ sys.path[:0]=[str(REPO/'suite/tests'),str(REPO/'suite/e2e'),str(REPO)]
 import test_owned_native_menu as original
 
 
+def without_first_popup_observation(test,source):
+    """Check the exact optional wait before applying the original guard pins."""
+    for begin,end,digest in (
+            ('    def wait_for_popup(self,binding):\n','    def enter(self,probe,binding,target):\n',
+             '010df9f0c9758330b6023203930708759ff8c87555959e9af7f16b62bbb7e932'),
+            ('    def _thread_popup_exposed(self,binding,thread):\n','    def _popup_exposure(self,binding,point,target_rect):\n',
+             '182e293e964621157d3e90175228239c7842e8aea1c967e592a9e6bda46634dc')):
+        test.assertEqual((source.count(begin),source.count(end)),(1,1))
+        start=source.index(begin);stop=source.index(end)
+        test.assertLess(start,stop)
+        test.assertEqual(hashlib.sha256(source[start:stop].encode()).hexdigest(),digest)
+        source=source[:start]+source[stop:]
+    for before,after in (
+            ('''        if _command_popup is not None:
+            assert _first_save is None and type(_command_popup) is _FilePopupReadiness
+            assert _command_popup.probe is self and _command_popup.first_target()==target
+            _command_popup.wait_for_popup(binding)
+        if _first_save is not None and _first_save.attempts==1:_first_save.wait_for_popup(binding)
+''','''        if _first_save is not None and _first_save.attempts==1:_first_save.wait_for_popup(binding)
+'''),
+            ('''                    if command_popup:
+                        row=probe.snapshot(binding,target,_command_popup=command_popup)
+                    else:
+                        row=(probe.snapshot(binding,target,_first_save=first_save) if first_save
+                            else probe.snapshot(binding,target))
+''','''                    row=(probe.snapshot(binding,target,_first_save=first_save) if first_save
+                        else probe.snapshot(binding,target))
+'''),
+            ('''    def snapshot(self,binding,target,*,_first_save=None,_command_popup=None):
+''','''    def snapshot(self,binding,target,*,_first_save=None):
+'''),
+            ('''class _FilePopupReadiness:
+    """Hold one source scope across exposure checks without granting any input."""
+    def _check_action(self,action):
+        assert action['gesture'] is False and action['command'] in COMMANDS
+
+    def first_target(self):
+        command=self.action['command']
+        return 'new' if command.startswith('new-') and command!='new-hwp' else command
+
+''','''class _FirstSaveReadiness:
+    """One unchanged source scope may observe an empty post-click Save query."""
+'''),
+            ('        self._check_action(a)\n',"        assert a['gesture'] is True and a['command']=='open-escape'\n")):
+        test.assertEqual(source.count(before),1)
+        source=source.replace(before,after,1)
+    for exact,following in (
+            ('''                command_popup=None
+                if (source_admission is not None and type(probe) is NativeMenuProbe and not gesture
+                        and target!='file' and operation in COMMANDS
+                        and len(value['pointers'])==1 and not value['keys']):
+                    command_popup=_FilePopupReadiness(probe,process,value,source_admission)
+''','                if first_save:first_save.check()\n'),
+            ("_THREAD_WINDOW_CALLBACK=getattr(C,'WINFUNCTYPE',C.CFUNCTYPE)(C.c_int32,C.c_void_p,C.c_ssize_t)\n",
+             '_NATIVE_USER_EXPORTS='),
+            ("        if source_selection is not None:\n"
+             "            signatures.append(('EnumThreadWindows',(D,_THREAD_WINDOW_CALLBACK,C.c_ssize_t),B))\n",
+             '        for name,args,result in signatures:'),
+            ('        if _first_save is not None and _first_save.attempts==1:_first_save.wait_for_popup(binding)\n',
+             "        physical=(getattr(self,'_physical_file_refresh',False)")):
+        test.assertEqual(source.count(exact),1)
+        test.assertEqual(source.count(exact+following),1)
+        source=source.replace(exact,'',1)
+    return source
+
+
 def without_popup_header_and_scan(test, tree):
     """Reverse only the reviewed opener and discovery edits before all old pins."""
     def named(nodes, name):
@@ -451,6 +517,7 @@ class FocusedBoundaryTests(unittest.TestCase):
                     if isinstance(child,ast.FunctionDef) and child.name in names:
                         result['.'.join(path)]=hashlib.sha256(ast.dump(child,include_attributes=False).encode()).hexdigest()
                     visit(child,path)
+            text=without_first_popup_observation(self,text)
             tree=without_pre_uia_win32(without_compiled_runtime(without_source_primary_capture(ast.parse(text))))
             tree=without_popup_header_and_scan(self,tree)
             probe,=[node for node in tree.body if isinstance(node,ast.ClassDef) and node.name=='NativeMenuProbe']
@@ -630,6 +697,17 @@ class FocusedBoundaryTests(unittest.TestCase):
                 segment=ast.get_source_segment(source,boundary);self.assertIn(before,segment)
                 with self.assertRaises(AssertionError):functions(source.replace(segment,segment.replace(before,after,1),1))
         for before,after in (
+                ("action['gesture'] is False and action['command']","action['gesture'] is True and action['command']"),
+                ("and target!='file' and operation in COMMANDS","and target=='file' and operation in COMMANDS"),
+                ("command!='new-hwp' else command","command=='new-hwp' else command"),
+                ('self._check_action(a)','self._check_action({})'),
+                ("_command_popup.first_target()==target","_command_popup.first_target()!=target"),
+                ('row=probe.snapshot(binding,target,_command_popup=command_popup)','row=probe.snapshot(binding,target)'),
+                ('_first_save.attempts==1','_first_save.attempts>=1'),
+                ('if candidate is None:return False','if candidate is None:return True'),
+                ('len(windows)>=128','len(windows)>=512'),
+                ('exposed is False and ordinal<100','exposed is False and ordinal<200'),
+                ('_THREAD_WINDOW_CALLBACK,C.c_ssize_t','_THREAD_WINDOW_CALLBACK,C.c_int32'),
                 ('_SAVE_STATE_MISSING=object()','_SAVE_STATE_MISSING=None'),
                 ("if target=='file':remember_header", "if True:remember_header"),
                 ("if shortcut=='ALT_F':remember_header", "if shortcut=='DOWN':remember_header"),

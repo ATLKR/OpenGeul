@@ -30,6 +30,11 @@ def _source_qualified_action_context(owner,admission,selection,*,started_at=1.,c
     window=probe.window_snapshot
     probe.window_snapshot=lambda hwnd:dict(window(hwnd),rectangle=[0,45,258,1000] if hwnd==99 else [0,0,800,1100],iconic=False,cloaked=0)
     def class_name(hwnd,buffer,size):buffer.value='SALTMPSUBFRAME';return len(buffer.value)
+    def enumerate_windows(thread,callback,param):
+        assert thread==9 and param==0
+        return callback(99,param)
+    probe.user.EnumThreadWindows=enumerate_windows
+    probe.user.IsWindowVisible=lambda hwnd:int(hwnd==99 and boundary.native.opened)
     probe.user.GetClassNameW=class_name
     probe.user.GetWindowLongW=lambda hwnd,index:0x80000000 if index==-16 else 0x80
     class Pane(boundary.Node):
