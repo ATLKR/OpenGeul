@@ -160,11 +160,33 @@ def _without_engine_branding_control(normal):
 
 ENGINE_STOCK_CONTROL_START = '    - name: Prepare exact ARM stock engine control\n'
 ENGINE_STOCK_CONTROL_SHA256 = 'ed3c6f203b2a494086f8a6f4957d59d3ebc7079f1e1fb7f9684f1f800d51287b'
+ENGINE_SERVICE_INIT_START = '    - name: Observe contained ARM service boundaries without qualifying acceptance\n'
+ENGINE_SERVICE_INIT_SHA256 = '8b973fd38a5cca59a39283a15b40018f9fdb89ffbfb666055eaf8f92bb3eeb5a'
+
+
+def _without_engine_service_init(normal):
+    """Remove only the sealed three-step diagnostic after the unchanged stock tail."""
+    import hashlib
+    if type(normal) is not str or normal.count(ENGINE_SERVICE_INIT_START) != 1:
+        raise ValueError('Exactly one reviewed ARM service-init tail is required')
+    start = normal.index(ENGINE_SERVICE_INIT_START)
+    prefix, block = normal[:start], normal[start:]
+    upload = '    - name: Preserve only the closed ARM stock diagnostic receipt\n'
+    if (not prefix.endswith('\n\n') or prefix.count(ENGINE_STOCK_CONTROL_START) != 1
+            or prefix.count(upload) != 1 or prefix.rfind('    - name:') != prefix.index(upload)
+            or hashlib.sha256(prefix[prefix.index(ENGINE_STOCK_CONTROL_START):-1].encode()).hexdigest()
+               != ENGINE_STOCK_CONTROL_SHA256
+            or block.count('    - name:') != 3
+            or hashlib.sha256(block.encode()).hexdigest() != ENGINE_SERVICE_INIT_SHA256):
+        raise ValueError('Reviewed ARM service-init position or exact bytes differ')
+    return prefix[:-1]
 
 
 def _without_engine_stock_control(normal):
     """Remove only the sealed five-step stock tail after the unchanged B/U tail."""
     import hashlib
+    if type(normal) is str and 'engine-service-init' in normal:
+        normal = _without_engine_service_init(normal)
     if type(normal) is not str or normal.count(ENGINE_STOCK_CONTROL_START) != 1:
         raise ValueError('Exactly one reviewed ARM stock control tail is required')
     start = normal.index(ENGINE_STOCK_CONTROL_START)

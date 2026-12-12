@@ -143,6 +143,48 @@ class EarlyCleanupTests(unittest.TestCase):
                 self.assertEqual(['close-12','close-11','close-13'] if fail!='create' else ['close-13'],calls[-(3 if fail!='create' else 1):])
                 if fail=='assign':self.assertIn('kill-original-suspended',calls);self.assertNotIn('terminate-job',calls)
 
+    def test_explicit_actor_environment_is_unicode_and_does_not_read_parent(self):
+        actor=importlib.import_module('calc_failure_actor')
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'worker'))
+        import native_windows as structs
+        observed={}
+        class ForbiddenEnvironment:
+            def get(self,*args):raise AssertionError('Parent environment read')
+            def __iter__(self):raise AssertionError('Parent environment iterated')
+            def copy(self):raise AssertionError('Parent environment copied')
+        def create(*args):
+            observed['flags']=args[5]
+            observed['block']=args[6][:]
+            info=args[-1]._obj;info.hProcess=11;info.hThread=12;info.dwProcessId=9
+            return True
+        def member(handle,job,out):out._obj.value=True;return True
+        kernel=NS(CreateJobObjectW=lambda *a:13,SetInformationJobObject=lambda *a:True,
+            CreateProcessW=create,AssignProcessToJobObject=lambda *a:True,
+            ResumeThread=lambda *a:1,CloseHandle=lambda *a:True,
+            TerminateJobObject=lambda *a:True,TerminateProcess=lambda *a:True)
+        class Api:
+            is_in_job=staticmethod(member)
+            def identity(self,h):return dict(image=sys.executable,creationTime=7)
+            def job_pids(self,j,record=None):return [9]
+        module=NS(ProcessDiagnosticsApi=Api,windows_dll=lambda n:kernel,
+            bind=lambda k,n,a,r:getattr(k,n),ProcessInfo=structs.ProcessInfo,StartupInfo=structs.StartupInfo)
+        supplied={'SystemRoot':'C:\\Windows','SYNTHETIC_ONLY':'한글'}
+        with patch.object(actor,'native_module',return_value=module),patch.object(actor.os,'environ',ForbiddenEnvironment()):
+            owned=actor.ActorProcess([sys.executable,'-B','actor.py'],Path.cwd(),environment=supplied)
+        self.assertIsNone(owned.launch['launchError'])
+        self.assertEqual(0x08000404,observed['flags'])
+        self.assertEqual('SYNTHETIC_ONLY=한글\0SystemRoot=C:\\Windows\0\0\0',observed['block'])
+        self.assertEqual({'SystemRoot':'C:\\Windows','SYNTHETIC_ONLY':'한글'},supplied)
+        owned.close()
+
+    def test_invalid_explicit_actor_environment_creates_no_resources(self):
+        actor=importlib.import_module('calc_failure_actor')
+        invalid=({'A':'x\0y'},{'A=B':'x'},{'Path':'x','PATH':'y'},{'A':1},{'A':'x'*32768})
+        with patch.object(actor,'native_module',side_effect=AssertionError('Resource opened')):
+            for value in invalid:
+                with self.subTest(case=invalid.index(value)),self.assertRaises(ValueError):
+                    actor.ActorProcess([sys.executable],Path.cwd(),environment=value)
+
     def test_request_exact_bytes_sources_paths_and_integer_types(self):
         actor=importlib.import_module('calc_failure_actor')
         with tempfile.TemporaryDirectory() as temp:

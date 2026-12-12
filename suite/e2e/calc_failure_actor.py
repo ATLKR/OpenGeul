@@ -33,9 +33,28 @@ def native_module():
     return native_windows
 
 
+def environment_block(environment):
+    if environment is None:
+        return None
+    if type(environment) is not dict or not 0 < len(environment) <= 64:
+        raise ValueError('Invalid explicit actor environment')
+    names=set()
+    for key,value in environment.items():
+        if (type(key) is not str or not key or '=' in key or '\0' in key
+                or type(value) is not str or '\0' in value or key.casefold() in names):
+            raise ValueError('Invalid explicit actor environment')
+        names.add(key.casefold())
+    raw='\0'.join(key+'='+value for key,value in sorted(environment.items(),key=lambda row:row[0].casefold()))+'\0\0'
+    if len(raw)>32767:
+        raise ValueError('Invalid explicit actor environment')
+    return ctypes.create_unicode_buffer(raw)
+
+
 class ActorProcess:
     """Retain original process/thread/job; never change the product's jobs."""
-    def __init__(self, argv, cwd):
+    def __init__(self, argv, cwd, *, environment=None):
+        env_block = environment_block(environment)
+        flags = 0x08000004 | (0x400 if env_block is not None else 0)
         n = native_module()
         self.api = n.ProcessDiagnosticsApi()
         kernel = n.windows_dll('kernel32')
@@ -65,9 +84,9 @@ class ActorProcess:
                 informationClass=9,flags=0x2000,bufferBytes=ctypes.sizeof(bound)))
             if not limited: raise ctypes.WinError(ctypes.get_last_error())
             made = create(argv[0], ctypes.create_unicode_buffer(subprocess.list2cmdline(argv)),
-                None, None, False, 0x00000004 | 0x08000000, None, str(cwd),
+                None, None, False, flags, env_block, str(cwd),
                 ctypes.byref(startup), ctypes.byref(info))
-            self.launch['calls'].append(dict(api='CreateProcessW', result=bool(made), flags=0x08000004))
+            self.launch['calls'].append(dict(api='CreateProcessW', result=bool(made), flags=flags))
             if not made: raise ctypes.WinError(ctypes.get_last_error())
             self.handle, self.thread, self.pid = info.hProcess, info.hThread, int(info.dwProcessId)
             self.launch.update(processHandleValue=int(self.handle), threadHandleValue=int(self.thread),

@@ -1023,10 +1023,14 @@ class ReviewedNormalWorkflowTests(unittest.TestCase):
 
     def original_clang_steps(self):
         # Validate the entire exact new tail before taking the older probe view.
-        reviewed=self.oracle._without_engine_stock_control(self.normal)
+        stock_normal=self.oracle._without_engine_service_init(self.normal)
+        reviewed=self.oracle._without_engine_stock_control(stock_normal)
         legacy=self.oracle._without_engine_branding_control(reviewed)
         self.assertTrue(self.normal.startswith(legacy))
         steps=self.policy().load_workflow(ROOT.parent/'.github/workflows/office-suite.yml')['jobs']['windows-suite']['steps']
+        self.assertEqual([step.get('id') for step in steps[-3:]],[
+            'engine-service-init','engine-service-init-report','engine-service-init-upload'])
+        steps=steps[:-3]
         self.assertEqual([step.get('id') for step in steps[-5:]],[
             'engine-stock-control-setup','engine-stock-control-s','engine-stock-control-collect',
             'engine-stock-control-report','engine-stock-control-upload'])

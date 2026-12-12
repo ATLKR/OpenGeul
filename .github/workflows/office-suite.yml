@@ -1498,6 +1498,53 @@ jobs:
         retention-days: 1
         if-no-files-found: error
 
+    - name: Observe contained ARM service boundaries without qualifying acceptance
+      id: engine-service-init
+      if: "!cancelled() && github.run_attempt == 1 && github.repository == 'ATLKR/OpenGeul' && github.ref == 'refs/heads/work/opengeul-office-arm64' && env.OPENGEUL_SUITE_RUN_MODE == 'acceptance' && matrix.architecture == 'arm64' && steps.engine-branding-control-report.outcome == 'success' && (steps.engine-stock-control-s.outcome == 'skipped' || steps.engine-stock-control-collect.outcome == 'success')"
+      timeout-minutes: 11
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $false
+        python -B suite/e2e/engine_service_init_diagnostic.py --run-service-init-diagnostic --source $env:GITHUB_SHA --run $env:GITHUB_RUN_ID
+        if ($LASTEXITCODE -ne 0) { throw 'ARM service boundary observations are incomplete.' }
+
+    - name: Validate only the closed ARM service boundary receipt
+      id: engine-service-init-report
+      if: "!cancelled() && github.run_attempt == 1 && github.repository == 'ATLKR/OpenGeul' && github.ref == 'refs/heads/work/opengeul-office-arm64' && env.OPENGEUL_SUITE_RUN_MODE == 'acceptance' && matrix.architecture == 'arm64' && (steps.engine-service-init.outcome == 'success' || steps.engine-service-init.outcome == 'failure')"
+      timeout-minutes: 2
+      shell: pwsh
+      run: |
+        @'
+        import os, sys
+        from pathlib import Path
+        sys.path.insert(0, 'suite/e2e')
+        import engine_service_init_diagnostic as diagnostic
+        try:
+            value, _ = diagnostic.read(Path('.work/suite-engine-service-init-public/receipt.numeric.json').resolve())
+            diagnostic.validate_report(value)
+            diagnostic.checkout(os.environ['GITHUB_SHA'])
+            if value['bindingVerified']:
+                assert value['runId'] == int(os.environ['GITHUB_RUN_ID'])
+                assert value['sourceCommitWords'] == diagnostic.branding_module().publisher.words(os.environ['GITHUB_SHA'])
+            print('{"serviceReceiptValidated":1}')
+        except BaseException:
+            print('{"serviceReceiptRejected":1}')
+            raise SystemExit(1)
+        '@ | python -B -
+        if ($LASTEXITCODE -ne 0) { throw 'ARM service boundary receipt is not closed.' }
+
+    - name: Preserve only the closed ARM service boundary receipt
+      id: engine-service-init-upload
+      if: "!cancelled() && github.run_attempt == 1 && github.repository == 'ATLKR/OpenGeul' && github.ref == 'refs/heads/work/opengeul-office-arm64' && env.OPENGEUL_SUITE_RUN_MODE == 'acceptance' && matrix.architecture == 'arm64' && steps.engine-service-init-report.outcome == 'success'"
+      timeout-minutes: 2
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: opengeul-engine-service-init-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+        path: .work/suite-engine-service-init-public/receipt.numeric.json
+        retention-days: 1
+        if-no-files-found: error
+
   writer-server-observer:
     if: >-
       github.event.repository.private == false && (
