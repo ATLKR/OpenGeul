@@ -21,11 +21,18 @@ IME_CHECKS=('actual-Microsoft-profile','physical-ascii-korean-switch','trusted-c
 
 class NativeImeCases:
     def _ime_initial_probe_failure(self,token,cache,stage):
-        # Only the scratch probe. Native=0 means ASCII only when Verified=1.
         try:
             if type(stage)is not int or not 1<=stage<=5:return
+            self._ime_write_initial_probe_failure(token,cache,stage)
+        except BaseException:pass
+
+    def _ime_write_initial_probe_failure(self,token,cache,stage):
+        # Only the scratch probe. Native=0 means ASCII only when Verified=1.
+        try:
+            if type(stage)is not int or not 1<=stage<=6:return
             verified=(type(token)is object and type(cache)is list and len(cache)==2
                       and cache[0] is token and type(cache[1])is bool)
+            if stage==6 and not verified:return
             row=dict(schemaVersion=1,diagnosticOnly=1,acceptanceEligible=0,sourceQualified=0,
                      cachedOnly=1,failureInstantObservation=0,stageCode=stage,
                      initialProbeVerified=int(verified),initialProbeNative=int(verified and cache[1]))
@@ -144,6 +151,7 @@ class NativeImeCases:
         return {'requestedNative':wanted,'resultVerifiedByFollowingCase':False}
 
     def _ime_configure(self,keyboard,ime,current,label,probe_cache=None,*,restore=None):
+        probe_token=None
         from driver import until
         from native_document_policy import assert_body_markers
         ime.last_requested_native=None
@@ -181,6 +189,7 @@ class NativeImeCases:
                         and label=='new-body' and restore is None and type(observed)is dict
                         and type(observed.get('native'))is bool):
                     probe_cache.append(observed['native'])
+                    probe_token=probe_cache[0]
             except BaseException:pass
             self._ime_receipt(label+'-actual-mode-probe.json',{
                 'probe':observed,'events':observer.read(),'OSKeys':keyboard.entries,
@@ -209,7 +218,17 @@ class NativeImeCases:
         # typed mode observation; unknown values never mean alphanumeric mode.
         from native_tsf_profile.protocol import require_current_mode
         self._ime_receipt(label+'-current-mode.numeric.json',after_profile['mode'])
-        ime.last_requested_native=require_current_mode(after_profile['mode'])
+        try:
+            ime.last_requested_native=require_current_mode(after_profile['mode'])
+        except ValueError:
+            # Stage6 is current-mode validation after the document transition,
+            # not one of the later composition stages1..5. Never approve mode
+            # from the older scratch probe; retain its verified bit only.
+            try:
+                if label=='new-body' and restore is None:
+                    self._ime_write_initial_probe_failure(probe_token,probe_cache,6)
+            except BaseException:pass
+            raise
         return active
 
     def _ime_selection(self,page):
