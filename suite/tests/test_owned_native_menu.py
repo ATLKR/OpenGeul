@@ -711,6 +711,86 @@ class OwnedNativeMenuTests(unittest.TestCase):
                 self.assertEqual((failure['apiCode'],failure['phaseCode'],failure['providerStep'],failure['hresult']),(5,2,4,-2147467259))
                 self.assertTrue(1<=failure['requestedMs']<=1250)
 
+    def test_view_condition_reuse_keeps_each_search_live_and_scope_local(self):
+        m,a,p,r,c,b,calls=self.system_bar_fixture()
+        probe=b.probe;binding=dict(document=11,parent=55,child=56,officePid=88)
+        scope=dict(version=1,binding=binding,shellPid=77,shellCreationTime=100,officeCreationTime=200,startedAt=1.,deadline=6.)
+        probe.bind_menu_classification(scope,lambda:None)
+        probe.user.GetPropW=lambda hwnd,name:1
+        created=[];searches=[];client=probe.uia.iuia
+        original=b.find
+        def find(key,tree,condition):
+            searches.append((key,tree,condition))
+            return original(key,tree,condition)
+        b.find=find
+        for name in ('CreatePropertyCondition','CreateAndCondition'):
+            def counted(*args,f=getattr(client,name)):
+                created.append(1)
+                return f(*args)
+            setattr(client,name,counted)
+        for i in (1,2):
+            row=probe.view_snapshot(binding,'calc')
+            m._require_shell_menus(row,binding,77,scope)
+            self.assertEqual(len(searches),4*i)
+            self.assertEqual(calls.count('title-info'),2*i)
+            self.assertEqual(len(created),7)
+        self.assertEqual(searches[:4],searches[4:])
+        def lost(key,tree,condition):
+            if key=='peer' and condition==(30003,50010):return NS(Length=0,GetElement=lambda index:None)
+            return original(key,tree,condition)
+        b.find=lost
+        row=probe.view_snapshot(binding,'calc')
+        self.assertEqual(row['nativeMenuBarCount'],0)
+        with self.assertRaises(AssertionError):m._require_shell_menus(row,binding,77,scope)
+        self.assertTrue(probe.close_provider())
+        self.assertIsNone(probe.uia)
+
+    def test_view_condition_cache_rejects_changed_provider_or_scope(self):
+        for change in ('client','context','timeout-client'):
+            with self.subTest(change=change):
+                m,a,p,r,c,b,calls=self.system_bar_fixture()
+                probe=b.probe;binding=dict(document=11,parent=55,child=56,officePid=88)
+                scope=dict(version=1,binding=binding,shellPid=77,shellCreationTime=100,officeCreationTime=200,startedAt=1.,deadline=6.)
+                probe.bind_menu_classification(scope,lambda:None)
+                probe.user.GetPropW=lambda hwnd,name:1
+                probe.view_snapshot(binding,'calc')
+                if change=='context':probe.bind_menu_classification(scope,lambda:None)
+                if change=='client':probe.uia.iuia=copy.copy(probe.uia.iuia)
+                if change=='timeout-client':probe.provider_client=probe.uia.iuia
+                with self.assertRaises(AssertionError):probe.view_snapshot(binding,'calc')
+
+    def test_view_provider_setter_error_preserves_numeric_budget_and_sample_prefix(self):
+        import json
+        m,a,p,r,c,b,_=self.system_bar_fixture()
+        m.click_native_menu_action(a,p,11,r,'save',probe=b.probe,clock=c)
+        r.update(module='writer',officeCreationTime=200,nativeArchiveGeneration=dict(pid=88,creationTime=200,image=b.native.engine['image']))
+        m,a,p,r,c,b,calls=self.system_bar_fixture(base=(m,a,p,r,c,b))
+        c.now=2.;probe=b.probe;probe.deadline=7.
+        probe.user.GetPropW=lambda hwnd,key:self.pack_status(1,1) if key==m.STATUS_PROPERTY else 1
+        class COMError(Exception):
+            hresult=-2147024809
+            def __str__(self):raise AssertionError('Never format a provider error')
+        failure=COMError('SYNTHETIC PRIVATE')
+        class Client(NS):
+            def __setattr__(self,name,value):
+                if name=='ConnectionTimeout' and c.now>=2.1 and getattr(probe,'_observed_call',{}).get('apiCode')==1:
+                    raise failure
+                super().__setattr__(name,value)
+        probe.uia.iuia=probe.provider_client=Client(**vars(probe.uia.iuia))
+        with self.assertRaises(COMError) as raised:
+            m.observe_native_view(a,p,11,r,module='writer',preview=False,probe=probe,clock=c,pause=c.pause)
+        self.assertIs(raised.exception,failure)
+        value=r['nativeViewObservations'][-1]
+        self.assertFalse(value['success']);self.assertEqual(len(value['samples']),1)
+        self.assertEqual(value['inputCallAttempts'],0)
+        self.assertTrue(value['engineHandleReleased'] and value['providerClientReleased'])
+        self.assertTrue(value['dpiScope']['restored'])
+        call=value['viewFailureCall']
+        self.assertEqual(set(call),{'apiCode','phaseCode','providerStep','hresult','requestedMs','remainingMicros'})
+        self.assertEqual((call['apiCode'],call['phaseCode'],call['providerStep'],call['hresult']),(1,1,1,-2147024809))
+        self.assertTrue(0<call['remainingMicros']<5000000 and 1<=call['requestedMs']<=1250)
+        self.assertNotIn('SYNTHETIC PRIVATE',json.dumps(value))
+
     def test_view_uses_its_fresh_scope_and_identical_os_point_rule(self):
         m,a,p,r,c,b,_=self.system_bar_fixture()
         origin=m.click_native_menu_action(a,p,11,r,'save',probe=b.probe,clock=c)

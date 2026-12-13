@@ -1502,6 +1502,20 @@ def observe_native_view(api,process,document,record,*,module,preview,menu_visibl
         continuity();value['readVerified']=True
     except BaseException as exc:
         primary=exc;value['failureType']=type(exc).__name__
+        # Only use numbers already observed on this exact failing call. A
+        # previous caught provider error cannot explain a later view mismatch.
+        try:
+            if type(probe) is NativeMenuProbe and vars(probe).get('_last_call_exception') is exc:
+                call=probe.interop.get('lastCall')
+                if type(call) is dict and call.get('failed') is True:
+                    fields={key:call[key] for key in ('apiCode','phaseCode','providerStep','hresult')
+                            if type(call.get(key)) is int}
+                    timing=call.get('providerBudget')
+                    if type(timing) is dict:
+                        fields.update({key:timing[key] for key in ('remainingMicros','requestedMs')
+                                       if type(timing.get(key)) is int})
+                    value['viewFailureCall']=fields
+        except BaseException:pass
         try:
             import numeric_notice
             value['numericFailure']=numeric_notice.capture_failure_code(exc)
@@ -3643,13 +3657,31 @@ class NativeMenuProbe(NativeControlProbe):
                     foreground=self.window_snapshot(self.foreground()),gui=gui,focusMenuPath=focused,focusMenuElementEquals=matched)
                 if proof is not None:result['focusIdentity']=getattr(self,'_focus_identity',None) if matched else None
         return result
+    def _view_condition(self,label=None):
+        # Only fixed predicates live with this observation's private UIA client.
+        # Never cache a root, element, match, ancestry or focus sample here.
+        ui=self.uia
+        scope=getattr(self,'_menu_classification_context',None)
+        if scope is not None:
+            if not hasattr(ui,'viewConditions'):
+                ui.viewConditions=(scope,ui.iuia,self.provider_client,{})
+            original,client,timeout_client,filters=ui.viewConditions
+            assert original is scope and client is ui.iuia and timeout_client is self.provider_client
+            if label in filters:return filters[label]
+        if label is None:
+            condition=self.uia.build_condition(control_type='MenuBar')
+        else:
+            assert label in ('미리보기 닫기','Close Preview')
+            condition=self.uia.build_condition(control_type='Button',name=label)
+        if scope is not None:filters[label]=condition
+        return condition
     def view_snapshot(self,binding,module):
         assert module in ('writer','calc')
         root=self._root(binding['child']);doc=binding['document']
         peer_identity=_getter_call_site(self,13,self._chrome,root)
         assert (peer_identity['pid'],peer_identity['nativeHwnd'])==(binding['officePid'],binding['child']), 'Native view UIA root is outside the original peer'
         editor=self.editor_snapshot(binding)
-        condition=self.uia.build_condition(control_type='MenuBar')
+        condition=self._view_condition()
         native_anchors=[]
         def menu_count(parent,pid):
             found=self._call(parent.FindAll,self.uia.tree_scope['descendants'],condition)
@@ -3677,7 +3709,7 @@ class NativeMenuProbe(NativeControlProbe):
                 if visible and len(shell_samples)<2:shell_samples.append((index,bar,owner))
         indicators=[];held=[]
         for label in ('미리보기 닫기','Close Preview'):
-            condition=self.uia.build_condition(control_type='Button',name=label)
+            condition=self._view_condition(label)
             found=self._call(root.FindAll,self.uia.tree_scope['descendants'],condition)
             count=int(self._call(lambda:found.Length));assert 0<=count<=2
             for index in range(count):

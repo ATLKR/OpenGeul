@@ -17,6 +17,19 @@ import test_owned_native_menu as original
 
 def restore_condition_wrappers(test,source):
     """Restore exactly the five outer Python wrappers, keeping typed COM calls pinned."""
+    # Restore the two original sites only after authenticating the complete
+    # observation-local predicate helper. Leave the old view body pin in force.
+    begin='    def _view_condition(self,label=None):\n'
+    end='    def view_snapshot(self,binding,module):\n'
+    test.assertEqual((source.count(begin),source.count(end)),(1,1))
+    helper=source[source.index(begin):source.index(end)]
+    test.assertEqual(hashlib.sha256(helper.encode()).hexdigest(),
+                     '127408ffde450018d1c0bbcb325232f4811e28e30a9d1eb72272e4db120b5baa')
+    source=source.replace(helper,'',1)
+    for argument,params in (('',"control_type='MenuBar'"),('label',"control_type='Button',name=label")):
+        cached=f'condition=self._view_condition({argument})'
+        test.assertEqual(source.count(cached),1)
+        source=source.replace(cached,f'condition=self.uia.build_condition({params})',1)
     for params,count in (("control_type='MenuItem'",1),("control_type='MenuBar'",3),
                          ("control_type='Button',name=label",1)):
         direct=f"condition=self.uia.build_condition({params})"
@@ -272,6 +285,11 @@ class FocusedBoundaryTests(unittest.TestCase):
             for change in ('',direct+';'+direct,direct.replace('self.uia.','self.')):
                 with self.assertRaises(AssertionError):
                     restore_condition_wrappers(self,source.replace(direct,change,1))
+        for original in ('original is scope','client is ui.iuia','timeout_client is self.provider_client',
+                         'condition=self._view_condition(label)','condition=self._view_condition()'):
+            self.assertIn(original,source)
+            with self.assertRaises(AssertionError):
+                restore_condition_wrappers(self,source.replace(original,'True'))
 
 
     def test_source_primary_inverse_rejects_unreviewed_helper_guard_and_capture_context(self):
