@@ -119,7 +119,7 @@ def capture_bounded(child, office_pid, destination, *, writer_request=None):
     return snapshot
 
 
-def capture_writer_msaa_after_native(request, deadline):
+def capture_writer_msaa_after_native(request, deadline, *, active_shell=None):
     """One numeric-only observation within the original native reader budget."""
     if _WRITER_CAPTURE_PENDING:raise WriterCapturePending()
     evidence = dict(schemaVersion=1, acceptanceEligible=False, attempted=False,
@@ -130,6 +130,10 @@ def capture_writer_msaa_after_native(request, deadline):
             '--capture-child', str(request['childHwnd']), '--office-pid', str(request['officePid']),
             '--writer-office-creation-time', str(request['officeCreationTime']),
             '--writer-office-image', request['expectedImage']]
+        shell_result = None
+        if active_shell is not None:
+            command.extend(['--writer-active-shell', *map(str, active_shell)])
+            shell_result = {}
         now = time.monotonic()
         if type(deadline) not in (int, float) or not math.isfinite(deadline) or deadline > now + 45:
             return evidence
@@ -143,11 +147,13 @@ def capture_writer_msaa_after_native(request, deadline):
         result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, encoding='utf-8', errors='replace', timeout=timeout, shell=False)
         if result.returncode == 0:
-            evidence['result'] = writer_access.decode(result.stdout, request)
+            evidence['result'] = writer_access.decode(result.stdout, request, shell_result=shell_result)
         if not now <= time.monotonic() < child_deadline:
             evidence['result'] = writer_access.failure(request, 14)
         else:
             evidence['completedWithinBudget'] = True
+            if shell_result:
+                evidence.update(shell_result)
     except subprocess.TimeoutExpired:
         evidence['result'] = writer_access.failure(request, 14)
     except Exception:
@@ -320,11 +326,14 @@ def run_case(suite, fixtures, output, module, *, probe_only=False, writer_regula
         if module == 'writer':
             writer_request = dict(officePid=office_pid, officeCreationTime=engine.creation_time,
                 childHwnd=child, expectedImage=str(suite/'Office/program/soffice.bin'))
+            shell_options = {'active_shell': (hwnd, process.pid)} if writer_same_root_diagnostic else {}
             if writer_regular_capture:
-                options={'same_root_diagnostic':True} if writer_same_root_diagnostic else {}
+                options={'same_root_diagnostic':True, **shell_options} if writer_same_root_diagnostic else {}
                 os_snapshot = capture_writer_regular_checkpoint(child,office_pid,output/os_name,writer_request=writer_request,**options)
                 record['writerPrimaryCheckpoint']=os_snapshot['writerPrimaryCheckpoint']
                 record['writerCaptureTransport']=os_snapshot['writerCaptureTransport']
+                if shell_options and 'writerActiveShellMask' in os_snapshot:
+                    record['writerActiveShellMask'] = os_snapshot['writerActiveShellMask']
             else:
                 os_snapshot = capture_bounded(child, office_pid, output / os_name, writer_request=writer_request)
             record['writerOsAccessibility'] = os_snapshot.get('writerOsAccessibility',
@@ -338,7 +347,7 @@ def run_case(suite, fixtures, output, module, *, probe_only=False, writer_regula
         snapshot = accessible.capture_bounded(suite, child, office_pid, engine.creation_time,
                                               module, output / snapshot_name)
         if module == 'writer':
-            record['writerOsAccessibilityAfterNative'] = capture_writer_msaa_after_native(writer_request, native_deadline)
+            record['writerOsAccessibilityAfterNative'] = capture_writer_msaa_after_native(writer_request, native_deadline, **shell_options)
             primary_verified = False
             try:
                 primary_verified = writer_access.validate(record['writerOsAccessibility'], writer_request)['verified'] == 1
@@ -593,7 +602,7 @@ class WriterCapturePending(BaseException):
         self.record=None
 
 
-def capture_writer_regular_checkpoint(child, office_pid, destination, *, writer_request, same_root_diagnostic=False):
+def capture_writer_regular_checkpoint(child, office_pid, destination, *, writer_request, same_root_diagnostic=False, active_shell=None):
     """Explicit bounded transport; optional same-root diagnosis is never acceptance."""
     if _WRITER_CAPTURE_PENDING:raise WriterCapturePending()
     if type(same_root_diagnostic)is not bool:raise ValueError('Explicit diagnostic selection required')
@@ -612,6 +621,10 @@ def capture_writer_regular_checkpoint(child, office_pid, destination, *, writer_
         '--writer-office-image',writer_request['expectedImage'],'--writer-msaa',
         '--writer-primary-checkpoint',str(checkpoint)]
     if same_root_diagnostic:command.append('--writer-same-root-after-failure')
+    shell_result = None
+    if same_root_diagnostic and active_shell is not None:
+        command.extend(['--writer-active-shell', *map(str, active_shell)])
+        shell_result = {}
     transport,raw=_capture_writer_regular_file(command,deadline=deadline,checkpoint_folder=folder)
     # A pending child may still own both files. Neither file is read or removed.
     if transport.get('pendingRetained')==1:raise WriterCapturePending()
@@ -626,7 +639,7 @@ def capture_writer_regular_checkpoint(child, office_pid, destination, *, writer_
             body=raw[prefix:]
             if body.endswith(b'\r\n'):body=body[:-2]
             elif body.endswith(b'\n'):body=body[:-1]
-            try:evidence=writer_access.decode(body.decode('ascii'),writer_request)
+            try:evidence=writer_access.decode(body.decode('ascii'),writer_request,shell_result=shell_result)
             except (UnicodeError,ValueError):evidence=writer_access.failure(writer_request)
         else:evidence=writer_access.failure(writer_request)
     if 'postFailureDiagnostic'in evidence and not same_root_diagnostic:
@@ -651,6 +664,9 @@ def capture_writer_regular_checkpoint(child, office_pid, destination, *, writer_
         if type(snapshot)is not dict:raise ValueError()
     except BaseException:
         raise RuntimeError('Owned Writer snapshot unavailable after retirement') from None
+    snapshot.pop('writerActiveShellMask', None)
+    if metadata['postDiagnosticObserved'] and shell_result:
+        snapshot['writerActiveShellMask'] = shell_result['activeShellMask']
     snapshot.update(writerOsAccessibility=evidence,writerPrimaryCheckpoint=metadata,
         writerCaptureTransport=transport)
     return snapshot
@@ -696,6 +712,7 @@ def main():
     parser.add_argument('--writer-msaa-deadline', help=argparse.SUPPRESS)
     parser.add_argument('--writer-primary-checkpoint', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--writer-same-root-after-failure', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--writer-active-shell', nargs=2, type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     # Invalid/missing diagnostic metadata preserves the legacy probe seam.
     try:
@@ -719,6 +736,12 @@ def main():
                 or not 0 < gui_deadline-now <= 45):
             raise ValueError('Same-root observation exceeds the original 45-second interval')
         gui_options['post_failure_diagnostic']=True
+    if getattr(args, 'writer_active_shell', None) is not None:
+        if (not gui_deadline or not args.capture_child or not args.office_pid or args.writer_root_capabilities_only
+                or not (args.writer_same_root_after_failure or args.writer_msaa_only and not args.writer_msaa
+                        and args.writer_primary_checkpoint is None and args.snapshot is None)):
+            raise ValueError('Writer shell comparison requires the bounded Writer collector')
+        gui_options['active_shell'] = writer_access.ActiveShell(*args.writer_active_shell, args.capture_child, args.office_pid)
     if getattr(args,'writer_same_root_diagnostic',None) is not None and (
             args.probe_only or 'writer' not in args.modules or args.capture_child is not None
             or args.writer_msaa or args.writer_msaa_only or args.writer_root_capabilities_only
@@ -742,6 +765,7 @@ def main():
             officeCreationTime=args.writer_office_creation_time, expectedImage=args.writer_office_image)
         with redirect_stdout(sys.stderr):
             value = writer_access.validate(writer_access.observe(request, **gui_options), request)
+            value = writer_access.with_active_shell(value, gui_options.get('active_shell'))
         encoded = json.dumps(value, separators=(',', ':'), allow_nan=False)
         assert len(encoded.encode('utf-8')) <= 4096, 'Closed Writer result exceeds bound'
         print(encoded, flush=True)
@@ -762,6 +786,7 @@ def main():
             request = dict(childHwnd=args.capture_child, officePid=args.office_pid,
                 officeCreationTime=args.writer_office_creation_time, expectedImage=args.writer_office_image)
             value = writer_access.observe(request, **gui_options)
+            value = writer_access.with_active_shell(value, gui_options.get('active_shell'))
             encoded = json.dumps(value, separators=(',', ':'), allow_nan=False)
             assert len(encoded.encode('utf-8')) <= 4096, 'Closed Writer result exceeds bound'
             print(encoded, flush=True)

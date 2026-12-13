@@ -103,7 +103,39 @@ def validate(value, request):
     return dict(value)
 
 
-def decode(stdout, request):
+class ActiveShell:
+    """Private numeric comparison only. Never pass either value to an OS API."""
+    __slots__ = ('pair', 'mask')
+
+    def __init__(self, hwnd, pid, child, office):
+        if (type(hwnd) is not int or not 0 < hwnd < 2**64 or hwnd == child
+                or type(pid) is not int or not 0 < pid < 2**32 or pid == office):
+            raise ValueError('Invalid Writer shell comparison')
+        self.pair, self.mask = (hwnd, pid), 0
+
+
+def _valid_shell_mask(value, mask):
+    if (type(mask) is not int or not 0 <= mask <= 3 or value['verified']
+            or value['stageCode'] != 4 or value['hresult'] or value['focusVariantType']
+            or value.get('focusCall') != dict(attempted=1, returned=1, hrObserved=1,
+                                               hr=0, vtObserved=1, rejectCode=3)
+            or 'guiFocus' not in value):
+        return False
+    for bit, phase in ((1, 'before'), (2, 'after')):
+        row = value['guiFocus'][phase]
+        if not row['known'] or (bit & mask and row['activeCode'] != 5):
+            return False
+    return True
+
+
+def with_active_shell(value, shell):
+    """Only frame an already rejected call. Do not mutate its checkpoint or result."""
+    if type(shell) is ActiveShell and _valid_shell_mask(value, shell.mask):
+        return dict(value, activeShellMask=shell.mask)
+    return value
+
+
+def decode(stdout, request, *, shell_result=None):
     try:
         if type(stdout) is not str or not 0 < len(stdout.encode('utf-8')) <= 4096:
             return failure(request)
@@ -114,7 +146,15 @@ def decode(stdout, request):
                     raise ValueError('Duplicate numeric key')
                 result[key] = value
             return result
-        return validate(json.loads(stdout, object_pairs_hook=unique), request)
+        packet = json.loads(stdout, object_pairs_hook=unique)
+        if type(shell_result) is dict and type(packet) is dict and 'activeShellMask' in packet:
+            mask = packet.pop('activeShellMask')
+            value = validate(packet, request)
+            if not _valid_shell_mask(value, mask):
+                return failure(request)
+            shell_result['activeShellMask'] = mask
+            return value
+        return validate(packet, request)
     except Exception:
         return failure(request)
 
@@ -242,7 +282,7 @@ def observe_root_diagnostic(request, *, owner_factory=None, backend_factory=None
     return validate_root_diagnostic(record,request)
 
 
-def observe(request, *, owner_factory=None, backend_factory=None, gui_deadline=None, clock=None, primary_checkpoint=None, post_failure_diagnostic=False):
+def observe(request, *, owner_factory=None, backend_factory=None, gui_deadline=None, clock=None, primary_checkpoint=None, post_failure_diagnostic=False, active_shell=None):
     """Hold every probe failure; the caller enforces it after the original VCL gate."""
     record = failure(request, 1)
     owner = backend = None
@@ -261,7 +301,7 @@ def observe(request, *, owner_factory=None, backend_factory=None, gui_deadline=N
                 raise
         backend = (backend_factory or RawComBackend)(guard, record)
         if isinstance(owner, WindowsOwner) and isinstance(backend, RawComBackend):
-            backend._gui_focus_observer = _GuiFocusObserver(owner, record, gui_deadline, clock or time.monotonic)
+            backend._gui_focus_observer = _GuiFocusObserver(owner, record, gui_deadline, clock or time.monotonic, active_shell)
         record['stageCode'] = 3
         root = backend.root(request['childHwnd'])
         root_identity = backend.identity(root)
@@ -486,7 +526,8 @@ class _GuiFocusObserver:
     4 GUI query, 5 stale returned window, 6 unexpected exception, 7 late work.
     A known snapshot is not a focus action acknowledgement or MSAA mapping.
     """
-    def __init__(self, owner, record, deadline, clock):
+    def __init__(self, owner, record, deadline, clock, active_shell=None):
+        self.active_shell = active_shell if type(active_shell) is ActiveShell else None
         self.owner, self.deadline, self.clock = owner, deadline, clock
         self.thread, self.before_seen = 0, False
         self.record = dict(schemaVersion=1, diagnosticOnly=1, acceptanceEligible=0,
@@ -570,7 +611,7 @@ class _GuiFocusObserver:
             raise _GuiObservationFailure(3)
         self.thread = thread
 
-    def _classify(self, hwnd):
+    def _classify(self, hwnd, active=False):
         if not hwnd:
             return 1
         user, request = self.owner.api.user, self.owner.request
@@ -580,6 +621,8 @@ class _GuiFocusObserver:
         if not pid or not thread:
             raise _GuiObservationFailure(5)
         if pid != request['officePid']:
+            if active and self.active_shell is not None:
+                self.active_matches = (hwnd, pid) == self.active_shell.pair
             return 5
         if hwnd == request['childHwnd']:
             return 2
@@ -603,12 +646,15 @@ class _GuiFocusObserver:
                 raise _GuiObservationFailure(4) from None
             if type(info) is not self.Info or info.cbSize != 72:
                 raise _GuiObservationFailure(2)
-            codes = {key: self._classify(getattr(info, field)) for key, field in
+            self.active_matches = False
+            codes = {key: self._classify(getattr(info, field), key == 'activeCode') for key, field in
                 (('activeCode', 'hwndActive'), ('focusCode', 'hwndFocus'),
                  ('captureCode', 'hwndCapture'), ('menuOwnerCode', 'hwndMenuOwner'))}
             self._scope()
             self._time()
             self.row.update(known=1, errorCode=0, focusWithinChild=int(codes['focusCode'] in (2, 3)), **codes)
+            if self.active_matches:
+                self.active_shell.mask |= 1 << (phase - 1)
         except _GuiObservationFailure as error:
             self.row['errorCode'] = error.code
         except BaseException:
