@@ -91,9 +91,157 @@ class NativeMenuTests(unittest.TestCase):
                      uno=NS(createUnoStruct=lambda name: NS(),
                             getClass=lambda name: DisposedException if name == 'com.sun.star.lang.DisposedException' else None))
         guard = module_api.NativeMenuSurface(backend)
+        # Generic menu tests model the registration boundary. calc_views()
+        # below runs a fresh surface with the actual UNO listener adapter.
+        if module == 'scalc':
+            guard._register_calc_views = lambda b: calls.append(('listen',))
         return NS(guard=guard, backend=backend, frame=frame, peer=peer, document=document,
                   controller=controller, layout=layout, element=element, bar=bar,
                   popup=file_menu, calls=calls)
+
+    def calc_views(self):
+        from unittest.mock import patch
+        import native_menu
+        f = self.fixture('scalc')
+        class Transaction:
+            def _owned(self, value):
+                f.ownership.append(value)
+                if value is not f.frame.getController() or f.replaced:
+                    raise WorkerError('save_failed', 'Synthetic owner change')
+            def _service(self, name):
+                self_service = 'com.sun.star.awt.AsyncCallback'
+                if name != self_service: raise AssertionError(name)
+                f.queue = NS(addCallback=lambda listener, value: f.callbacks.append((listener, value)))
+                return f.queue
+        f.tx = f.backend.calc_save = Transaction()
+        f.tx.backend, f.tx.saving = f.backend, False
+        f.backend.native_menu = f.guard = native_menu.NativeMenuSurface(f.backend)
+        f.ownership, f.created, f.callbacks, f.registered = [], [], [], []
+        f.replaced, f.toolbar = False, None
+        f.document.addDocumentEventListener = f.registered.append
+        f.document.getAvailableViewControllerNames = lambda: ('Default', 'PrintPreview')
+        f.frame.isActive = lambda: True
+        f.layout.getElement = lambda url: f.element if url == native_menu.RESOURCE else f.toolbar
+        f.layout.isElementVisible = lambda url: f.layout.visible if url == native_menu.RESOURCE else False
+        f.layout.createElement = lambda url: f.created.append(url)
+        f.backend.uno.getTypeByName = lambda name: name
+        def view(name):
+            c = NS(ViewControllerName=name, getFrame=lambda: f.frame, getModel=lambda: f.document)
+            c.queryInterface = lambda t: c if t == 'com.sun.star.frame.XController2' or name == 'Default' else None
+            f.frame.getController = f.document.getCurrentController = lambda: c
+            return c
+        f.view = view
+        f.tx.controller = view('Default')
+        f.tx.document, f.tx.frame, f.tx.peer = f.document, f.frame, f.peer
+        with patch.dict(sys.modules, {
+                'unohelper': NS(Base=type('Base', (), {})),
+                'com.sun.star.document': NS(XDocumentEventListener=type('Listener', (), {})),
+                'com.sun.star.awt': NS(XCallback=type('Callback', (), {}))}):
+            self.assertTrue(f.guard.prepare(f.backend))
+            self.assertTrue(f.guard.prepare(f.backend))
+        self.assertEqual(len(f.registered), 1)
+        listener = f.registered[0]
+        f.send = lambda c: listener.documentEventOccured(NS(EventName='OnViewCreated', Source=f.document, ViewController=c))
+        def drain():
+            callback, value = f.callbacks.pop(0)
+            callback.notify(value)
+        f.drain = drain
+        return f
+
+    def test_only_calc_view_creation_can_request_the_missing_context_toolbar(self):
+        f = self.calc_views()
+        for _ in range(2):
+            c = f.view('PrintPreview')
+            f.send(c)
+            self.assertTrue(f.guard.ready(f.backend))
+            self.assertEqual(len(f.created), _)
+            f.drain()
+            self.assertEqual(f.created, ['private:resource/toolbar/previewbar'] * (_ + 1))
+            self.assertIn(c, f.ownership)
+            f.send(c)
+            while f.callbacks: f.drain()
+            self.assertTrue(f.guard.ready(f.backend))
+            f.send(f.view('Default'))
+            while f.callbacks: f.drain()
+            self.assertEqual(len(f.created), _ + 1)
+        self.assertEqual(sum(x[0]=='show' for x in f.calls), 1)
+
+    def test_calc_view_callback_rejects_foreign_stale_and_nonpreview_views(self):
+        for change in ('disposed','replaced','interceptor','manager','foreign','default',
+                       'closed','old','visible','hidden','sheet','not-listed','busy'):
+            with self.subTest(change=change):
+                f = self.calc_views()
+                c = f.view('PrintPreview')
+                if change=='foreign':
+                    f.registered[0].documentEventOccured(NS(Source=object(), ViewController=c, EventName='OnViewCreated'))
+                else: f.send(c)
+                if change=='disposed': f.registered[0].disposing(NS(Source=f.document))
+                if change=='closed': f.registered[0].documentEventOccured(NS(Source=f.document, ViewController=c, EventName='OnViewClosed'))
+                if change=='replaced': f.replaced=True
+                if change=='interceptor': f.backend.interceptor=object()
+                if change=='manager': f.frame.getPropertyValue=lambda n: object()
+                if change=='default': c.ViewControllerName='Default'
+                if change=='old': f.send(f.view('Default'))
+                if change=='visible': f.layout.isElementVisible=lambda url: True
+                if change=='hidden': f.toolbar=object()
+                if change=='sheet': c.queryInterface=lambda t: c
+                if change=='not-listed': f.document.getAvailableViewControllerNames=lambda: ('Default',)
+                if change=='busy': f.tx.saving=True
+                while f.callbacks: f.drain()
+                self.assertFalse(f.created)
+                self.assertIsNone(f.guard.failure)
+
+    def test_late_editor_closed_cannot_cancel_a_new_preview(self):
+        f = self.calc_views()
+        f.send(f.view('PrintPreview'))
+        f.registered[0].documentEventOccured(NS(Source=f.document,
+            EventName='OnViewClosed', ViewController=f.tx.controller))
+        f.drain()
+        self.assertEqual(f.created, ['private:resource/toolbar/previewbar'])
+
+    def test_layout_can_reenter_disposal_save_or_view_change_before_create(self):
+        for change in ('dispose', 'editor', 'save', 'close', 'detach'):
+            with self.subTest(change=change):
+                f = self.calc_views()
+                f.send(f.view('PrintPreview'))
+                def manager(name):
+                    if len(f.ownership)>=2:
+                        if change=='dispose': f.registered[0].disposing(NS(Source=f.document))
+                        if change=='editor': f.send(f.view('Default'))
+                        if change=='save': f.tx.saving=True
+                        if change=='close': f.tx._preparing_close=True
+                        if change=='detach': f.backend.native_menu=None
+                    return f.layout
+                f.frame.getPropertyValue=manager
+                f.drain()
+                self.assertFalse(f.created)
+                self.assertIsNone(f.guard.failure)
+
+    def test_deferred_callback_is_consumed_once_even_if_delivered_synchronously(self):
+        f = self.calc_views()
+        def immediate(callback, value):
+            callback.notify(value)
+            callback.notify(value)
+        f.queue.addCallback=immediate
+        target=f.view('PrintPreview')
+        f.send(target)
+        f.send(target)
+        self.assertEqual(f.created, ['private:resource/toolbar/previewbar'])
+        f.send(f.view('Default'))
+        self.assertEqual(len(f.created), 1)
+
+    def test_new_controller_epoch_refuses_a_delayed_old_callback_even_after_return(self):
+        f = self.calc_views()
+        target=f.view('PrintPreview')
+        f.send(target)
+        f.send(f.view('Default'))
+        f.frame.getController=f.document.getCurrentController=lambda: target
+        f.send(target)
+        f.drain()
+        f.drain()
+        self.assertFalse(f.created)
+        f.drain()
+        self.assertEqual(len(f.created),1)
 
     def test_each_real_module_file_command_set_prepares_without_dispatching(self):
         for module in OPEN:

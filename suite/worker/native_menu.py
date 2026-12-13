@@ -48,6 +48,103 @@ def _items(menu, maximum):
     return result
 
 
+PREVIEW_BAR = 'private:resource/toolbar/previewbar'
+
+
+def _watch_calc_views(surface, transaction):
+    """Install the contextual Close Preview toolbar on new Calc previews only.
+
+    Tabbed Calc can create its preview controller without its contextual bar.
+    Never dispatch the command or reset a menu from a status poll. Defer layout
+    until after the native view event and use that exact controller once.
+    """
+    import sys
+    import weakref
+    import unohelper
+    from com.sun.star.awt import XCallback
+    from com.sun.star.document import XDocumentEventListener
+
+    original, session = weakref.ref(surface), weakref.ref(transaction)
+
+    class PreviewViews(unohelper.Base, XDocumentEventListener, XCallback):
+        def __init__(self, queue):
+            self.queue, self.serial = queue, 0
+            self.current = self.pending = None
+
+        def disposing(self, event):
+            self.serial += 1
+            self.queue = self.current = self.pending = None
+
+        def documentEventOccured(self, event):
+            owner = original()
+            if (owner is None or self.queue is None or event.EventName not in ('OnViewCreated', 'OnViewClosed')
+                    or event.Source != owner.document):
+                return
+            controller = event.ViewController
+            if event.EventName == 'OnViewClosed':
+                if controller is None or controller == self.current:
+                    self.serial += 1
+                    self.current = self.pending = None
+                return
+            if controller is None or controller == self.current:
+                return
+            self.serial += 1
+            ticket = self.serial
+            self.current = self.pending = controller
+            try:
+                self.queue.addCallback(self, ticket)
+            except Exception:
+                if self.serial == ticket:
+                    self.pending = None
+                    print('OpenGeul Calc preview callback 1', file=sys.stderr)
+
+        def notify(self, ticket):
+            view, tx = original(), session()
+            if (type(ticket) is not int or ticket != self.serial or self.pending is None
+                    or view is None or tx is None):
+                return
+            controller, self.pending = self.pending, None
+            b = tx.backend
+            try:
+                if (view.failure is not None or b.native_menu is not view or b.calc_save is not tx
+                        or tx.saving or getattr(tx, '_preparing_close', False)):
+                    return
+                tx._owned(controller)
+                kind = b.uno.getTypeByName
+                current = controller.queryInterface(kind('com.sun.star.frame.XController2'))
+                if (current is None or current.ViewControllerName != 'PrintPreview'
+                        or 'PrintPreview' not in view.document.getAvailableViewControllerNames()
+                        or controller.queryInterface(kind('com.sun.star.sheet.XSpreadsheetView')) is not None):
+                    return
+                manager = view.manager
+                if (view.frame.getPropertyValue('LayoutManager') != manager
+                        or manager.getElement(PREVIEW_BAR) is not None
+                        or manager.isElementVisible(PREVIEW_BAR) is not False):
+                    return
+                tx._owned(controller)
+                if (not view.frame.isActive()
+                        or view.frame.getPropertyValue('LayoutManager') != manager):
+                    return
+                # Any UNO call can reenter the listener. Only local identities
+                # and flags may be read between the last fence and creation.
+                if (self.serial == ticket and self.queue is not None and self.current is controller
+                        and b.native_menu is view and b.calc_save is tx and view.failure is None
+                        and b.interceptor is view.interceptor and b.frame is view.frame
+                        and b.peer is view.peer and b.document is view.document
+                        and not tx.saving and not getattr(tx, '_preparing_close', False)):
+                    manager.createElement(PREVIEW_BAR)
+            except WorkerError:
+                # A deferred view may no longer own the document. Never retry.
+                return
+            except Exception:
+                if self.serial == ticket:
+                    print('OpenGeul Calc preview callback 2', file=sys.stderr)
+
+    views = PreviewViews(transaction._service('com.sun.star.awt.AsyncCallback'))
+    _require(views.queue is not None)
+    surface.document.addDocumentEventListener(views)
+
+
 class NativeMenuSurface:
     def __init__(self, backend):
         self.frame, self.peer = backend.frame, backend.peer
@@ -159,7 +256,16 @@ class NativeMenuSurface:
             _require(self.manager.isElementVisible(RESOURCE) is True)
         except Exception as exc:
             self._fail(exc, backend)
-        return self.ready(backend)
+        self.ready(backend)
+        if self.factory == 'private:factory/scalc':
+            try:
+                self._register_calc_views(backend)
+            except Exception as exc:
+                self._fail(exc, backend)
+        return True
+
+    def _register_calc_views(self, backend):
+        _watch_calc_views(self, backend.calc_save)
 
     def ready(self, backend):
         if self.failure is not None:

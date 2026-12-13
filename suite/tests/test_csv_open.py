@@ -38,7 +38,7 @@ class CsvOpenTests(unittest.TestCase):
         # Keep running real required menu preparation at fake public UNO
         # boundaries; this CSV fixture does not establish Windows UI behavior.
         from test_worker import native_menu_boundary
-        document = NS()
+        document = NS(addDocumentEventListener=lambda listener: self.calls.append(('views',)))
         interceptor = native_menu_boundary(frame, peer, document, module['factory'].split('/')[-1])
 
         def load(url, target, flags, properties):
@@ -78,6 +78,8 @@ class CsvOpenTests(unittest.TestCase):
         with ExitStack() as stack:
             stack.enter_context(patch.dict(sys.modules, {
                 'uno': uno, 'unohelper': NS(Base=type('UnoBase', (), {})),
+                'com.sun.star.document': NS(XDocumentEventListener=type('Listener', (), {})),
+                'com.sun.star.awt': NS(XCallback=type('Callback', (), {})),
                 'com.sun.star.task': NS(XInteractionHandler=type('XInteractionHandler', (), {})),
             }))
             stack.enter_context(patch.object(self.native, 'make_interceptor', return_value=interceptor))
@@ -86,6 +88,7 @@ class CsvOpenTests(unittest.TestCase):
             self.assertTrue(backend.native_menu.ready(backend))
             if module['factory'] == 'private:factory/scalc':
                 transaction.assert_called_once_with(backend, module['filters'], path, 123, 456)
+                self.assertEqual(self.calls.count(('views',)), 1)
             else:
                 transaction.assert_not_called()
         return result

@@ -193,7 +193,14 @@ class CalcSaveTests(unittest.TestCase):
         self.assertIn(('calc-save',None,None),self.calls)
 
     def test_attach_captures_calc_transaction_before_revealing_owned_editor(self):
-        native=importlib.import_module('native');calls=[];value=object()
+        native=importlib.import_module('native');calls=[];services_seen=[];listeners=[]
+        queue=NS(addCallback=lambda *a:self.fail('Registration must not queue a view action'))
+        class Transaction:
+            def _service(transaction,name):
+                self.assertIs(value,transaction)
+                self.assertEqual('com.sun.star.awt.AsyncCallback',name)
+                services_seen.append(name);return queue
+        value=Transaction()
         peer=NS(setProperty=lambda *a:None,getProperty=lambda n:'OpenGeul Calc',
             setPosSize=lambda *a:None,setVisible=lambda v:calls.append('visible'),getWindowHandle=lambda *a:456)
         frame=NS(initialize=lambda p:None,setName=lambda n:None,
@@ -213,12 +220,22 @@ class CalcSaveTests(unittest.TestCase):
         def capture(*args):
             calls.append('capture');self.assertIs(backend,args[0]);self.assertIs(self.document,backend.document)
             self.assertEqual((module['filters'],self.path,123,456),args[1:]);return value
+        def register(listener):
+            self.assertEqual(['validated','capture','visible','activate'],calls)
+            listeners.append(listener)
+        self.document.addDocumentEventListener=register
+        interfaces={'unohelper':NS(Base=type('Base',(),{})),
+            'com.sun.star.document':NS(XDocumentEventListener=type('Listener',(),{})),
+            'com.sun.star.awt':NS(XCallback=type('Callback',(),{}))}
         with patch.object(native,'make_interceptor',return_value=interceptor), \
                 patch.object(native,'make_interaction_handler',return_value=object()), \
-                patch.object(self.api,'CalcSaveTransaction',side_effect=capture):
+                patch.object(self.api,'CalcSaveTransaction',side_effect=capture), \
+                patch.dict(sys.modules,interfaces):
             backend.attach(123,module,640,480,self.path)
         self.assertIs(value,backend.calc_save)
         self.assertEqual(['validated','capture','visible','activate'],calls)
+        self.assertEqual(['com.sun.star.awt.AsyncCallback'],services_seen)
+        self.assertEqual(1,len(listeners));self.assertIs(queue,listeners[0].queue)
 
     def test_confirmed_backend_cleanup_releases_retained_calc_controller(self):
         native=importlib.import_module('native');backend=native.UnoBackend(self.folder)
