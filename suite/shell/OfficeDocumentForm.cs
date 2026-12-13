@@ -33,6 +33,9 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
     private readonly int uiThreadId = Environment.CurrentManagedThreadId;
     private int closeDiagnosticCount;
     private WorkerClient? worker;
+    private WorkerClient? rejectedAttachment;
+    private nint rejectedParent, rejectedChild;
+    private bool rejectedModelClosed;
     private string? path;
     private bool attached;
     private bool loading;
@@ -118,6 +121,7 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
     {
         loading = true;
         var startupPhase = StartupPhase.WorkerLaunch;
+        nint verifiedParent = 0, verifiedChild = 0;
         try
         {
             worker = WorkerClient.Start(WorkerLaunch.Create(packageRoot));
@@ -145,6 +149,9 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
             editorFocus = new OwnedEditorFocus(new NativeOwnedEditorFocus(Handle, editorPanel.Handle, checked((nint)childHwnd)),
                 Path.Combine(packageRoot, "Office", "program", "soffice.bin"));
             editorFocusFormHwnd = Handle; editorFocusPanelHwnd = editorPanel.Handle;
+            // Ownership includes the native process, generation and direct parent.
+            verifiedParent = editorFocusPanelHwnd;
+            verifiedChild = checked((nint)childHwnd);
             StartInitialFocusCounters(editorFocus, childHwnd);
             attached = true;
             sentSize = size;
@@ -163,12 +170,26 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
         }
         catch (Exception e)
         {
-            editorPanel.Enabled = false;
             attached = false;
-            if (IsHandleCreated) NativeWindowProperties.SetNativeMenuReady(Handle, false);
+            loading = true;
+            editorPanel.Enabled = false;
+            resizeTimer.Stop();
+            statusTimer.Stop();
+            var failedHwnd = IsHandleCreated ? Handle : 0;
+            if (failedHwnd != 0) NativeWindowProperties.SetNativeMenuReady(failedHwnd, false);
             SetStatus("문서를 열지 못했습니다.");
             var failedWorker = worker;
-            await ReleaseWorkerAsync();
+            // The worker acknowledged a live document. EOF can veto close
+            // and strand its engine, even when Calc reports a clean model.
+            if (startupPhase == StartupPhase.ShellAttach && failedWorker is not null)
+            {
+                rejectedAttachment = failedWorker;
+                rejectedParent = verifiedParent;
+                rejectedChild = verifiedChild;
+                ReleaseEditorFocus();
+                if (failedHwnd != 0) NativeWindowProperties.Remove(failedHwnd);
+            }
+            else await ReleaseWorkerAsync();
             try
             {
                 Console.Error.WriteLine($"OpenGeul Office attach failed ({module.Id}).");
@@ -183,7 +204,13 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
                     NativeWindowProperties.SetStartupDiagnostic(Handle, StartupDiagnostic.FromException(e, startupPhase).Packed);
             }
             catch (Exception) { /* The original error and owned dialog remain primary. */ }
-            Program.ShowError("문서를 열지 못했습니다. 원본 파일은 변경하지 않았습니다.\n" + e.Message, this);
+            Program.ShowError("문서를 열지 못했습니다.\n" + e.Message, this);
+            if (rejectedAttachment is not null)
+            {
+                loading = false;
+                await RequestCloseAsync();
+                return;
+            }
             closeApproved = true;
             Close();
         }
@@ -446,7 +473,9 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
         try
         {
             var result = await worker!.SendAsync("close", new { discard });
-            var outcome = DocumentClose.FromWorkerResult(result);
+            var outcome = rejectedAttachment is not null
+                ? DocumentClose.FromRejectedCloseResult(result)
+                : DocumentClose.FromWorkerResult(result);
             TraceClose("sessionClose.end", new { discard, closed = outcome.Closed, hasWarning = outcome.Warning is not null });
             return outcome;
         }
@@ -455,6 +484,41 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
             TraceClose("sessionClose.error", new { discard, exceptionType = e.GetType().FullName });
             throw;
         }
+    }
+
+    private async Task<bool> CloseRejectedAttachmentAsync(WorkerClient owner)
+    {
+        bool OwnsWorker() => ReferenceEquals(worker, owner) && ReferenceEquals(rejectedAttachment, owner);
+        bool OwnsEditor() => OwnsWorker() && rejectedChild != 0 && ReferenceEquals(Control.FromHandle(rejectedParent), editorPanel)
+            && NativeWindowProperties.IsChild(rejectedParent, rejectedChild);
+        if (!OwnsWorker()) return false;
+        if (OwnsEditor())
+        {
+            var close = await DocumentClose.TryAsync(this, () => Task.FromResult(ChooseClose()),
+                () => OwnsEditor() ? SaveDocumentCoreAsync(false, null, owner) : Task.FromResult(false));
+            if (!close.Closed || !OwnsWorker())
+            {
+                if (close.Error is not null) Program.ShowError(close.Error, this);
+                return false;
+            }
+            // The model is irrevocably closed. A later attempt can only
+            // finish the original worker's shutdown, never close a new model.
+            rejectedChild = 0;
+            rejectedModelClosed = true;
+            // A verified close has already released the backend. The worker
+            // accepts EOF in this state without asking to discard anything.
+            if (close.Warning is null) return true;
+        }
+        var result = await DocumentClose.TryUnverifiedShutdownAsync(
+            discard => OwnsWorker() ? owner.SendAsync("shutdown", new { discard })
+                : throw new InvalidOperationException(),
+            () => !rejectedModelClosed && OwnsWorker() && MessageBox.Show(this,
+                "편집기 연결을 확인할 수 없어 이 창에서 저장할 수 없습니다.\n변경 내용을 저장하지 않고 이 문서를 닫으시겠습니까?",
+                "문서 연결 오류", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2) == DialogResult.Yes);
+        if (result.Error is not null) Program.ShowError(result.Error, this);
+        if (result.Warning is not null) Program.ShowError(result.Warning, this);
+        return result.Closed && OwnsWorker();
     }
 
     internal async Task<bool> RequestCloseAsync()
@@ -476,7 +540,16 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
         resizeTimer.Stop(); statusTimer.Stop();
         try
         {
-            if (attached)
+            if (rejectedAttachment is not null)
+            {
+                if (!await CloseRejectedAttachmentAsync(rejectedAttachment))
+                {
+                    SetStatus("문서 종료가 보류되었습니다. 창을 닫으면 종료를 다시 확인합니다.");
+                    return false;
+                }
+                rejectedAttachment = null;
+            }
+            else if (attached)
             {
                 TraceClose("documentClose.begin");
                 var result = await DocumentClose.TryAsync(this, () => Task.FromResult(ChooseClose()), () => SaveDocumentAsync(false));

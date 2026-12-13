@@ -24,6 +24,44 @@ public interface IDocumentSession
 
 public static class DocumentClose
 {
+    // A successful attach can still fail the shell's HWND or menu admission.
+    // This path never activates an unverified editor or infers permission from EOF.
+    public static async Task<CloseResult> TryUnverifiedShutdownAsync(
+        Func<bool, Task<JsonElement>> shutdown, Func<bool> confirmDiscard)
+    {
+        try
+        {
+            var first = ReadRejectedReply(await shutdown(false), shutdown: true);
+            if (first.Closed || !confirmDiscard()) return first;
+            return ReadRejectedReply(await shutdown(true), shutdown: true);
+        }
+        catch (Exception)
+        {
+            return new(false, "문서 작업자의 종료를 확인하지 못했습니다. 이 창과 전용 프로필을 유지합니다.");
+        }
+    }
+
+    public static CloseResult FromRejectedCloseResult(JsonElement result) =>
+        ReadRejectedReply(result, shutdown: false);
+
+    private static CloseResult ReadRejectedReply(JsonElement reply, bool shutdown)
+    {
+        var fields = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in reply.EnumerateObject())
+            if (!fields.Add(property.Name)) throw new JsonException();
+        var closed = reply.GetProperty("closed").GetBoolean();
+        var cancelled = reply.GetProperty("closeCancelled").GetBoolean();
+        if (!closed && cancelled && fields.Count == 2) return new(false);
+        if (!closed || cancelled || (shutdown && !reply.GetProperty("shutdown").GetBoolean()))
+            throw new JsonException();
+        var verified = reply.GetProperty("cleanupVerified").GetBoolean();
+        var expected = shutdown ? 4 : 3;
+        if (fields.Count != expected && (fields.Count != expected + 1 || verified ||
+            reply.GetProperty("cleanupError").ValueKind != JsonValueKind.String))
+            throw new JsonException();
+        return FromWorkerResult(reply);
+    }
+
     public static CloseResult FromWorkerResult(JsonElement result)
     {
         bool IsTrue(string property) => result.ValueKind == JsonValueKind.Object

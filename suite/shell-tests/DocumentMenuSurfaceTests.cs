@@ -263,6 +263,142 @@ public static class DocumentMenuSurfaceTests
             catch (SuiteException error) { same = ReferenceEquals(error, primary); }
             Check(same && homes == 0, "Home navigation replaced the original failure or moved after failure");
         });
+
+        const string veto = """{"closed":false,"closeCancelled":true}""";
+        const string stopped = """{"closed":true,"closeCancelled":false,"shutdown":true,"cleanupVerified":true}""";
+        const string warning = """{"closed":true,"closeCancelled":false,"shutdown":true,"cleanupVerified":false}""";
+
+        yield return Test("Only a confirmed model and engine close allows worker release after rejected attach", () =>
+        {
+            foreach (var raw in new[] {
+                """{"closed":true,"closeCancelled":false,"cleanupVerified":true}""",
+                """{"cleanupVerified":true,"closeCancelled":false,"closed":true}""" })
+            {
+                var outcome = DocumentClose.FromRejectedCloseResult(Parse(raw));
+                Check(outcome.Closed && outcome.Warning is null && outcome.Error is null, "Lost verified close proof");
+            }
+            var pending = DocumentClose.FromRejectedCloseResult(Parse(
+                """{"closed":true,"closeCancelled":false,"cleanupVerified":false,"cleanupError":"synthetic"}"""));
+            Check(pending.Closed && pending.Warning is not null, "Pending cleanup was marked verified");
+            Check(!DocumentClose.FromRejectedCloseResult(Parse(veto)).Closed, "The original close was vetoed");
+            foreach (var raw in new[] { stopped, warning, "null", "[]",
+                """{"closed":true,"cleanupVerified":true}""",
+                """{"closed":false,"closed":true,"cleanupVerified":true}""",
+                """{"closed":true,"closeCancelled":true,"cleanupVerified":true}""",
+                """{"closed":true,"closeCancelled":0,"cleanupVerified":true}""",
+                """{"closed":true,"closeCancelled":false,"cleanupVerified":"true"}""",
+                """{"closed":true,"closeCancelled":false,"cleanupVerified":true,"cleanupError":"synthetic"}""",
+                """{"closed":true,"closeCancelled":false,"cleanupVerified":false,"cleanupVerified":true}""" })
+            {
+                var rejected = false;
+                try { DocumentClose.FromRejectedCloseResult(Parse(raw)); }
+                catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+                { rejected = true; }
+                Check(rejected, "An invalid model close reply authorized worker release");
+            }
+        });
+        // Record calls before returning or throwing. Even a caught extra call must fail the test.
+        async Task<CloseResult> Shutdown(Func<int, Task<JsonElement>> reply, Func<bool> decide, string expected)
+        {
+            var order = "";
+            var calls = 0;
+            Task<JsonElement> Send(bool discard)
+            {
+                order += discard ? "D" : "S";
+                if (++calls > 2) throw new Exception("Unexpected extra worker call");
+                return reply(calls);
+            }
+            bool Confirm()
+            {
+                order += "C";
+                return decide();
+            }
+            var result = await DocumentClose.TryUnverifiedShutdownAsync(Send, Confirm);
+            Check(order == expected, "Unexpected shutdown, confirmation or discard order");
+            return result;
+        }
+
+        void Failed(CloseResult result) =>
+            Check(!result.Closed && !string.IsNullOrWhiteSpace(result.Error) && result.Warning is null,
+                "An unverified shutdown must fail without claiming the document was closed");
+
+        yield return ("A clean pre-admission shutdown neither prompts nor discards", async () =>
+        {
+            var result = await Shutdown(_ => Task.FromResult(Parse(stopped)), () => true, "S");
+            Check(result.Closed && result.Error is null && result.Warning is null, "Clean shutdown was not confirmed");
+        });
+        yield return ("Declining discard after the original shutdown veto keeps the session", async () =>
+        {
+            var result = await Shutdown(_ => Task.FromResult(Parse(veto)), () => false, "SC");
+            Check(!result.Closed, "Refused discard released the session");
+        });
+        yield return ("Only an explicit choice after the worker veto permits one discard", async () =>
+        {
+            var result = await Shutdown(async call =>
+            {
+                await Task.Yield();
+                return Parse(call == 1 ? veto : stopped);
+            }, () => true, "SCD");
+            Check(result.Closed && result.Error is null && result.Warning is null, "Confirmed shutdown was rejected");
+        });
+        yield return ("A second shutdown veto is final even after explicit consent", async () =>
+        {
+            var result = await Shutdown(_ => Task.FromResult(Parse(veto)), () => true, "SCD");
+            Check(!result.Closed, "The second veto was ignored");
+        });
+        yield return ("A stopped worker with unverified cleanup carries a warning on either reply", async () =>
+        {
+            foreach (var raw in new[] { warning,
+                """{"closed":true,"closeCancelled":false,"shutdown":true,"cleanupVerified":false,"cleanupError":"synthetic"}""" })
+            foreach (var second in new[] { false, true })
+            {
+                var result = await Shutdown(call => Task.FromResult(Parse(second && call == 1 ? veto : raw)),
+                    () => true, second ? "SCD" : "S");
+                Check(result.Closed && result.Error is null && !string.IsNullOrWhiteSpace(result.Warning),
+                    "The failed cleanup was mistaken for a clean exit or an open document");
+            }
+        });
+        yield return ("Invalid shutdown replies grant no new discard or release authority", async () =>
+        {
+            var invalid = new[] {
+                "null", "false", "[]", "{}",
+                """{"closed":false}""", """{"closeCancelled":true}""",
+                """{"closed":false,"closeCancelled":false}""",
+                """{"closed":true,"closeCancelled":true}""",
+                """{"closed":false,"closeCancelled":true,"shutdown":true}""",
+                """{"closed":false,"closeCancelled":true,"cleanupVerified":false}""",
+                """{"closed":"false","closeCancelled":true}""",
+                """{"closed":false,"closeCancelled":1}""",
+                """{"closed":true,"closed":false,"closeCancelled":true}""",
+                """{"closed":false,"closeCancelled":true,"closeCancelled":true}""",
+                """{"closed":true,"closeCancelled":false,"shutdown":true}""",
+                """{"closed":true,"closeCancelled":false,"cleanupVerified":true}""",
+                """{"closed":true,"shutdown":true,"cleanupVerified":true}""",
+                """{"closeCancelled":false,"shutdown":true,"cleanupVerified":true}""",
+                """{"closed":true,"closeCancelled":false,"shutdown":false,"cleanupVerified":false}""",
+                """{"closed":true,"closeCancelled":false,"shutdown":"true","cleanupVerified":true}""",
+                """{"closed":true,"closeCancelled":false,"shutdown":true,"cleanupVerified":0}""",
+                """{"closed":true,"closeCancelled":false,"shutdown":false,"shutdown":true,"cleanupVerified":true}""",
+                """{"closed":true,"closeCancelled":false,"shutdown":true,"cleanupVerified":false,"cleanupVerified":true}"""
+            };
+            foreach (var raw in invalid)
+            foreach (var second in new[] { false, true })
+                Failed(await Shutdown(call => Task.FromResult(Parse(second && call == 1 ? veto : raw)),
+                    () => true, second ? "SCD" : "S"));
+        });
+        yield return ("Neither worker faults nor confirmation errors authorize more calls", async () =>
+        {
+            foreach (var second in new[] { false, true })
+            foreach (var synchronous in new[] { false, true })
+                Failed(await Shutdown(call =>
+                {
+                    if (second && call == 1) return Task.FromResult(Parse(veto));
+                    var error = new SuiteException("synthetic");
+                    if (synchronous) throw error;
+                    return Task.FromException<JsonElement>(error);
+                }, () => true, second ? "SCD" : "S"));
+            Failed(await Shutdown(_ => Task.FromResult(Parse(veto)), () => throw new Exception("synthetic"), "SC"));
+        });
     }
 
     private static JsonElement Parse(string raw)
