@@ -137,13 +137,14 @@ def capture_writer_msaa_after_native(request, deadline):
             evidence['result'] = writer_access.failure(request, 14)
             return evidence
         timeout = min(8., deadline - now)
-        command.extend(['--writer-msaa-deadline', repr(now + timeout)])
+        child_deadline = min(deadline, now + timeout)
+        command.extend(['--writer-msaa-deadline', repr(child_deadline)])
         evidence.update(attempted=True, timeoutSeconds=timeout)
         result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, encoding='utf-8', errors='replace', timeout=timeout, shell=False)
         if result.returncode == 0:
             evidence['result'] = writer_access.decode(result.stdout, request)
-        if time.monotonic() >= deadline:
+        if not now <= time.monotonic() < child_deadline:
             evidence['result'] = writer_access.failure(request, 14)
         else:
             evidence['completedWithinBudget'] = True

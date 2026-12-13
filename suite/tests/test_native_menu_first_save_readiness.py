@@ -211,6 +211,31 @@ class FirstSaveReadinessTests(unittest.TestCase):
         self.assertEqual((f[6].popup_scans,f[6].save_queries,f[6].sleeps),(1,0,[]))
         self.assertEqual(len(f[3]['nativeMenuActions'][0]['pointers']),1)
 
+    def test_file_point_rejects_same_engine_sibling_before_move_or_click(self):
+        # UIA still matches the retained handle-less File item. Only the
+        # physical recipient changes after the separate header refresh.
+        for changed_at in (1,2):
+            with self.subTest(changed_at=changed_at):
+                f=self.fixture(empty=0)
+                probe=f[5].probe;original=probe.point_snapshot;calls=[]
+                def observe(*args):
+                    calls.append(1)
+                    if len(calls)!=changed_at:return original(*args)
+                    with patch.object(probe.user,'WindowFromPhysicalPoint',return_value=57):
+                        return original(*args)
+                probe.point_snapshot=observe
+                self.assertIs(type(self.invoke(f)),AssertionError)
+                action,=f[3]['nativeMenuActions']
+                pointer,=action['pointers']
+                hit=pointer['hits'][-1]
+                self.assertEqual((hit['pid'],hit['rootHwnd'],hit['hitHwnd']),(88,11,57))
+                self.assertEqual(action['binding']['child'],56)
+                self.assertTrue(hit['withinControl'] and hit['uiaMatches'])
+                self.assertEqual((len(calls),pointer.get('pointerMoveAttempts',0)),(changed_at,changed_at-1))
+                self.assertEqual((pointer.get('inputCallAttempts',0),action['keys'],f[6].popup_scans),(0,[],0))
+                self.assertFalse(action['success'])
+                self.assertTrue(action['engineHandleReleased'] and action['providerClientReleased'])
+
     def test_no_popup_has_bounded_native_observations_and_cannot_reach_uia_or_resend(self):
         f=self.fixture(empty=0)
         f[5].probe.user.IsWindowVisible=lambda hwnd:0
@@ -219,6 +244,35 @@ class FirstSaveReadinessTests(unittest.TestCase):
         a,=f[3]['nativeMenuActions']
         self.assertTrue(a['engineHandleReleased'] and a['providerClientReleased'])
         self.assertEqual((len(a['pointers']),a['keys']),(1,[]))
+        self.assertEqual(a['filePopupFailureCounts'],dict(schemaVersion=1,diagnosticOnly=1,
+            authority=0,acceptanceEligible=0,completedScans=101,enumeratedWindows=101,
+            visibleWindows=0,visiblePopupClassMatches=0))
+
+    def test_missing_popup_counts_existing_visible_class_checks_only(self):
+        f=self.fixture(empty=0);user=f[5].probe.user;trace=f[6]
+        checks=[]
+        def windows(thread,callback,param):
+            trace.popup_scans+=1
+            return callback(99,param) and callback(100,param)
+        def visible(hwnd):
+            checks.append(1)
+            return int(hwnd==100 and trace.popup_scans%2==1)
+        def name(hwnd,buffer,size):
+            checks.append(2)
+            buffer.value='SYNTHETIC PRIVATE'
+            return len(buffer.value)
+        user.EnumThreadWindows=windows;user.IsWindowVisible=visible;user.GetClassNameW=name
+        self.assertIs(type(self.invoke(f)),AssertionError)
+        self.assertEqual(checks,[1,1,2,1,1]*50+[1,1,2])
+        action,=f[3]['nativeMenuActions']
+        self.assertEqual(action['filePopupFailureCounts'],dict(schemaVersion=1,diagnosticOnly=1,
+            authority=0,acceptanceEligible=0,completedScans=101,enumeratedWindows=202,
+            visibleWindows=51,visiblePopupClassMatches=0))
+        self.assertFalse(action['success'])
+        self.assertEqual((trace.save_queries,len(trace.sleeps),action['keys']),(0,100,[]))
+        self.assertEqual([p['insertedInputs'] for p in action['pointers']],[2])
+        self.assertEqual(action['deadline'],action['startedAt']+5)
+        self.assertTrue(action['engineHandleReleased'] and action['providerClientReleased'])
 
     def test_wrong_popup_or_changed_scope_cannot_authorize_a_provider_read(self):
         for fault in ('wrongpid','wrongthread','ambiguous','foreignowner','style','covered','late',
@@ -261,6 +315,7 @@ class FirstSaveReadinessTests(unittest.TestCase):
                 a,=f[3]['nativeMenuActions']
                 self.assertEqual((len(a['pointers']),a['keys']),(1,[]))
                 self.assertFalse(a['success'])
+                self.assertNotIn('filePopupFailureCounts',a)
 
     def test_popup_ready_does_not_allow_retry_after_provider_timeout(self):
         f=self.fixture(empty=0);b=f[5];probe=b.probe

@@ -759,6 +759,39 @@ class OwnedNativeMenuTests(unittest.TestCase):
                 if change=='timeout-client':probe.provider_client=probe.uia.iuia
                 with self.assertRaises(AssertionError):probe.view_snapshot(binding,'calc')
 
+    def test_failed_calc_preview_counts_completed_exact_filters_without_hidden_names(self):
+        m,a,p,r,c,b,_=self.system_bar_fixture()
+        m.click_native_menu_action(a,p,11,r,'printPreview',probe=b.probe,clock=c)
+        r.update(module='calc',officeCreationTime=200,nativeArchiveGeneration=dict(pid=88,creationTime=200,image=b.native.engine['image']))
+        m,a,p,r,c,b,_=self.system_bar_fixture(base=(m,a,p,r,c,b))
+        c.now=2.;probe=b.probe;probe.deadline=7.
+        probe.user.GetPropW=lambda hwnd,key:self.pack_status(1,1) if key==m.STATUS_PROPERTY else 1
+        class Hidden(b.Node):
+            CurrentControlType=50000
+            @property
+            def CurrentName(self):raise AssertionError('Hidden button name read')
+            @property
+            def CurrentIsOffscreen(self):reads.append(1);return True
+        reads=[];queries=[];original=b.find
+        def find(key,scope,condition):
+            if condition[0]!='and':return original(key,scope,condition)
+            self.assertEqual((key,scope,condition[1]),('peer',4,(30003,50000)))
+            queries.append(condition[2])
+            if len(queries)==5:raise TimeoutError
+            count=(0,1,2,0)[len(queries)-1]
+            return NS(Length=count,GetElement=lambda index:Hidden('peer'))
+        b.find=find
+        with self.assertRaises(TimeoutError):
+            m.observe_native_view(a,p,11,r,module='calc',preview=True,probe=probe,clock=c,pause=c.pause)
+        value=r['nativeViewObservations'][-1]
+        self.assertEqual(queries,[(30005,'미리보기 닫기'),(30005,'Close Preview')]*2+[(30005,'미리보기 닫기')])
+        self.assertEqual(reads,[1,1,1])
+        self.assertEqual([sample['state']['previewIndicatorCount'] for sample in value['samples']],[0,0])
+        self.assertEqual(value['previewFilterFailureCounts'],dict(schemaVersion=1,diagnosticOnly=1,
+            authority=0,acceptanceEligible=0,completedSamples=2,koReturned=2,koOffscreen=2,enReturned=1,enOffscreen=1))
+        self.assertEqual((value['success'],value['inputCallAttempts'],value['deadline']),(False,0,7.))
+        self.assertTrue(value['engineHandleReleased'] and value['providerClientReleased'] and value['dpiScope']['restored'])
+
     def test_view_provider_setter_error_preserves_numeric_budget_and_sample_prefix(self):
         import json
         m,a,p,r,c,b,_=self.system_bar_fixture()
@@ -2467,6 +2500,34 @@ class SourceSelectedMenuCoreTests(unittest.TestCase):
         with self.assertRaises(AssertionError):module.require_native_menu_action(action,77,11,'save')
         with self.assertRaises(ValueError):module.require_native_menu_action(action,77,11,'save',source_admission=action['sourceMenu']['admission'])
 
+    def test_file_replay_requires_both_exact_original_peer_hits(self):
+        import native_menu_source_selection as selected
+        module,api,process,record,clock,probe=self.selected_case()
+        with patch.object(selected.time,'monotonic',clock):
+            action=module.click_native_menu_action(api,process,11,record,'save',probe=probe,clock=clock)
+        def replay(value):
+            return module.require_native_menu_action(value,77,11,'save',source_admission=self.prepared.admission)
+        self.assertIs(replay(action),action)
+        self.assertEqual([[h['hitHwnd'] for h in p['hits']] for p in action['pointers']],[[56,56],[99,99]])
+        class Coercible(int):pass
+        for index in (0,1):
+            for field,key,expected in (('hitHwnd','child',56),('pid','officePid',88),('rootHwnd','document',11)):
+                for invalid in (expected+1,float(expected),Coercible(expected),True,0,-1):
+                    with self.subTest(index=index,field=field,kind=type(invalid).__name__):
+                        changed=copy.deepcopy(action)
+                        changed['pointers'][0]['hits'][index][field]=invalid
+                        with self.assertRaises(AssertionError):replay(changed)
+                with self.subTest(index=index,binding=key):
+                    changed=copy.deepcopy(action)
+                    changed['pointers'][0]['snapshots'][index+1]['binding'][key]=float(expected)
+                    with self.assertRaises(AssertionError):replay(changed)
+            for popup,root in (({},11),({'hwnd':11},11),({'hwnd':99},99)):
+                with self.subTest(index=index,popup=popup):
+                    changed=copy.deepcopy(action)
+                    changed['pointers'][0]['snapshots'][index+1]['popup']=popup
+                    changed['pointers'][0]['hits'][index]['rootHwnd']=root
+                    with self.assertRaises(AssertionError):replay(changed)
+
     def test_selected_generation_or_supplied_context_mismatch_cannot_send_input(self):
         import native_menu_source_selection as selected
         for mismatch in ('probe','suite','handle'):
@@ -2537,6 +2598,7 @@ class SourceSelectedMenuCoreTests(unittest.TestCase):
             element.CurrentIsOffscreen=False; element.CurrentIsEnabled=True
         probe._runtime=lambda element:([4,element.value],{})
         value=module.observe_native_view(api,process,11,record,module='calc',preview=True,probe=probe,clock=clock,pause=clock.pause)
+        self.assertNotIn('previewFilterFailureCounts',value)
         self.assertTrue(value['success']);self.assertEqual(value['inputCallAttempts'],0)
         self.assertEqual((state['calls'],state['wrapper']),(3*len(value['samples']),0))
         self.assertEqual(probe._point_source,dict(shellHandle=8,engineHandle=13))

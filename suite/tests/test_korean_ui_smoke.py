@@ -855,6 +855,19 @@ class WriterOsIntegrationTests(unittest.TestCase):
                 self.assertEqual(result['result'],smoke.writer_access.failure(self.request,14))
                 self.assertNotIn('PRIVATE',json.dumps(result))
 
+    def test_post_native_focus_result_expires_at_its_own_absolute_deadline(self):
+        # Child startup and result decoding also consume the eight-second slice.
+        for end in (108., 108.01, 144.99):
+            with self.subTest(end=end):
+                result, run = self.after_native(145., clock=[100., end])
+                run.assert_called_once()
+                self.assertFalse(result['completedWithinBudget'])
+                self.assertFalse(result['acceptanceEligible'])
+                self.assertEqual(result['result'], smoke.writer_access.failure(self.request, 14))
+        result, _ = self.after_native(145., clock=[100., 107.99])
+        self.assertTrue(result['completedWithinBudget'])
+        self.assertEqual(result['result'], self.value)
+
     def test_failed_final_budget_check_discards_an_otherwise_valid_late_result(self):
         result,run=self.after_native(145.,clock=[100.,OSError('PRIVATE')])
         run.assert_called_once()

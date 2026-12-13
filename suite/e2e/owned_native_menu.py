@@ -454,6 +454,8 @@ class _FilePopupReadiness:
         scope,continuity=p._menu_classification_context
         assert scope['binding']==self.action['binding']==binding
         anchor=None
+        # Totals count observations, not distinct windows. Never retain handles or names.
+        counts=[0,0,0,0]
         for ordinal in range(101):
             self.check()
             continuity()
@@ -467,12 +469,18 @@ class _FilePopupReadiness:
             if anchor is None:anchor=(copy.deepcopy(attachment),copy.deepcopy(child))
             assert (attachment,child)==anchor and p.foreground()==binding['document']
             assert p.clock()<p.deadline
-            exposed=p._thread_popup_exposed(binding,thread)
+            exposed=p._thread_popup_exposed(binding,thread,counts=counts)
             self.check()
             continuity()
             assert (p.attachment_snapshot(binding),p.window_snapshot(binding['child']))==anchor
             assert p.foreground()==binding['document'] and p.clock()<p.deadline
             if exposed is True:return
+            if exposed is False and ordinal==100 and counts[0]==101:
+                try:
+                    self.action['filePopupFailureCounts']=dict(schemaVersion=1,diagnosticOnly=1,
+                        authority=0,acceptanceEligible=0,completedScans=counts[0],enumeratedWindows=counts[1],
+                        visibleWindows=counts[2],visiblePopupClassMatches=counts[3])
+                except BaseException:pass
             assert exposed is False and ordinal<100, 'No owned File popup before first UIA query'
             time.sleep(min(.01,max(0,p.deadline-p.clock())))
             assert p.clock()<p.deadline
@@ -667,6 +675,14 @@ def _require_point(hit,snapshot,target,*,source_admission=None,now=None):
             _require_source_point_v4(hit,snapshot,target,source_admission,now=now);return
         assert method=='global-uia', 'Source selection cannot consume a legacy local point'
         assert 'providerLocalProof' not in hit and 'pointObservedAt' not in hit, 'A local source point cannot be relabeled global'
+        if target=='file':
+            # Match the physical header refresh on both sides of the pointer
+            # move. The UIA File item itself may expose no native handle.
+            assert snapshot['popup'] is None, 'File header cannot redirect a hit to a popup'
+            binding=snapshot['binding']
+            for field,key in (('hitHwnd','child'),('pid','officePid'),('rootHwnd','document')):
+                _int(hit[field]);_int(binding[key])
+                assert hit[field]==binding[key], 'Physical File hit left the original native peer'
     assert method in ('global-uia','owned-popup-and-msaa-hit','owned-popup-and-msaa-canonical-hit-v2'), 'Unknown native point proof method'
     if method=='global-uia':assert hit['withinControl'] is hit['uiaMatches'] is True, 'Native menu point is obstructed'
     _hit_identity(hit,snapshot,target)
@@ -1400,6 +1416,7 @@ def observe_native_view(api,process,document,record,*,module,preview,menu_visibl
         menuVisible=menu_visible,holdSeconds=hold_seconds,startedAt=start,deadline=deadline,success=False,
         statusRpcProved=False,inputCallAttempts=0,samples=[],dpiScope={},engineHandleReleased=False)
     record.setdefault('nativeViewObservations',[]).append(value)
+    preview_counts=[]
     handle=None;primary=None
     def budget():assert clock()<deadline, 'Original native view observation deadline expired'
     try:
@@ -1448,7 +1465,10 @@ def observe_native_view(api,process,document,record,*,module,preview,menu_visibl
         probe.enter_dpi(value['dpiScope']);assert value['dpiScope']['verified'] is True
         first=None;previous_status=None
         while True:
-            continuity();row=probe.view_snapshot(binding,module)
+            continuity()
+            if type(probe) is NativeMenuProbe and module=='calc' and preview:
+                row=probe.view_snapshot(binding,module,counts=preview_counts)
+            else:row=probe.view_snapshot(binding,module)
             try:_require_shell_menus(row,binding,process.pid,menu_scope)
             except BaseException:
                 classification=row.get('shellMenuClassification') if type(row) is dict else None
@@ -1515,6 +1535,15 @@ def observe_native_view(api,process,document,record,*,module,preview,menu_visibl
                         fields.update({key:timing[key] for key in ('remainingMicros','requestedMs')
                                        if type(timing.get(key)) is int})
                     value['viewFailureCall']=fields
+        except BaseException:pass
+        # Only include completed, validated samples. A later failed query
+        # cannot contribute a partial count or stand in for the original error.
+        try:
+            if preview_counts and len(preview_counts)==len(value['samples']):
+                ko,ko_hidden,en,en_hidden=map(sum,zip(*preview_counts))
+                value['previewFilterFailureCounts']=dict(schemaVersion=1,diagnosticOnly=1,
+                    authority=0,acceptanceEligible=0,completedSamples=len(preview_counts),
+                    koReturned=ko,koOffscreen=ko_hidden,enReturned=en,enOffscreen=en_hidden)
         except BaseException:pass
         try:
             import numeric_notice
@@ -2515,7 +2544,7 @@ class NativeMenuProbe(NativeControlProbe):
             self.deadline=action_deadline
             # This marker is distinct from the observation retry exception.
             raise NativeIdentityDiagnosticTerminal('Read-only identity diagnostic ended') from None
-    def _thread_popup_exposed(self,binding,thread):
+    def _thread_popup_exposed(self,binding,thread,*,counts=None):
         # EnumThreadWindows is synchronous. Keep only HWNDs during the callback.
         # Never query a UIA provider, window caption or client text here.
         windows=[];failed=False
@@ -2535,17 +2564,22 @@ class NativeMenuProbe(NativeControlProbe):
         complete=self._call(self.user.EnumThreadWindows,thread,collect,0)
         assert complete and not failed and windows, 'Incomplete Office popup enumeration'
         candidate=None
+        visible=0
         for hwnd in windows:
             pid=C.c_uint32()
             actual=self._call(self.user.GetWindowThreadProcessId,hwnd,C.byref(pid))
             assert (actual,pid.value)==(thread,binding['officePid'])
             if not self._call(self.user.IsWindowVisible,hwnd):continue
+            visible+=1
             name=C.create_unicode_buffer(64)
             size=self._call(self.user.GetClassNameW,hwnd,name,len(name))
             assert type(size) is int and 0<size<len(name)
             if name.value!='SALTMPSUBFRAME':continue
             assert candidate is None, 'Ambiguous Office menu popup'
             candidate=hwnd
+        if counts is not None:
+            counts[0]+=1;counts[1]+=len(windows)
+            counts[2]+=visible;counts[3]+=int(candidate is not None)
         if candidate is None:return False
         row=self.window_snapshot(candidate)
         assert (row['pid'],row['threadId'],row['rootHwnd'])==(binding['officePid'],thread,candidate)
@@ -3675,7 +3709,7 @@ class NativeMenuProbe(NativeControlProbe):
             condition=self.uia.build_condition(control_type='Button',name=label)
         if scope is not None:filters[label]=condition
         return condition
-    def view_snapshot(self,binding,module):
+    def view_snapshot(self,binding,module,*,counts=None):
         assert module in ('writer','calc')
         root=self._root(binding['child']);doc=binding['document']
         peer_identity=_getter_call_site(self,13,self._chrome,root)
@@ -3708,14 +3742,16 @@ class NativeMenuProbe(NativeControlProbe):
                 shell_bars+=int(visible)
                 if visible and len(shell_samples)<2:shell_samples.append((index,bar,owner))
         indicators=[];held=[]
+        filters=[]
         for label in ('미리보기 닫기','Close Preview'):
             condition=self._view_condition(label)
             found=self._call(root.FindAll,self.uia.tree_scope['descendants'],condition)
             count=int(self._call(lambda:found.Length));assert 0<=count<=2
+            offscreen=0
             for index in range(count):
                 element=self._call(found.GetElement,index)
                 row=_getter_call_site(self,15,self._chrome,element)
-                if not row['visible']:continue
+                if not row['visible']:offscreen+=1;continue
                 assert self._call(lambda:element.CurrentName)==label
                 chain=[];cursor=element;same=False
                 for _ in range(32):
@@ -3727,6 +3763,7 @@ class NativeMenuProbe(NativeControlProbe):
                 assert chain[0]['controlType']=='Button' and any(part['controlType']=='ToolBar' for part in chain[1:-1])
                 indicators.append(dict(row,ancestryVerified=True,peerElementEquals=True,
                     toolbarAncestorVerified=True,ancestry=chain))
+            filters.extend((count,offscreen))
         assert len(indicators)<=1, 'Native preview indicator is ambiguous'
         self._retained=tuple(held)
         result=dict(binding=dict(binding),editor=editor,peerRoot=peer_identity,documentRoot=document_identity,
@@ -3740,6 +3777,7 @@ class NativeMenuProbe(NativeControlProbe):
                 result.update(editor=self.editor_snapshot(binding),
                     nativeReady=int(self._call(self.user.GetPropW,doc,READY_PROPERTY) or 0),
                     statusSequenceRaw=self._call(self.user.GetPropW,doc,STATUS_PROPERTY))
+        if counts is not None:counts.append(tuple(filters))
         return result
     def editor_snapshot(self,binding):
         attachment=self.attachment_snapshot(binding,include_gui=True);thread=attachment['windows']['child']['threadId'];gui=self.native_focus(thread)

@@ -15,8 +15,45 @@ sys.path[:0]=[str(REPO/'suite/tests'),str(REPO/'suite/e2e'),str(REPO)]
 import test_owned_native_menu as original
 
 
+def restore_failure_counts(test,source):
+    """Authenticate all four complete bodies and placement before reversing any edits."""
+    def digest(text):
+        parts=[]
+        for start,end in (('    def wait_for_popup(', '    def enter('),
+                          ('def observe_native_view(', 'class NativeMenuProbe('),
+                          ('    def _thread_popup_exposed(', '    def _popup_exposure('),
+                          ('    def view_snapshot(', '    def editor_snapshot(')):
+            test.assertEqual((text.count(start),text.count(end)),(1,1))
+            parts.append(text[text.index(start):text.index(end)])
+        return hashlib.sha256(''.join(parts).encode()).hexdigest()
+    test.assertEqual(digest(source),'f4733097a25e5b8eda933888d746142f6b61df017c6ce3d35b338f582c3a3c71')
+    for start,end,original in (
+            ('        # Totals count observations,','        for ordinal in range(101):',''),
+            ('            if exposed is False and ordinal==100','            assert exposed is False and ordinal<100',''),
+            ('            continuity()\n            if type(probe) is NativeMenuProbe and module==',
+             '            try:_require_shell_menus(row,','            continuity();row=probe.view_snapshot(binding,module)\n'),
+            ('        # Only include completed, validated samples.', '        try:\n            import numeric_notice',''),
+            ('        if counts is not None:\n            counts[0]+=1;', '        if candidate is None:return False','')):
+        test.assertEqual(source.count(start),1)
+        begin=source.index(start);stop=source.index(end,begin)
+        source=source[:begin]+original+source[stop:]
+    for added,original in (
+            (',counts=counts)',')'),('    preview_counts=[]\n',''),
+            ('thread,*,counts=None):','thread):'),('module,*,counts=None):','module):'),
+            ('        candidate=None\n        visible=0\n','        candidate=None\n'),
+            ('            visible+=1\n            name=C.create_unicode_buffer(64)','            name=C.create_unicode_buffer(64)'),
+            ('        filters=[]\n',''),('            offscreen=0\n',''),('offscreen+=1;continue','continue'),
+            ('            filters.extend((count,offscreen))\n',''),
+            ('        if counts is not None:counts.append(tuple(filters))\n','')):
+        test.assertEqual(source.count(added),1)
+        source=source.replace(added,original,1)
+    test.assertEqual(digest(source),'2607ee4faf70b4c96d9437c88f980656f455408c542ef93ca0dd10e348f1cf99')
+    return source
+
+
 def restore_condition_wrappers(test,source):
     """Restore exactly the five outer Python wrappers, keeping typed COM calls pinned."""
+    source=restore_failure_counts(test,source)
     # Restore the two original sites only after authenticating the complete
     # observation-local predicate helper. Leave the old view body pin in force.
     begin='    def _view_condition(self,label=None):\n'
@@ -266,6 +303,14 @@ def without_source_primary_capture(tree):
 
 
 class FocusedBoundaryTests(unittest.TestCase):
+    def test_failure_counter_inverse_rejects_changed_moved_or_extra_queries(self):
+        source=(BASE/'suite/e2e/owned_native_menu.py').read_text(encoding='utf-8')
+        for needle in ('            visible+=1\n','            filters.extend((count,offscreen))\n'):
+            self.assertEqual(source.count(needle),1)
+            for edit in ('',needle*2,needle+'            self.foreground()\n'):
+                with self.assertRaises(AssertionError):restore_failure_counts(self,source.replace(needle,edit))
+            with self.assertRaises(AssertionError):restore_failure_counts(self,source.replace(needle,'')+needle)
+
     def test_condition_setup_inverse_keeps_the_original_typed_calls_and_five_sites(self):
         source=(BASE/'suite/e2e/owned_native_menu.py').read_text(encoding='utf-8')
         restored=restore_condition_wrappers(self,source)
@@ -293,7 +338,7 @@ class FocusedBoundaryTests(unittest.TestCase):
 
 
     def test_source_primary_inverse_rejects_unreviewed_helper_guard_and_capture_context(self):
-        source=(BASE/'suite/e2e/owned_native_menu.py').read_text()
+        source=(BASE/'suite/e2e/owned_native_menu.py').read_text(encoding='utf-8')
         original_tree=ast.parse(source)
         original_dump=ast.dump(original_tree,include_attributes=False)
         normalized=without_source_primary_capture(original_tree)
@@ -344,7 +389,7 @@ class FocusedBoundaryTests(unittest.TestCase):
         self.assertNotEqual(ast.dump(changed_run,include_attributes=False),ast.dump(restored_run,include_attributes=False))
 
     def test_compiled_runtime_inverse_rejects_missing_duplicate_or_changed_guards(self):
-        source=(BASE/'suite/e2e/owned_native_menu.py').read_text()
+        source=(BASE/'suite/e2e/owned_native_menu.py').read_text(encoding='utf-8')
         for damage in ('missing','duplicate','typeguard','extraquery'):
             tree=ast.parse(source)
             probe=next(n for n in tree.body if isinstance(n,ast.ClassDef)and n.name=='NativeMenuProbe')
@@ -692,7 +737,7 @@ class FocusedBoundaryTests(unittest.TestCase):
             'NativeMenuProbe._call':'623593105c52e0ca55123a5657219db5c4f8d5185df633410061fdc529eed8bf',
             'NativeMenuProbe._provider_timeout':'59f21ee61a2f3b1db167293603a1b1bf9e2d5e06e530c7453792ba1606ea434b',
         })
-        source=(BASE/'suite/e2e/owned_native_menu.py').read_text()
+        source=(BASE/'suite/e2e/owned_native_menu.py').read_text(encoding='utf-8')
         self.assertEqual(expected,functions(source))
         for before,after in (
                 ('assert not same_python_object or same,','assert same_python_object or same,'),
