@@ -241,6 +241,9 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
                         guard = !attached ? "notAttached" : busy ? "busy" : closing ? "closing" : "disposed" });
                     return;
                 }
+                // Check at delivery. The menu may have failed while this command was queued.
+                if ((pendingMenuFailure is not null || menuFailureReported) &&
+                    command.Command is not ("save" or "saveAs" or "close")) return;
                 if (command.HasForeignSaveSender(worker))
                 {
                     command.RejectSave();
@@ -363,9 +366,9 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
         statusTimer.Stop();
         NativeWindowProperties.SetNativeMenuReady(Handle, false);
         SetStatus("통합 메뉴 연결 오류 · 문서 세션을 종료해야 합니다.");
-        Program.ShowError("문서의 통합 메뉴 또는 작업자 연결을 확인할 수 없습니다. 이 문서 세션을 종료합니다.\n" + error.Message, this);
+        Program.ShowError("문서의 통합 메뉴 또는 작업자 연결을 확인할 수 없습니다. 이 문서만 안전하게 닫도록 시도합니다.\n" + error.Message, this);
         if (!IsDisposed && !Disposing && ReferenceEquals(worker, failedWorker) && !await RequestCloseAsync())
-            SetStatus("통합 메뉴 연결 오류 · 저장 또는 닫기가 취소되어 문서와 전용 프로필을 유지합니다.");
+            SetStatus("통합 메뉴 연결 오류 · 문서를 닫지 못해 창과 전용 프로필을 유지합니다. 저장하거나 다시 닫아 주세요.");
     }
 
     private void ApplyStatus(JsonElement result)

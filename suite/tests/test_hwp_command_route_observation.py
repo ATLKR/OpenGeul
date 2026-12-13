@@ -278,10 +278,25 @@ class RouteSourceBoundaryTests(unittest.TestCase):
         self.form = (self.root / 'shell/OfficeDocumentForm.cs').read_text()
         self.core = self.root / 'shell/Core/HwpCommandRouteObservation.cs'
 
+    def test_queued_application_commands_cannot_escape_a_failed_menu_session(self):
+        body = self.form.split('    private void OnWorkerCommand(', 1)[1].split('    private Size EditorSize()', 1)[0]
+        gate = ('                if ((pendingMenuFailure is not null || menuFailureReported) &&\n'
+                '                    command.Command is not ("save" or "saveAs" or "close")) return;\n')
+        self.assertEqual(body.count(gate), 1)
+        self.assertLess(body.index('BeginInvoke(async () =>'), body.index(gate))
+        self.assertLess(body.index('if (!attached || busy || closing || IsDisposed)'), body.index(gate))
+        self.assertLess(body.index(gate), body.index('switch (command.Command)'))
+
     def test_original_command_statement_tree_is_preserved_after_exact_three_sites_removed(self):
         begin = self.form.index('    private void OnWorkerCommand(')
         end = self.form.index('    private Size EditorSize()', begin)
         actual = self.form[begin:end]
+        # The failure gate is additive, directly before the original sender guard.
+        sender = '                if (command.HasForeignSaveSender(worker))'
+        limited = ('                if ((pendingMenuFailure is not null || menuFailureReported) &&\n'
+                   '                    command.Command is not ("save" or "saveAs" or "close")) return;\n')
+        self.assertEqual(actual.count(limited + sender), 1)
+        actual = actual.replace(limited + sender, sender, 1)
         # Undo only the exact save-owner additions, including each reject site.
         # Existing HWP route, switch order, guards and original token pin still apply.
         for before, after in (
