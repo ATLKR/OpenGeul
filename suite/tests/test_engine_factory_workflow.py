@@ -106,13 +106,15 @@ class DirectFactoryWorkflowTests(unittest.TestCase):
 
     def test_exact_tail_restores_whole_previous_workflow_and_original_oracle(self):
         self.assertEqual(self.tail.count(WRITER_LINE), 1)
-        self.assertEqual(sha(self.source.replace(WRITER_LINE, '', 1).encode()),
+        before_sdk = self.reviewed._without_native_sdk_reuse(self.source)
+        self.assertEqual(sha(before_sdk.encode()), 'e671817e279280db99a60d7f321570da3b2c2eb30f06ea1b7c9e1f4eab759fe1')
+        self.assertEqual(sha(before_sdk.replace(WRITER_LINE, '', 1).encode()),
                          '37d48966519843902721d552c534470c7dd63ccc4bfb97841c89561940f885fd')
         self.assertEqual(sha(self.tail.replace(WRITER_LINE, '', 1).encode()), TAIL_SHA)
         previous = self.inverse()(self.normal)
         self.assertEqual(previous, self.prefix[:-1])
         restored = self.source.replace(self.normal, previous, 1)
-        self.assertEqual(sha(restored.encode()), OLD_WORKFLOW_SHA)
+        self.assertEqual(sha(self.reviewed._without_native_sdk_reuse(restored).encode()), OLD_WORKFLOW_SHA)
         self.assertEqual(sha(self.reviewed.original_normal_oracle_text(self.normal).encode()), ORIGINAL_ORACLE_SHA)
         self.assertEqual(sha(ORACLE.read_bytes()), ORACLE_FIXTURE_SHA)
         self.assertEqual(self.reviewed.FACTORY_MENU_OBSERVATION_SHA256,
@@ -170,7 +172,11 @@ class DirectFactoryWorkflowTests(unittest.TestCase):
         self.assertEqual(sha((addition[:begin]+addition[end:]).encode()), ADAPTER_SHA)
         call = '    normal = _without_direct_factory_control(normal)\n'
         self.assertEqual(prefix.count(call), 1)
-        previous = prefix.replace(call, '', 1)
+        sdk = prefix[prefix.index('EXACT_SDK_VERIFY = '):prefix.index('CURRENT_PILLOW_INSTALL = ')]
+        self.assertEqual(sha(sdk.encode()), '818796c49d78728d1979758cfe12ea156b4677ea9f11ca4810f3807847f39c32')
+        sdk_call = '    normal = _without_native_sdk_reuse(normal)\n'
+        self.assertEqual(prefix.count(sdk_call), 1)
+        previous = prefix.replace(sdk, '', 1).replace(sdk_call, '', 1).replace(call, '', 1)
         self.assertEqual(sha(previous.encode()), OLD_HELPER_SHA)
 
     def test_conditions_require_failure_and_completed_owned_arm_controls(self):

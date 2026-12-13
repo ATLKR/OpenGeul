@@ -138,6 +138,31 @@ class RelativeEpochWalkTests(unittest.TestCase):
             expected.append((str(path), tuple(getattr(info, field) for field in fields)))
         self.assertEqual([(row.path, row.identity) for row in result], expected)
 
+    def test_epoch_uses_walk_depth_without_comparing_every_entry_to_the_root(self):
+        root, directory = self.small_payload()
+        original = type(root).__eq__
+        root_text = str(root)
+        comparisons = 0
+
+        def equal(path, other):
+            nonlocal comparisons
+            if isinstance(other, Path) and str(other) == root_text:
+                comparisons += 1
+            return original(path, other)
+
+        with patch.object(type(root), '__eq__', equal):
+            first = self.selection._payload_epoch(root, self.selection.time.monotonic()+150)
+            second = self.selection._payload_epoch(root, self.selection.time.monotonic()+150)
+        self.assertEqual(first, second)
+        self.assertEqual(comparisons, 0)
+        with self.assertRaisesRegex(ValueError, 'root is not a directory'):
+            self.selection._payload_epoch(directory/'A1.xcd', self.selection.time.monotonic()+150)
+
+    def test_epoch_identity_preserves_distinct_device_inode_mode_size_and_ns(self):
+        info = SimpleNamespace(st_dev=1, st_ino=2, st_mode=3, st_size=4,
+            st_mtime_ns=5, st_ctime_ns=6, st_atime_ns=7)
+        self.assertEqual(self.selection.gate._stat_identity(info), (1, 2, 3, 4, 5, 6))
+
     def test_source_selector_keeps_five_seconds_when_relative_conversion_is_the_only_cost(self):
         fixture = fixtures.SourceMenuSelectionTests(
             methodName='test_first_probe_rechecks_inventory_executables_providers_and_pending')

@@ -11,6 +11,29 @@ EXACT_SDK_SETUP = ("    - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd
     "        dotnet-version: '10.0.404'\n"
     "        skip-lts-prepass: true\n"
     "        architecture: ${{ matrix.architecture }}\n")
+EXACT_SDK_VERIFY = (
+    "        $sdkHost = (Get-Command dotnet.exe -CommandType Application -ErrorAction Stop).Source\n"
+    "        python -c \"from pathlib import Path; import sys; from suite.payload import _pe; _pe(Path(sys.argv[1]), architecture=sys.argv[2])\" $sdkHost '${{ matrix.architecture }}'\n"
+    "        if ($LASTEXITCODE -ne 0) { throw 'Suite SDK host architecture mismatch.' }\n"
+    "        $sdkVersion = & $sdkHost --version\n"
+    "        if ($LASTEXITCODE -ne 0 -or $sdkVersion -isnot [string] -or $sdkVersion -cne '10.0.404') { throw 'Suite SDK version mismatch.' }\n"
+    "        Write-Host \"Verified native Suite SDK $sdkVersion (${{ matrix.architecture }}).\"\n")
+
+
+def _without_native_sdk_reuse(text):
+    """Reconstruct the pinned setup before local SDK reuse for historical hashes."""
+    choice = "        check-latest: false\n"
+    selected = EXACT_SDK_SETUP.replace("        architecture:", choice + "        architecture:")
+    pdf = ("    - name: 독립 PDF 검증 도구의 고정 해시 확인·설치\n"
+           "      shell: pwsh\n"
+           "      run: |\n")
+    command = "        python -m pip install --require-hashes --only-binary=:all: -r suite/config/pdf-e2e-requirements.txt\n"
+    current = selected + pdf + EXACT_SDK_VERIFY + command
+    if any(text.count(part) != 1 for part in (choice, selected, EXACT_SDK_VERIFY, current)):
+        raise ValueError('Reviewed native SDK setup or host verification differs')
+    return text.replace(current, EXACT_SDK_SETUP + pdf + command, 1)
+
+
 CURRENT_PILLOW_INSTALL = "        python -m pip install Pillow==13.0.0\n"
 EXACT_YAML_SETUP = ("        python -m pip install PyYAML==6.0.3\n"
     "        if ($LASTEXITCODE -ne 0) { throw 'Pinned YAML workflow tooling installation failed.' }\n")
@@ -86,6 +109,7 @@ WRITER_SAME_ROOT_COMMAND = '        python suite/e2e/korean_ui_smoke.py --suite 
 def original_normal_oracle_text(normal):
     if type(normal) is not str:
         raise ValueError('Historical normal-job oracle requires text')
+    normal = _without_native_sdk_reuse(normal)
     normal = _without_factory_failure_menu_observation(normal)
     normal = _without_engine_summary_artifacts(normal)
     if 'engine-branding-control' in normal:

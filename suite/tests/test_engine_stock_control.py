@@ -359,11 +359,11 @@ class StockWorkflowTests(unittest.TestCase):
 
     def test_five_steps_preserve_original_prefix_jobs_and_budget(self):
         self.assertEqual(len(self.steps), 5, 'Missing exact five-step optional stock tail')
-        from suite.tests.reviewed_normal_workflow import _without_engine_stock_control
+        from suite.tests.reviewed_normal_workflow import _without_engine_stock_control, _without_native_sdk_reuse
         from suite.tests.workflow_scope import suite_workflow_sections
         header, normal = suite_workflow_sections(self.source)
         original = _without_engine_stock_control(normal)
-        old = self.source.replace(normal, original, 1)
+        old = _without_native_sdk_reuse(self.source.replace(normal, original, 1))
         self.assertEqual(hashlib.sha256(old.encode()).hexdigest(),
             '2d6c0f077edcaca6435dfe7f5f7beb9664a7ab52ef0ef9c970d7aab6f72db84e')
         self.assertEqual(self.job['timeout-minutes'], 150)

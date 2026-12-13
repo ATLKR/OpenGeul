@@ -89,8 +89,24 @@ class ShellRuntimeLockTests(unittest.TestCase):
                 self.assertEqual(SETUP, policy.ACTIONS.get('actions/setup-dotnet'))
                 for step, architecture in zip(steps, expected):
                     self.assertEqual('actions/setup-dotnet@' + SETUP, step['uses'])
-                    self.assertEqual({'dotnet-version': SDK, 'skip-lts-prepass': 'true',
-                                      'architecture': architecture}, step['with'])
+                    inputs = {'dotnet-version': SDK, 'skip-lts-prepass': 'true',
+                              'architecture': architecture}
+                    if name == 'office-suite.yml' and architecture == '${{ matrix.architecture }}':
+                        inputs['check-latest'] = 'false'
+                    self.assertEqual(inputs, step['with'])
+
+    def test_normal_job_verifies_the_selected_host_and_sdk_before_building(self):
+        from suite.tests.workflow_scope import suite_workflow_sections
+        normal = suite_workflow_sections((ROOT / '.github/workflows/office-suite.yml').read_text())[1]
+        checks = ('actions/setup-dotnet@' + SETUP, 'check-latest: false',
+                  'Get-Command dotnet.exe -CommandType Application -ErrorAction Stop',
+                  """_pe(Path(sys.argv[1]), architecture=sys.argv[2])" $sdkHost '${{ matrix.architecture }}'""",
+                  "if ($LASTEXITCODE -ne 0) { throw 'Suite SDK host architecture mismatch.' }",
+                  '$sdkVersion = & $sdkHost --version',
+                  f"if ($LASTEXITCODE -ne 0 -or $sdkVersion -isnot [string] -or $sdkVersion -cne '{SDK}') {{ throw 'Suite SDK version mismatch.' }}",
+                  'python -m suite.scripts.run_unit_checks', 'dotnet run --project suite/shell-tests/')
+        positions = [normal.index(check) for check in checks]
+        self.assertEqual(positions, sorted(positions))
 
 
     def test_controlled_taskdialog_observes_the_same_exact_runtime(self):

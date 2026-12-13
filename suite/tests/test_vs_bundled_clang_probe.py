@@ -1086,6 +1086,7 @@ class ReviewedNormalWorkflowTests(unittest.TestCase):
     def test_exact_tail_removal_restores_independent_full_workflow_hash(self):
         workflow=(ROOT.parent/'.github/workflows/office-suite.yml').read_text()
         def restored_hash(text):
+            text=self.oracle._without_native_sdk_reuse(text)
             pinned=' comtypes==1.5.0'
             exact_installs=(
                 '    - name: 실제 한국어 IME와 네이티브 UI 검사 준비\n'

@@ -70,10 +70,17 @@ jobs:
       with:
         dotnet-version: '10.0.404'
         skip-lts-prepass: true
+        check-latest: false
         architecture: ${{ matrix.architecture }}
     - name: 독립 PDF 검증 도구의 고정 해시 확인·설치
       shell: pwsh
       run: |
+        $sdkHost = (Get-Command dotnet.exe -CommandType Application -ErrorAction Stop).Source
+        python -c "from pathlib import Path; import sys; from suite.payload import _pe; _pe(Path(sys.argv[1]), architecture=sys.argv[2])" $sdkHost '${{ matrix.architecture }}'
+        if ($LASTEXITCODE -ne 0) { throw 'Suite SDK host architecture mismatch.' }
+        $sdkVersion = & $sdkHost --version
+        if ($LASTEXITCODE -ne 0 -or $sdkVersion -isnot [string] -or $sdkVersion -cne '10.0.404') { throw 'Suite SDK version mismatch.' }
+        Write-Host "Verified native Suite SDK $sdkVersion (${{ matrix.architecture }})."
         python -m pip install --require-hashes --only-binary=:all: -r suite/config/pdf-e2e-requirements.txt
         if ($LASTEXITCODE -ne 0) { throw 'Pinned PDF verification tooling installation failed.' }
         python -m pip install Pillow==13.0.0

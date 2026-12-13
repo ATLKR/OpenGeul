@@ -112,9 +112,12 @@ def _payload_epoch(suite, deadline):
         if entry_count > _MAX_ENTRIES or depth > _MAX_DEPTH:
             raise ValueError('Source menu payload epoch exceeds its entry or depth bound')
         directory = stat.S_ISDIR(info.st_mode)
-        if path == suite and not directory:
-            raise ValueError('Source menu payload root is not a directory')
-        if path != suite:
+        # Only the initial entry has depth zero. Avoid normalizing each Windows
+        # path twice just to distinguish that entry from its descendants.
+        if depth == 0:
+            if not directory:
+                raise ValueError('Source menu payload root is not a directory')
+        else:
             try:
                 gate.payload._name(name)
                 gate.payload._layout(name, directory=directory)

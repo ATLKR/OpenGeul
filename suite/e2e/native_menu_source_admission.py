@@ -76,8 +76,8 @@ def _absolute(path: Path) -> Path:
 
 
 def _stat_identity(info) -> tuple[int, ...]:
-    return tuple(getattr(info, key) for key in
-        ('st_dev', 'st_ino', 'st_mode', 'st_size', 'st_mtime_ns', 'st_ctime_ns'))
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
 
 
 @dataclass(frozen=True, slots=True)
