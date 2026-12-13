@@ -125,7 +125,10 @@ def observe(held,*,started,deadline,clock=time.monotonic,factory=NativeApi):
         return created
     try:
         if (type(started)not in(int,float) or type(deadline)not in(int,float)
-                or not math.isfinite(started) or not math.isfinite(deadline) or deadline-started!=2):raise _Stop(1)
+                or not math.isfinite(started) or not math.isfinite(deadline)
+                # Match the caller's absolute deadline across binary rounding boundaries.
+                or (type(started)is float and math.ulp(started)>2)
+                or not started<deadline or deadline!=started+2):raise _Stop(1)
         check()
         keys={'rootPid','rootBirth','rootHandle','parentPid','parentBirth','parentHandle','targetPid','session','machine'}
         if type(held)is not dict or set(held)!=keys or any(type(v)is not int or not 0<=v<2**64 for v in held.values()):raise _Stop(1)

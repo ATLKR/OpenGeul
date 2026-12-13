@@ -1552,16 +1552,33 @@ class WindowsProbe:
                     require(current_foreground in retired_foregrounds, 'WSL 자연 종료 순간 알 수 없는 전경 창이 나타났습니다')
                     trace['postExitHeldIdentity'] = state
                     trace['stage'] = 'postExitBoundImage'
-                    trace['postExitImage'] = self.bound_image(expected_path, deadline=deadline)
-                    require(trace['postExitImage'] == trace[image_key], 'WSL 종료 전후 bound PE/파일/hash/서명이 변경됐습니다')
-                    if baseline:
-                        trace['baselinePostExitImage'] = self.bound_image(baseline_path, deadline=deadline)
-                        require(trace['baselinePostExitImage'] == trace['baselineLiveImage'], 'Progman bound PE/파일/hash/서명이 변경됐습니다')
-                        self.startup_baseline_state(baseline, baseline_process, baseline_handle)
-                    require(self.startup_process_state(handle, process['processId']) == state
-                        and not self.user.IsWindow(foreground['hwnd']), 'WSL 종료 이미지 검증 뒤 held identity/창이 변경됐습니다')
-                    require(time.monotonic() <= deadline, 'WSL 자연 종료 검증 시간이 초과했습니다')
-                    require(int(self.user.GetForegroundWindow() or 0) in retired_foregrounds, 'WSL 종료 검증 중 전경 창이 변경됐습니다')
+                    # Failure-only stage. No new API observation or deadline.
+                    post_exit_step = 1
+                    try:
+                        trace['postExitImage'] = self.bound_image(expected_path, deadline=deadline)
+                        post_exit_step = 2
+                        require(trace['postExitImage'] == trace[image_key], 'WSL 종료 전후 bound PE/파일/hash/서명이 변경됐습니다')
+                        if baseline:
+                            post_exit_step = 3
+                            trace['baselinePostExitImage'] = self.bound_image(baseline_path, deadline=deadline)
+                            post_exit_step = 4
+                            require(trace['baselinePostExitImage'] == trace['baselineLiveImage'], 'Progman bound PE/파일/hash/서명이 변경됐습니다')
+                            post_exit_step = 5
+                            self.startup_baseline_state(baseline, baseline_process, baseline_handle)
+                        post_exit_step = 6
+                        observed = self.startup_process_state(handle, process['processId'])
+                        post_exit_step = 7
+                        require(observed == state, 'WSL 종료 이미지 검증 뒤 held identity/창이 변경됐습니다')
+                        post_exit_step = 8
+                        require(not self.user.IsWindow(foreground['hwnd']), 'WSL 종료 이미지 검증 뒤 held identity/창이 변경됐습니다')
+                        post_exit_step = 9
+                        require(time.monotonic() <= deadline, 'WSL 자연 종료 검증 시간이 초과했습니다')
+                        post_exit_step = 10
+                        require(int(self.user.GetForegroundWindow() or 0) in retired_foregrounds, 'WSL 종료 검증 중 전경 창이 변경됐습니다')
+                    except Exception:
+                        try: trace['postExitFailureCode'] = post_exit_step
+                        except BaseException: pass
+                        raise
                     trace['naturalProcessExitObserved'] = True
                     trace['durationMs'] = round((time.monotonic() - started) * 1000)
                     trace['stage'] = 'naturalExitConfirmed'

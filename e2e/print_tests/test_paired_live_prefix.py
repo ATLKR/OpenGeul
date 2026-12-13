@@ -53,6 +53,27 @@ class LivePrefixTests(unittest.TestCase):
                           row['originalCensusGenerationProved'],row['loadedCodeIntegrityProved']),(0,0,0,0,0))
         self.assertEqual((row['imagePathMatchesKnown'],row['imageFileMatchesKnown']),(-1,-1))
         self.assertEqual((row['wallClockHardBounded'],row['nonAtomic']),(0,1))
+    def test_exit_capture_uses_original_two_second_deadline_across_binary_boundary(self):
+        for start in (254.001,254.004):
+            with self.subTest(start=start):
+                self.setUp();self.now[0]=start
+                self.assertNotEqual((start+2)-start,2)
+                lease,error,_=self.context(exit_phase=True)
+                api.observe_live_failure(lease,error,2)
+                row=error.pairedLivePrefix['observation']
+                self.assertEqual((error.code,row['complete'],row['budgetMs']),(15,1,2000))
+                self.assertEqual((row['originalCensusGenerationProved'],row['lateAdoption'],row['acceptanceEligible']),(0,0,0))
+                self.assertEqual(self.port.closed,[109])
+    def test_noncanonical_deadlines_cannot_start_queries(self):
+        import math
+        for start,deadline in ((2.**-52,math.nextafter(2.,math.inf)),
+                               (1.,math.nextafter(3.,0.)),(1.,math.nextafter(3.,math.inf)),
+                               (float(2**54+4),float(2**54+8))):
+            with self.subTest(start=start,deadline=deadline):
+                self.setUp()
+                row=api.observe(self.held,started=start,deadline=deadline,clock=lambda:start,
+                                factory=lambda check:self.port)
+                self.assertEqual((row['failureCode'],row['complete'],self.port.calls),(1,0,[]))
     def test_expired_entry_has_no_api_calls(self):
         self.now[0]=3.
         row=self.observe()

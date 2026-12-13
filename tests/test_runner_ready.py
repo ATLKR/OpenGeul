@@ -1700,4 +1700,65 @@ class InitialRetirementRaceTests(unittest.TestCase):
                 self.assertFalse(result.get('startupWait', {}).get('naturalProcessExitObserved', False))
 
 
+class PostExitSteps(unittest.TestCase):
+    def test_same_owned_probe_rejects_each_post_exit_failure_without_activation(self):
+        for code in range(1, 11):
+            with self.subTest(code=code):
+                fixture = MaskedStartupFixture(module(), baseline=code in (3, 4, 5))
+                probe = fixture.probe
+                error = ValueError('synthetic')
+                image, baseline, held = probe.bound_image, probe.startup_baseline_state, probe.startup_process_state
+                exists, foreground = probe.user.IsWindow, probe.user.GetForegroundWindow
+                def post():
+                    return probe.last_focus_probe_result.get('startupWait', {}).get('stage') == 'postExitBoundImage'
+                def read_image(path, *, deadline):
+                    self.assertEqual(deadline, 65)
+                    if post() and code in (1, 3) and (path == fixture.explorer['imagePath']) == (code == 3):
+                        raise error
+                    value = image(path, deadline=deadline)
+                    if post() and code in (2, 4) and (path == fixture.explorer['imagePath']) == (code == 4):
+                        value['bytes'] += 1
+                    return value
+                def read_baseline(*args, **kwargs):
+                    if post() and code == 5: raise error
+                    return baseline(*args, **kwargs)
+                def read_held(*args, **kwargs):
+                    if post() and code == 6: raise error
+                    value = held(*args, **kwargs)
+                    if post() and code == 7: value['createdFileTime'] += 1
+                    if post() and code == 9: fixture.clock = 65.25
+                    return value
+                probe.bound_image, probe.startup_baseline_state, probe.startup_process_state = read_image, read_baseline, read_held
+                probe.user.IsWindow = ApiCall(lambda hwnd: True if post() and code == 8 and hwnd == 12 else exists(hwnd))
+                probe.user.GetForegroundWindow = ApiCall(lambda: 777 if post() and code == 10 else foreground())
+                with self.assertRaises(ValueError) as caught: fixture.run()
+                if code in (1, 3, 5, 6): self.assertIs(caught.exception, error)
+                result = probe.last_focus_probe_result
+                trace = result['startupWait']
+                self.assertEqual(trace['stage'], 'postExitBoundImage')
+                self.assertFalse(trace['naturalProcessExitObserved'])
+                self.assertTrue(result['ownedWindowRemoved'])
+                self.assertIsNone(result['cleanupFailure'])
+                self.assertCountEqual(fixture.closed, [11, 22] if fixture.baseline else [11])
+                self.assertEqual((fixture.shows, fixture.calls), ([], []))
+                self.assertNotIn('setForegroundReturned', result)
+                self.assertIs(type(trace.get('postExitFailureCode')), int)
+                self.assertEqual(trace['postExitFailureCode'], code)
+
+    def test_unrelated_failures_and_success_never_report_a_post_exit_rejection(self):
+        for baseline in (False, True):
+            for setter in (False, True):
+                fixture = MaskedStartupFixture(module(), baseline=baseline)
+                fixture.setter = setter
+                result = fixture.run()
+                self.assertIs(result['setForegroundReturned'], setter)
+                self.assertTrue(result['startupWait']['naturalProcessExitObserved'])
+                self.assertNotIn('postExitFailureCode', result['startupWait'])
+                self.assertEqual(fixture.calls, [('SetForegroundWindow', 500, 1)])
+        fixture = MaskedStartupFixture(module(), change='foreignRetirement')
+        with self.assertRaises(ValueError): fixture.run()
+        self.assertNotIn('postExitFailureCode', fixture.probe.last_focus_probe_result['startupWait'])
+        self.assertEqual(fixture.calls, [])
+
+
 if __name__ == '__main__': unittest.main()
