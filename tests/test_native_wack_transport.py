@@ -4,6 +4,7 @@ import copy
 import hashlib
 import io
 import json
+import shutil
 from pathlib import Path
 import sys
 import subprocess
@@ -214,7 +215,7 @@ class NativeJoinTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.finalize()
 
     def test_production_ps_native_writer_json_passes_the_actual_python_core(self):
-        powershell=Path('/workspace/OpenGeul-ci-build-progress/.work/powershell746/bin/pwsh')
+        powershell=Path(shutil.which('pwsh') or '/workspace/OpenGeul-ci-build-progress/.work/powershell746/bin/pwsh')
         if not powershell.is_file():self.skipTest('PowerShell runtime unavailable')
         raw=copy.deepcopy(self.native);raw.pop('runtime');raw.pop('producer')
         record=self.root/'ps-record.json';record.write_bytes(transport.pair.encoded(raw))

@@ -217,14 +217,18 @@ class NativeStatusLocaleTests(unittest.TestCase):
             source = Path(folder) / 'missing.hwpx'
             session = driver.Session.__new__(driver.Session)
             session.mode = 'native'; session.page = Page('en', catalogue()['en']['saved'])
+            # Node's timed subprocess wait can also call time.sleep on POSIX.
+            # Only the driver's file poll should see the synthetic clock.
+            shared_time = driver.time
             with patch.object(driver, 'menu'), patch.object(driver, 'expect',
                     side_effect=AssertionError('Old language assumption')), \
-                    patch.object(driver.time, 'monotonic', side_effect=(0., 0., 26.)), \
-                    patch.object(driver.time, 'sleep') as sleep:
+                    patch.object(driver, 'time', spec_set=['monotonic', 'sleep']) as clock:
+                self.assertIsNot(driver.time, shared_time)
+                clock.monotonic.side_effect = (0., 0., 26.)
                 with self.assertRaisesRegex(AssertionError, 'Condition timed out after 25s'):
                     session.save(source, source)
             self.assertFalse(source.is_file())
-            sleep.assert_called_once_with(.1)
+            clock.sleep.assert_called_once_with(.1)
 
     def test_cancel_keeps_the_exact_original_korean_status_and_skips_success_checks(self):
         session = driver.Session.__new__(driver.Session)
