@@ -2457,6 +2457,177 @@ class GetterCallsiteObservationTests(unittest.TestCase):
         self.assertNotIn('primaryFailureCall',probe.interop)
 
 
+class SourceViewStorageTests(unittest.TestCase):
+    def receipt(self, *, compact=False, count=31):
+        import json
+        import owned_native_menu as menu
+        samples=[]
+        for n in range(count):
+            state=dict(binding=dict(document=11,parent=55,child=56,officePid=88),
+                editor=dict(focusPid=88,menuClosed=True),peerRoot=dict(pid=88,nativeHwnd=56,runtimeId=[4,56]),
+                documentRoot=dict(pid=77,nativeHwnd=11,runtimeId=[4,11]),nativeReady=1,
+                statusSequenceRaw=OwnedNativeMenuTests.pack_status(n,n),
+                shellMenuCount=0,nativeMenuBarCount=1,previewIndicatorCount=1,
+                previewIndicator=dict(pid=88,runtimeId=[4,100],controlType='Button',visible=True,enabled=True,
+                    ancestryVerified=True,peerElementEquals=True,toolbarAncestorVerified=True,ancestry=[
+                    dict(runtimeId=list(range(64)),runtimeObservation=dict(elementTypeCodes=[1]*64))
+                    for _ in range(15)]))
+            samples.append(dict(observedAt=10+n/10,targetMatched=True,
+                statusSequence=dict(version=1,started=n,completed=n),state=state))
+        value=dict(kind='owned-native-view-observation',module='writer',success=True,preview=True,menuVisible=True,
+            sourceMenu=dict(schemaVersion=1,pointProfileVersion=4,focusProtocolVersion=2,admission={},generation={}),samples=samples)
+        if compact:
+            value=menu._view_for_storage(value)
+            value=json.loads(json.dumps(value,sort_keys=True))
+        return value
+
+    def test_large_source_view_preserves_every_byte_and_independent_sample(self):
+        import json
+        import owned_native_menu as menu
+        value=self.receipt()
+        for i,item in enumerate((1,1.0,True),start=1):
+            value['samples'][i]['state']['editor']['menuClosed']=item
+        value['samples'][4]['state']['shellMenuClassification']=dict(verifiedSystemCount=1)
+        before=json.dumps(value['samples'],sort_keys=True,allow_nan=False,separators=(',',':'))
+        self.assertGreater(len(before.encode()),menu.CAP)
+        value=menu._view_for_storage(value)
+        self.assertIn('firstMatchedFields',value)
+        self.assertLessEqual(len((json.dumps(value,separators=(',',':'))+chr(10)).encode()),menu.CAP)
+        packed=json.loads(json.dumps(value,sort_keys=True))
+        for i in (1,2):self.assertNotIn('editor',dict(packed['firstMatchedFields'][i-1]))
+        self.assertIn(['editor',0],packed['firstMatchedFields'][2])
+        self.assertNotIn('shellMenuClassification',dict(packed['firstMatchedFields'][3]))
+        for sample in packed['samples']:self.assertIn('statusSequenceRaw',sample['state'])
+        samples=menu.source_view_samples(packed)
+        self.assertTrue(json.dumps(samples,sort_keys=True,allow_nan=False,separators=(',',':'))==before)
+        samples[1]['state']['peerRoot']['runtimeId'][0]=99
+        self.assertEqual(samples[0]['state']['peerRoot']['runtimeId'][0],4)
+        self.assertEqual(packed['samples'][0]['state']['peerRoot']['runtimeId'][0],4)
+
+    def test_small_source_view_is_raw_and_no_unbounded_fallback(self):
+        import owned_native_menu as menu
+        small=self.receipt(count=2);before=copy.deepcopy(small)
+        self.assertIs(menu._view_for_storage(small),small)
+        self.assertEqual(small,before)
+        self.assertIs(menu.source_view_samples(small),small['samples'])
+        for n in (1,65):
+            with self.assertRaises(AssertionError):menu.source_view_samples(self.receipt(count=n))
+        large=self.receipt()
+        for i,s in enumerate(large['samples']):s['state']['previewIndicator']['runtimeId'][0]=i
+        with self.assertRaises(AssertionError):menu._view_for_storage(large)
+
+    def test_changed_nested_aliases_missing_fields_and_type_changes_are_rejected(self):
+        import owned_native_menu as menu
+        packed=self.receipt(compact=True)
+        def sample(r,i=1):return r['samples'][i]['state']
+        def refs(r):return r['firstMatchedFields']
+        for change in (
+                lambda r:r.update(firstMatchedIndex=True),
+                lambda r:r.update(firstMatchedIndex=0.0),
+                lambda r:r.update(firstMatchedIndex=-1),
+                lambda r:r.update(firstMatchedIndex=1),
+                lambda r:r.update(firstMatchedIndex=30),
+                lambda r:r.update(firstMatchedIndex=31),
+                lambda r:r['samples'][0].update(targetMatched=1),
+                lambda r:r['samples'][0].update(targetMatched=False),
+                lambda r:refs(r).insert(0,['editor']),
+                lambda r:refs(r)[0].append(['editor',0]),
+                lambda r:refs(r)[0].append(['statusSequenceRaw',0]),
+                lambda r:refs(r)[0].append(['unknown',0]),
+                lambda r:refs(r)[0].append(['peerRoot']),
+                lambda r:refs(r)[0].reverse(),
+                lambda r:sample(r,0)['editor'].update(firstMatchedFields=[]),
+                lambda r:sample(r,0).pop('editor'),
+                lambda r:sample(r).update(editor=dict(focusPid=88)),
+                lambda r:sample(r).update(nativeReady=True),
+                lambda r:sample(r,0)['editor'].update(focusPid=88.0),
+                lambda r:r['samples'].reverse(),
+                lambda r:r.pop('firstMatchedFields'),
+                lambda r:r.pop('expandedViewSha256'),
+                lambda r:r.update(expandedViewSha256='0'*64),
+                lambda r:r.update(expandedViewBytes=True),
+                lambda r:r.update(expandedViewBytes=menu.CAP*64+1),
+                lambda r:r.update(sourceMenu={'pointProfileVersion':4.0})):
+            value=copy.deepcopy(packed);change(value)
+            with self.assertRaises(AssertionError):menu.source_view_samples(value)
+
+
+    def test_unsatisfied_first_state_and_later_target_survive_sorted_json(self):
+        import json
+        import owned_native_menu as menu
+        for count in (2,31,32,64):
+            with self.subTest(count=count):
+                value=self.receipt(count=count)
+                if count!=2:
+                    value['samples'][0]['targetMatched']=False
+                    value['samples'][0]['state'].update(previewIndicatorCount=0,previewIndicator=None)
+                candidate=menu._view_for_storage(value)
+                wire=json.loads(json.dumps(candidate,sort_keys=True))
+                self.assertTrue(menu._menu_bytes(menu.source_view_samples(wire))==menu._menu_bytes(value['samples']))
+                self.assertNotIn('firstMatchedFields',value)
+                if count==2:self.assertIs(candidate,value);continue
+                self.assertEqual(wire['firstMatchedIndex'],1)
+                self.assertEqual(len(wire['firstMatchedFields']),count-2)
+                self.assertIsNone(wire['samples'][0]['state']['previewIndicator'])
+                self.assertIsInstance(wire['samples'][1]['state']['previewIndicator'],dict)
+                self.assertTrue(all(['previewIndicator',1] in names for names in wire['firstMatchedFields']))
+                for bad in (0,2,True,1.0):
+                    with self.assertRaises(AssertionError):menu.source_view_samples(dict(wire,firstMatchedIndex=bad))
+
+    def test_moved_preview_reuses_earliest_equal_field_without_delta_chains(self):
+        import owned_native_menu as menu
+        value=self.receipt(count=32)
+        value['samples'][0]['targetMatched']=False
+        value['samples'][0]['state'].update(previewIndicatorCount=0,previewIndicator=None)
+        for i,row in enumerate(value['samples'][1:],1):
+            left=10 if i in (1,31) else 11
+            row['state']['previewIndicator']['rectangle']=[left,10,left+10,20]
+        stored=menu._view_for_storage(value)
+        self.assertLessEqual(len(menu._menu_bytes(stored))+1,menu.CAP)
+        self.assertTrue(menu._menu_bytes(menu.source_view_samples(stored))==menu._menu_bytes(value['samples']))
+        refs=stored['firstMatchedFields']
+        self.assertNotIn('previewIndicator',dict(refs[0]))
+        self.assertEqual(dict(refs[1])['previewIndicator'],2)
+        self.assertEqual(dict(refs[-1])['previewIndicator'],1)
+        self.assertEqual(dict(refs[-1])['editor'],1)
+        for index in (0,1,2.0,True,3,4,32,-1):
+            bad=copy.deepcopy(stored)
+            pair=next(pair for pair in bad['firstMatchedFields'][2] if pair[0]=='previewIndicator')
+            pair[1]=index
+            with self.assertRaises(AssertionError):menu.source_view_samples(bad)
+        # A later duplicate literal is not an alternative reference anchor.
+        bad=copy.deepcopy(stored)
+        bad['samples'][3]['state']['previewIndicator']=copy.deepcopy(bad['samples'][2]['state']['previewIndicator'])
+        bad['firstMatchedFields'][1]=[pair for pair in refs[1] if pair[0]!='previewIndicator']
+        with self.assertRaises(AssertionError):menu.source_view_samples(bad)
+
+    def test_failed_write_and_non_source_or_failed_view_never_rewrite_original(self):
+        import owned_native_menu as menu
+        source=self.receipt()
+        for edit in ({'success':False},{'success':1},{'kind':'owned-native-menu-action'},
+                     {'sourceMenu':None},{'sourceMenu':dict(pointProfileVersion=4.0)}):
+            value=dict(source,**edit)
+            self.assertIs(menu._view_for_storage(value),value)
+        before=menu._menu_bytes(source)
+        process=NS(opengeul_evidence_output=Path(self.enterContext(tempfile.TemporaryDirectory())),
+            opengeul_evidence_case='view')
+        class Stream:
+            def __init__(self,mode):self.mode=mode
+            def __enter__(self):return self
+            def write(self,data):
+                if self.mode=='write':raise OSError('synthetic')
+                return len(data)-int(self.mode=='short')
+            def __exit__(self,*args):
+                if self.mode=='close':raise OSError('synthetic')
+        for mode in ('write','short','close'):
+            with self.subTest(mode=mode),patch.object(Path,'open',return_value=Stream(mode)), \
+                    self.assertRaises(AssertionError if mode=='short' else OSError):
+                menu.retain_native_menu_receipt(process,source)
+            self.assertTrue(menu._menu_bytes(source)==before)
+        source['success']=False
+        self.assertNotIn('expandedViewSha256',source)
+
+
 class SourceSelectedMenuCoreTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -2551,6 +2722,39 @@ class SourceSelectedMenuCoreTests(unittest.TestCase):
             except BaseException as exc:outcome=type(exc)
         self.assertIs(outcome,ValueError)
         self.assertEqual(entry.call_count,1)
+
+    def test_live_source_view_keeps_pending_and_31_validated_samples_inside_one_original_receipt(self):
+        import json
+        import native_menu_source_selection as selected
+        m,api,process,record,clock,action=self.selected_case()
+        self.enterContext(patch.object(selected.time,'monotonic',clock))
+        m.click_native_menu_action(api,process,11,record,'printPreview',probe=action,clock=clock)
+        record.update(module='writer',officeCreationTime=200,
+            nativeArchiveGeneration={k:action.engine[k] for k in ('pid','creationTime','image')})
+        probe=self.selected_case()[-1];probe._identity_scope=None
+        rows=SourceViewStorageTests().receipt(count=32)['samples']
+        rows[0]['state'].update(previewIndicator=None,previewIndicatorCount=0)
+        clock.now=12346.25;seen=[]
+        def observe(binding,module):
+            state=rows[len(seen)]['state']
+            if seen:
+                left=10 if len(seen)==1 else 11
+                state['previewIndicator']['rectangle']=[left,10,left+10,20]
+            state['editor']=probe.editor_snapshot(binding)
+            self.assertEqual(state['binding'],binding)
+            seen.append(copy.deepcopy(state))
+            return state
+        probe.view_snapshot=observe
+        value=m.observe_native_view(api,process,11,record,module='writer',preview=True,
+            probe=probe,clock=clock,pause=clock.pause)
+        self.assertTrue(value['success']);self.assertEqual(len(seen),32)
+        self.assertEqual(value['firstMatchedIndex'],1);self.assertEqual(value['firstTargetStartedSequence'],1)
+        self.assertIs(record['nativeViewObservations'][0],value)
+        file=sorted(process.opengeul_evidence_output.glob('*-native-menu-*.json'))[-1]
+        self.assertLessEqual(file.stat().st_size,m.CAP)
+        self.assertGreater(value['expandedViewBytes'],m.CAP)
+        self.assertTrue(json.loads(file.read_bytes())==value)
+        self.assertTrue([row['state'] for row in m.source_view_samples(value)]==seen)
 
     def test_selected_view_compares_on_its_own_provider_handle_and_deadline(self):
         import native_menu_source_selection as selected

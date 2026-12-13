@@ -118,7 +118,8 @@ class SourceQualifiedMenuArchiveTests(unittest.TestCase):
             focus=context.probe.native_focus
             context.probe.native_focus=lambda thread:dict(focus(thread),
                 captureHwnd=99 if context.boundary.native.opened else 0)
-        action=context.run(operation,origin['gesture'])
+        import owned_native_menu as menu
+        action=menu.source_core_action(context.run(operation,origin['gesture']))
         action=legacy.remap_action(action,row)
         action['sourceMenu']=copy.deepcopy(origin['sourceMenu'])
         # Synthetic archive cases renumber the fixture's original HWNDs. Keep
@@ -128,6 +129,8 @@ class SourceQualifiedMenuArchiveTests(unittest.TestCase):
                 raw=node['providerLocalProof']['globalPoint']
                 self.assertGreaterEqual(raw['nativeHwndRaw'],0)
                 raw['nativeHwndRaw']=raw['nativeHwnd']
+        if operation=='core-commands':
+            action=menu._core_for_storage(action)
         row['nativeMenuActions'][ledger_index]=copy.deepcopy(action)
         if operation=='save':row['baseSaveMenuAction']=copy.deepcopy(action)
         else:
@@ -171,6 +174,14 @@ class SourceQualifiedMenuArchiveTests(unittest.TestCase):
             for action in legacy.implementation()._nodes(row):
                 if type(action) is not dict or action.get('kind')!='owned-native-menu-action':continue
                 self.stamp_synthetic_source_action(action,legacy.source_selection)
+            if row['module']=='calc':
+                # The trigger above already has the Exit scope. Stamp the three
+                # shell snapshots with the distinct Cancel scope exactly once.
+                cancel=row['nativeExitCancelAction']
+                trigger=cancel.pop('nativeMenuTrigger')
+                self.stamp_synthetic_source_action(cancel,legacy.source_selection)
+                cancel['nativeMenuTrigger']=trigger
+                row['nativeMenuPromptCancels']=[copy.deepcopy(cancel)]
             if row['module'] in VIEW_MODULES:
                 view=row['nativeViewRoundtrip']
                 for field in ('observations','fullscreenActions'):
@@ -187,7 +198,24 @@ class SourceQualifiedMenuArchiveTests(unittest.TestCase):
                         item['startedAt']=origin['startedAt']+offset
                         item['deadline']=item['startedAt']+5
                         item['finishedAt']=item['startedAt']+(3 if field=='observations' else .05)
-                        if field=='fullscreenActions':item['nativeMenuOrigin']=copy.deepcopy(origin)
+                        if field=='observations':
+                            from test_native_menu_smoke import status_sample
+                            item['samples']=[]
+                            for n in (0,1):
+                                sample=status_sample(item['startedAt']+n*3,index+n,index+n,
+                                    preview=item['preview'],menu_visible=item['menuVisible'])
+                                sample['state'].update(binding=item['binding'],editor={},peerRoot={},documentRoot={},
+                                    nativeReady=1,shellMenuCount=0,previewIndicator={} if item['preview'] else None)
+                                item['samples'].append(sample)
+                        if field=='fullscreenActions':
+                            from owned_fullscreen import _events
+                            item.update(schemaVersion=1,nativeMenuOrigin=copy.deepcopy(origin),
+                                nativeArchiveGeneration=copy.deepcopy(row['nativeArchiveGeneration']),
+                                documentHwnd=row['windowHwnd'],shellPid=row['shellPid'],events=_events(),
+                                inputCallAttempts=1,requestedInputs=6,insertedInputs=6,
+                                inputVerified=True,deliveryProved=False,cleanupErrors=[],
+                                engineHandleReleased=True,providerClientReleased=True,
+                                dpiScope=dict(previousContext=1,verified=True,restored=True))
                 # The producer appends the same receipts to both lists before JSON serialization.
                 row['nativeViewObservations']=list(view['observations'])
                 row['nativeFullscreenActions']=list(view['fullscreenActions'])
@@ -198,6 +226,34 @@ class SourceQualifiedMenuArchiveTests(unittest.TestCase):
         verify=getattr(legacy.implementation(),'verify_source_qualified_native_menu_archive_completeness',None)
         self.assertTrue(callable(verify),'Separate actual-Gate source archive entry is missing')
         return verify(legacy.root,legacy.suite,admission=admission)
+
+    def test_source_calc_cancel_requires_its_own_live_handle_focus_and_exit_slot(self):
+        legacy,admission=self.fixture()
+        row=legacy.report['tests'][1]
+        # Repeated synthetic observation data forces the real packed Exit form.
+        from owned_native_menu import _core_for_storage
+        exit_action=row['nativeMenuActions'][-2]
+        for sample in exit_action['pointers'][0]['snapshots']:
+            sample['syntheticRepeatedField']='x'*33000
+        exit_action=row['nativeMenuActions'][-2]=_core_for_storage(exit_action)
+        self.assertIn('fileColumns',exit_action)
+        cancel=row['nativeExitCancelAction']
+        cancel['nativeMenuTrigger']=copy.deepcopy(exit_action)
+        row['nativeMenuPromptCancels']=[copy.deepcopy(cancel)]
+        legacy.save_report()
+        self.assertTrue(self.verify(legacy,admission)['success'])
+        for name in ('generation','source','focus','uses','other-action','stale-unpacked'):
+            with self.subTest(name=name):
+                bad=copy.deepcopy(cancel)
+                if name=='generation':bad['sourceMenu']['generation']['engineHandleValue']+=1
+                elif name=='source':del bad['sourceMenu']
+                elif name=='focus':bad['snapshots'][1]['sourceFocus']['scope']['startedAt']-=1
+                elif name=='uses':bad['pointUses']=[{}]
+                elif name=='other-action':bad['nativeMenuTrigger']=copy.deepcopy(row['nativeMenuActions'][0])
+                else:bad['nativeMenuTrigger']['fileColumns']['sha256']='0'*64
+                row.update(nativeMenuPromptCancels=[copy.deepcopy(bad)],nativeExitCancelAction=bad)
+                legacy.save_report()
+                with self.assertRaises(ValueError):self.verify(legacy,admission)
 
     def test_source_entry_rejects_saved_summary_or_boolean_authority_before_report_read(self):
         legacy=NativeMenuArchiveCompletenessTests(methodName='runTest')
@@ -405,7 +461,9 @@ class SourceQualifiedMenuArchiveTests(unittest.TestCase):
         preview=self.local_action(legacy,admission,row_index=0,ledger_index=5,operation='printPreview')
         self.assertIn('providerLocalResult',preview['uiaInterop'])
         action=self.local_action(legacy,admission,row_index=0,ledger_index=6,operation='core-commands')
-        proof=action['coreSnapshots']['home']['targetPointProof']['providerLocalProof']
+        from owned_native_menu import source_core_action
+        self.assertIn('coreColumns',action)
+        proof=source_core_action(action)['coreSnapshots']['home']['targetPointProof']['providerLocalProof']
         self.assertEqual(action['uiaInterop']['providerLocalResult'],proof['provider'])
         view=legacy.report['tests'][0]['nativeViewRoundtrip']
         self.assertEqual(view['coreCommands'][0],action)
@@ -413,6 +471,52 @@ class SourceQualifiedMenuArchiveTests(unittest.TestCase):
             self.assertEqual(item['originIndex'],6)
             self.assertEqual(item['nativeMenuOrigin'],action)
         self.assertTrue(self.verify(legacy,admission)['success'])
+
+    def test_source_fullscreen_header_alone_cannot_prove_input_even_with_matching_journals(self):
+        legacy,admission=self.fixture()
+        row=legacy.report['tests'][0]
+        toggles=row['nativeViewRoundtrip']['fullscreenActions']
+        for key in ('inputCallAttempts','requestedInputs','insertedInputs','events','nativeArchiveGeneration'):
+            del toggles[0][key]
+        row['nativeFullscreenActions']=copy.deepcopy(toggles)
+        legacy.save_report()
+        with self.assertRaises(ValueError):self.verify(legacy,admission)
+
+    def test_source_fullscreen_replays_both_toggles_and_exact_generation_in_matching_journals(self):
+        legacy,admission=self.fixture()
+        verify=legacy.implementation()._source_view_receipts_v4
+        for row in legacy.report['tests'][:2]:
+            verify(row,admission)
+            for index,item in enumerate(row['nativeViewRoundtrip']['fullscreenActions']):
+                with self.subTest(module=row['module'],index=index), patch.dict(item,insertedInputs=5):
+                    journal=copy.deepcopy(row['nativeViewRoundtrip']['fullscreenActions'])
+                    with self.assertRaises(ValueError):verify(dict(row,nativeFullscreenActions=journal),admission)
+
+    def test_fullscreen_input_replays_real_producer_over_synthetic_native_boundary(self):
+        from test_owned_fullscreen import FullscreenTests
+        helper=FullscreenTests(methodName='runTest')
+        self.addCleanup(helper.doCleanups)
+        fixture=helper.fixture()
+        generation=fixture[3]['nativeArchiveGeneration']
+        item=json.loads(json.dumps(helper.run_toggle(fixture)))
+        verify=NativeMenuArchiveCompletenessTests(methodName='runTest').implementation()._source_fullscreen_input
+        verify(item,generation)
+        mutations=(dict(inputCallAttempts=True),dict(inputCallAttempts=0),dict(requestedInputs=6.0),
+            dict(insertedInputs=5),dict(insertedInputs=6.0),dict(events=item['events'][::-1]),
+            dict(events=[dict(item['events'][0],vk=False),*item['events'][1:]]),
+            dict(inputVerified=1),dict(deliveryProved=True),dict(ownedKeyUp={}),dict(failureType='synthetic'),
+            dict(engineHandleReleased=False),dict(providerClientReleased=False),dict(cleanupErrors=['failure']),
+            dict(dpiScope=dict(item['dpiScope'],restored=False)),dict(documentHwnd=item['binding']['parent']),
+            dict(shellPid=generation['pid']),dict(nativeArchiveGeneration=dict(generation,pid=item['shellPid'])),
+            dict(nativeArchiveGeneration=dict(generation,creationTime=float(generation['creationTime']))),
+            dict(nativeArchiveGeneration=dict(generation,creationTime=generation['creationTime']+1)),
+            dict(nativeArchiveGeneration=dict(generation,image='wrong.exe')),
+            dict(nativeArchiveGeneration=dict(generation,extra=1)))
+        for change in mutations:
+            with self.subTest(field=next(iter(change))),self.assertRaises(ValueError):
+                verify(dict(item,**change),generation)
+        changed=dict(generation,creationTime=generation['creationTime']+1)
+        with self.assertRaises(ValueError):verify(dict(item,nativeArchiveGeneration=changed),changed)
 
     def test_fullscreen_rejects_stale_preview_even_with_matching_origin_copies(self):
         legacy,admission=self.fixture()
@@ -439,6 +543,27 @@ class SourceQualifiedMenuArchiveTests(unittest.TestCase):
                     with self.subTest(module=row['module'],field=field,index=index,mutation=name), \
                             patch.dict(item,change),self.assertRaises(ValueError):
                         verify(row,admission)
+
+    def test_source_preview_resolves_bounded_first_state_references_before_acceptance(self):
+        import owned_native_menu as menu
+        legacy,admission=self.fixture()
+        verify=legacy.implementation()._source_view_receipts_v4
+        for row in legacy.report['tests'][:2]:
+            item=row['nativeViewRoundtrip']['observations'][0]
+            first,last=item['samples']
+            first['state']['previewIndicator']=last['state']['previewIndicator']=dict(
+                ancestry=[dict(runtimeId=list(range(64)),runtimeObservation=dict(elementTypeCodes=[1]*64))
+                          for _ in range(15)])
+            item['samples']=[dict(first,observedAt=item['startedAt']+i/10) for i in range(30)]+[last]
+            item.update(menu._view_for_storage(item))
+            row['nativeViewObservations'][0]=json.loads(json.dumps(item,sort_keys=True))
+            verify(row,admission)
+            for which in ('view','journal','both'):
+                changed=copy.deepcopy(row)
+                altered=(changed['nativeViewObservations'] if which=='journal' else changed['nativeViewRoundtrip']['observations'])[0]
+                altered['samples'][0]['state']['nativeReady']=1.0
+                if which=='both':changed['nativeViewObservations'][0]=copy.deepcopy(altered)
+                with self.assertRaises(ValueError):verify(changed,admission)
 
     def test_source_view_requires_exact_top_level_receipts_for_both_modules(self):
         legacy,admission=self.fixture()
@@ -610,10 +735,39 @@ class NativeMenuArchiveCompletenessTests(unittest.TestCase):
         probe.engine['image']=str(self.suite/'Office/program/soffice.bin')
         run=menu.inspect_native_menu if gesture else menu.click_native_menu_action
         action=run(api,process,11,record,command,probe=probe,clock=clock)
+        if command=='exit' and row['module']=='calc':
+            self.attach_cancel(row,api,process,record,clock,action)
         action=self.remap_action(action,row)
         menu.require_native_menu_action(action,row['shellPid'],row['windowHwnd'],command)
         row['nativeMenuActions'].append(copy.deepcopy(action))
         return action
+
+    def attach_cancel(self,row,api,process,record,clock,action):
+        from test_owned_menu_cancel import PromptProbe,CAPTION
+        from test_suite_window_activation import NativeActivationBoundary
+        from owned_control_actions import NativeControlProbe
+        from owned_menu_cancel import cancel_native_menu_prompt
+        clock.now+=.1
+        prompt=PromptProbe(action,clock)
+        native=NativeActivationBoundary()
+        native.setUp()
+        native.configure_native(process)
+        native.probe.clock, native.probe.deadline=clock,prompt.deadline
+        prompt.enter_dpi,prompt.restore_dpi=native.probe.enter_dpi,native.probe.restore_dpi
+        prompt.move,prompt.click=native.probe.move,native.probe.click
+        # Exercise the actual readback and post-click transition against a
+        # synthetic Win32 boundary. Only the original document remains alive.
+        prompt.user=native.user
+        prompt.user.IsWindow.action=lambda hwnd:int(hwnd==11)
+        prompt._call=native.probe._call
+        prompt._window=lambda hwnd:dict(action['pointers'][0]['snapshots'][0]['document'])
+        prompt.transition_snapshot=NativeControlProbe.transition_snapshot.__get__(prompt)
+        value=cancel_native_menu_prompt(api,process,11,record,44,CAPTION,probe=prompt,clock=clock)
+        value=self.remap_action(value,row)
+        value['originIndex']=len(row['nativeMenuActions'])
+        for sample in value['snapshots']:sample['dialog']['ownerHwnd']=row['windowHwnd']
+        row['nativeExitCancelAction']=value
+        row['nativeMenuPromptCancels']=[copy.deepcopy(value)]
 
     def remap_action(self,action,row):
         old_root=str(Path(action['originalProcess']['image']).parent)
@@ -990,6 +1144,48 @@ class NativeMenuArchiveCompletenessTests(unittest.TestCase):
                 row['nativeMenuActions'][-2:]=[copy.deepcopy(early),copy.deepcopy(late)]
                 if module=='writer':row['nativeHwpLauncher']['menuAction']=copy.deepcopy(late)
                 else:row['baseSaveMenuAction']=copy.deepcopy(late)
+                self.save_report()
+                with self.assertRaises(ValueError):self.verify()
+
+    def test_calc_exit_needs_exactly_one_cancel_before_post_cancel_menu(self):
+        row=self.report['tests'][1]
+        original=copy.deepcopy(row)
+        for key in ('nativeMenuPromptCancels','nativeExitCancelAction','nativeExitCancelVerified'):
+            with self.subTest(key=key):
+                self.report['tests'][1]=changed=copy.deepcopy(original)
+                del changed[key]
+                self.save_report()
+                with self.assertRaises(ValueError):self.verify()
+        self.report['tests'][1]=row
+        row['nativeMenuPromptCancels'].append(copy.deepcopy(row['nativeExitCancelAction']))
+        self.save_report()
+        with self.assertRaises(ValueError):self.verify()
+        row['nativeMenuPromptCancels'].pop()
+        row['nativeMenuPromptCancels'][0]['after']['originalDocumentAlive']=False
+        self.save_report()
+        with self.assertRaises(ValueError):self.verify()
+
+    def test_matching_cancel_copies_cannot_hide_changed_identity_input_or_transition(self):
+        row=self.report['tests'][1]
+        cancel=row['nativeExitCancelAction']
+        for path,value in (
+                (('originIndex',),0), (('shellPid',),42), (('binding','child'),99),
+                (('originalEngine','creationTime'),123), (('originalProcess','handleValue'),9),
+                (('startedAt',),1.), (('finishedAt',),row['nativeMenuActions'][-1]['startedAt']+1),
+                (('snapshots',0,'promptSchemaVerified'),False), (('snapshots',1,'dialog','ownerHwnd'),123),
+                (('snapshots',2,'control','runtimeId'),[987]), (('hits',0,'uiaMatches'),False),
+                (('hits',1,'rootHwnd'),1), (('pointerReadback',),[0,0]),
+                (('inputCallAttempts',),True), (('insertedInputs',),1), (('inputStartedAt',),0),
+                (('engineHandleReleased',),False), (('providerClientReleased',),False),
+                (('after','originalDocumentAlive'),False), (('after','originalDialogAlive'),True),
+                (('after','lastOriginalProcess','creationTime'),33),
+                (('after','lastOriginalDocument','threadId'),123)):
+            with self.subTest(path=path):
+                bad=copy.deepcopy(cancel)
+                target=bad
+                for part in path[:-1]:target=target[part]
+                target[path[-1]]=value
+                row.update(nativeMenuPromptCancels=[copy.deepcopy(bad)],nativeExitCancelAction=bad)
                 self.save_report()
                 with self.assertRaises(ValueError):self.verify()
 

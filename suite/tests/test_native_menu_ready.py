@@ -29,6 +29,15 @@ class User:
         self.visible=True;self.enabled=True;self.iconic=False;self.foreground=11
         self.active=11;self.capture=0;self.menu=0;self.flags=0;self.on_hint=None
         self.reads=0
+        self.client_queries=[];self.on_rect=None
+        def get_client_rect(hwnd,pointer):
+            self.client_queries.append((self.reads,hwnd))
+            pointer._obj.right,pointer._obj.bottom={55:(1320,900),56:(0,164634)}[hwnd]
+            return 1 if self.on_rect is None else self.on_rect(hwnd)
+        self.get_client_rect=get_client_rect
+    def __getitem__(self,name):
+        if name!='GetClientRect':raise AssertionError('Unexpected native observation')
+        return self.get_client_rect
     def IsWindow(self,hwnd):return hwnd in self.pids
     def IsWindowVisible(self,hwnd):return self.visible
     def IsWindowEnabled(self,hwnd):return self.enabled
@@ -85,6 +94,60 @@ class NativeMenuReadyTests(unittest.TestCase):
         self.assertEqual(result['completed'],1);self.assertEqual(result['samples'],2)
         self.assertEqual(result['first']['readyHint'],0);self.assertEqual(result['last']['readyHint'],1)
         self.assertEqual(self.clock.pauses,[.05]);self.assertEqual(result['acceptanceEligible'],0)
+    def test_ready_client_sizes_are_one_numeric_pair_not_a_layout_gate(self):
+        from suite_window_activation import Rect
+        self.await_ready()
+        result=self.record['nativeMenuReadiness']
+        self.assertEqual(self.user.client_queries,[(2,55),(2,56)])
+        self.assertEqual(self.user.get_client_rect.argtypes,(ctypes.c_void_p,ctypes.POINTER(Rect)))
+        self.assertIs(self.user.get_client_rect.restype,ctypes.c_int32)
+        self.assertEqual(ctypes.sizeof(Rect),16)
+        self.assertEqual(result['clientSizes'],dict(diagnosticOnly=1,authority=0,acceptanceEligible=0,
+            complete=1,panelWidth=1320,panelHeight=900,childWidth=0,childHeight=164634))
+        self.assertEqual((result['completed'],result['samples'],result['ownershipChecks']),(1,2,4))
+        self.assertEqual(self.clock.pauses,[.05])
+        self.assertNotIn('nativeMenuVerified',self.record)
+
+    def test_failed_client_size_read_never_invents_zero_or_a_partial_sample(self):
+        for error in ('panel','child','exception'):
+            with self.subTest(error=error):
+                self.setUp();self.user.hints=[1]
+                def read(hwnd):
+                    if hwnd==56 and error=='exception':raise OSError('synthetic unretained detail')
+                    return int(hwnd!=(55 if error=='panel' else 56))
+                self.user.on_rect=read
+                self.await_ready();result=self.record['nativeMenuReadiness']
+                self.assertEqual(result['clientSizes'],dict(diagnosticOnly=1,authority=0,acceptanceEligible=0,complete=0))
+                self.assertEqual((result['completed'],result['samples'],result['ownershipChecks']),(1,1,2))
+                self.assertEqual(self.user.client_queries,[(1,55)] if error=='panel' else [(1,55),(1,56)])
+
+    def test_client_size_reads_never_publish_on_identity_loss_or_expiry(self):
+        for change in ('parent','generation','deadline'):
+            with self.subTest(change=change):
+                self.setUp();self.user.hints=[1]
+                def read(hwnd):
+                    if change=='deadline':self.clock.value=self.deadline
+                    elif hwnd==56 and change=='parent':self.user.parents[56]=11
+                    elif hwnd==56:self.probe.engine['creationTime']=31
+                    return 1
+                self.user.on_rect=read
+                with self.assertRaises(AssertionError):self.await_ready()
+                result=self.record['nativeMenuReadiness']
+                self.assertNotIn('clientSizes',result)
+                self.assertEqual(result['completed'],0)
+                self.assertEqual(self.user.client_queries,[(1,55)] if change=='deadline' else [(1,55),(1,56)])
+
+    def test_late_finalization_discards_the_client_pair(self):
+        self.user.hints=[1]
+        def clock():
+            if self.record.get('nativeMenuReadiness',{}).get('completed'):return self.deadline
+            return self.clock()
+        with self.assertRaisesRegex(AssertionError,'finalization'):
+            self.method(self.record,self.deadline,probe=self.probe,clock=clock,pause=self.clock.pause)
+        result=self.record['nativeMenuReadiness']
+        self.assertEqual((result['completed'],result['stageCode']),(0,5))
+        self.assertNotIn('clientSizes',result)
+
     def test_ready_hint_is_not_editor_focus_or_native_menu_success(self):
         self.user.hints=[1];self.await_ready()
         self.assertFalse(self.record.get('nativeMenuVerified',False))
@@ -141,6 +204,7 @@ class NativeMenuReadyTests(unittest.TestCase):
         self.clock.pause=lambda seconds:None
         with self.assertRaises(AssertionError):self.await_ready()
         self.assertEqual(self.record['nativeMenuReadiness']['samples'],3001)
+        self.assertEqual(self.user.client_queries,[])
         self.assertEqual(self.record['nativeMenuReadiness']['stageCode'],6)
     def test_foreign_foreground_disabled_modal_capture_and_menu_are_not_waited_away(self):
         for change,value in (('foreground',99),('enabled',False),('active',99),('capture',99),('menu',99),('flags',4)):

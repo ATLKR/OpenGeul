@@ -736,6 +736,22 @@ class WindowsSession:
                     assert int(gui.hwndActive or 0)==self.hwnd
                     assert not (int(gui.flags)&0x1e) and not gui.hwndCapture and not gui.hwndMenuOwner
                 budget();result['ownershipChecks']+=1
+            def client_sizes():
+                # A single sequential observation in the caller's DPI context.
+                # No physical-layout claim, readiness decision or extra wait.
+                from suite_window_activation import Rect
+                value=dict(diagnosticOnly=1,authority=0,acceptanceEligible=0,complete=0)
+                try:
+                    query=probe.user['GetClientRect']  # private ctypes function pointer
+                    query.argtypes=(ctypes.c_void_p,ctypes.POINTER(Rect))
+                    query.restype=ctypes.c_int32
+                    panel,child=Rect(),Rect()
+                    for hwnd,box in ((original[5],panel),(original[6],child)):
+                        if not probe._call(query,hwnd,ctypes.byref(box)) or box.left or box.top:return value
+                    value.update(complete=1,panelWidth=panel.right,panelHeight=panel.bottom,
+                        childWidth=child.right,childHeight=child.bottom)
+                except (AttributeError,OSError,ctypes.ArgumentError):pass
+                return value
             while True:
                 budget()
                 if result['samples']>=3001:
@@ -749,15 +765,17 @@ class WindowsSession:
                 result['samples']+=1
                 if not result['first']:result['first']=dict(row)
                 result['last']=dict(row)
+                if hint==1:sizes=client_sizes()
                 owned();budget()
                 if hint==1:
-                    result.update(completed=1,stageCode=4)
+                    result.update(completed=1,stageCode=4,clientSizes=sizes)
                     return
                 pause(min(.05,max(0,deadline-clock())))
         finally:
             result['elapsedMs']=max(0,int((clock()-started)*1000))
             if type(deadline) in (int,float) and math.isfinite(deadline) and clock()>=deadline:
                 complete=result['completed'];result.update(completed=0,stageCode=5)
+                result.pop('clientSizes',None)
                 if complete:raise AssertionError('Native readiness finalization exceeded startup deadline')
 
     def _observe_open_focus(self, record, phase):
@@ -864,7 +882,7 @@ class WindowsSession:
     def view_roundtrip(self, record):
         """Keep the original blank document through measured native view changes."""
         from owned_fullscreen import toggle_native_fullscreen
-        from owned_native_menu import decode_status_sequence
+        from owned_native_menu import decode_status_sequence, source_view_samples
         assert self.module in VIEW_MODULES
         self._owned_blank()
         assert self.ready() is True
@@ -920,7 +938,7 @@ class WindowsSession:
             assert previous_observation_finish is None or receipt['startedAt'] >= previous_observation_finish
             first = first_started = last_at = None
             sequence = previous_status
-            for sample in receipt['samples']:
+            for sample in source_view_samples(receipt):
                 assert type(sample) is dict and type(sample.get('state')) is dict
                 state, at = sample['state'], sample.get('observedAt')
                 assert type(at) in (int,float) and math.isfinite(at)

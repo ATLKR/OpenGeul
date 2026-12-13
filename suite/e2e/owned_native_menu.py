@@ -6,6 +6,7 @@ not retained. Native insertion counts never prove command delivery or storage.
 from __future__ import annotations
 import copy
 import ctypes as C
+import hashlib
 import json
 import math
 import os
@@ -1014,15 +1015,171 @@ def _editor_numbers(snapshot):
         foreground=fields(snapshot.get('foreground'),window),attachment=attachment,editor=state)
 
 
+def _menu_bytes(value):
+    return json.dumps(value,sort_keys=True,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode()
+
+
+def _core_column(rows,depth=0):
+    """Store a field once only if all seven readings have the same typed JSON."""
+    assert depth<=32
+    first=rows[0]
+    if all(row==first for row in rows):
+        original=_menu_bytes(first)
+        if all(_menu_bytes(row)==original for row in rows[1:]):
+            return [0,first]
+    if all(type(row) is dict for row in rows):
+        fields=set(first).intersection(*(row.keys() for row in rows[1:]))
+        return [1,[[k,_core_column([row[k] for row in rows],depth+1)] for k in sorted(fields)],
+            [{k:v for k,v in row.items() if k not in fields} for row in rows]]
+    if all(type(row) is list for row in rows) and all(len(row)==len(first) for row in rows):
+        return [2,[_core_column(list(column),depth+1) for column in zip(*rows)]]
+    return [3,rows]
+
+
+def _core_rows(column,depth=0):
+    # Every node has a fixed fanout of seven, no reference or variable repeat count.
+    assert depth<=32 and type(column) is list and len(column) in (2,3)
+    tag,field=column[:2]
+    assert type(tag) is int and tag in (0,1,2,3) and len(column)==(3 if tag==1 else 2)
+    if tag==0:return [field]*len(CORE_COMMANDS)
+    if tag==3:
+        assert type(field) is list and len(field)==len(CORE_COMMANDS)
+        return field
+    if tag==2:
+        assert type(field) is list and field
+        return [list(row) for row in zip(*(_core_rows(item,depth+1) for item in field))]
+    assert type(field) is list and type(column[2]) is list and len(column[2])==len(CORE_COMMANDS)
+    rows=[]
+    for extra in column[2]:
+        assert type(extra) is dict
+        rows.append(dict(extra))
+    for pair in field:
+        assert type(pair) is list and len(pair)==2
+        key,child=pair
+        assert type(key) is str and all(key not in row for row in rows)
+        for row,part in zip(rows,_core_rows(child,depth+1)):row[key]=part
+    return rows
+
+
+def _core_record(snapshots,escape):
+    import hashlib
+    assert type(snapshots) is dict and set(snapshots)==set(CORE_COMMANDS)
+    rows=[snapshots[key] for key in CORE_COMMANDS]
+    assert all(type(row) is dict and len(_menu_bytes(row))<=CAP for row in rows)
+    digest=hashlib.sha256(_menu_bytes([snapshots,escape])).hexdigest()
+    return dict(version=1,data=_core_column(rows),sha256=digest)
+
+
+def _file_samples(value):
+    pointers=value['pointers']
+    assert type(pointers) is list and pointers and pointers[0]['target']=='file'
+    samples=pointers[0]['snapshots']
+    assert type(samples) is list and len(samples)==3 and all(type(row) is dict for row in samples)
+    return samples
+
+
+def _file_record(files):
+    # File has already been clicked. Share a field only if all three reads
+    # independently produced the very same typed JSON.
+    shared=[k for k in sorted(files[0]) if all(k in row and
+        _menu_bytes(row[k])==_menu_bytes(files[0][k]) for row in files[1:])]
+    return dict(version=1,fields=shared,sha256=hashlib.sha256(_menu_bytes(files)).hexdigest())
+
+
+def _restore_file(value):
+    packed=value['fileColumns']
+    assert type(packed) is dict and set(packed)=={'version','fields','sha256'}
+    assert type(packed['version']) is int and packed['version']==1
+    first,*later=_file_samples(value);names=packed['fields']
+    assert type(names) is list and len(names)<=len(first)
+    assert all(type(k) is str and k in first for k in names) and names==sorted(set(names))
+    shared={k:first[k] for k in names}
+    assert all(not shared.keys() & row.keys() for row in later)
+    files=[first]+[dict(row,**shared) for row in later]
+    assert _menu_bytes(_file_record(files))==_menu_bytes(packed)
+    opener,*rest=value['pointers']
+    result=dict(value,pointers=[dict(opener,snapshots=json.loads(_menu_bytes(files))),*rest])
+    del result['fileColumns']
+    return result
+
+
+def source_core_action(value):
+    """Restore a detached, independently validated tree. Never supply input from this copy."""
+    if 'coreColumns' not in value and 'fileColumns' not in value:return value
+    assert len(_menu_bytes(value))+1<=CAP and value['kind']=='owned-native-menu-action'
+    version=value['sourceMenu']['pointProfileVersion']
+    assert type(version) is int and version==4
+    if 'fileColumns' in value:value=_restore_file(value)
+    if 'coreColumns' not in value:
+        assert value['gesture'] is False and value['command'] in COMMANDS
+        assert len(value['pointers'])>=2 and 'coreSnapshots' not in value
+        return value
+    assert value['command']=='core-commands'
+    assert value['gesture'] is True and value['coreCommands']==list(CORE_COMMANDS)
+    assert value['coreCommandsVerified'] is True and 'coreSnapshots' not in value
+    observation=value['menuObservation']
+    assert type(observation) is dict and set(observation)=={'stageCode','targetCode'}
+    assert type(observation['stageCode']) is int and observation['stageCode']==23
+    assert type(observation['targetCode']) is int and observation['targetCode']==tuple(LABELS).index('save')+1
+    assert type(value['keys']) is list and len(value['keys'])==1
+    assert value['keys'][0]['shortcut']=='ESCAPE'
+    escape=value['keys'][0]['before']
+    packed=value['coreColumns']
+    assert type(packed) is dict and set(packed)=={'version','data','sha256'}
+    assert type(packed['version']) is int and packed['version']==1
+    rows=_core_rows(packed['data'])
+    snapshots=dict(zip(CORE_COMMANDS,rows,strict=True))
+    assert _menu_bytes(_core_record(snapshots,escape))==_menu_bytes(packed)
+    result=dict(value,coreSnapshots=json.loads(_menu_bytes(snapshots)),
+        menuObservation=dict(value['menuObservation'],snapshot=copy.deepcopy(escape)))
+    del result['coreColumns']
+    return result
+
+
+def _core_for_storage(value):
+    if ('sourceMenu' not in value or 'fileColumns' in value or
+            value.get('kind')!='owned-native-menu-action'):return value
+    core=value.get('command')=='core-commands'
+    if core:
+        if 'coreSnapshots' not in value or not value.get('keys'):return value
+        if len(_menu_bytes(value))<=3*CAP//4:return value  # reserve room for enclosing fullscreen record
+    else:
+        if (value.get('gesture') is not False or value.get('command') not in COMMANDS or
+                len(value['pointers'])<2):return value
+        # Calc retains the completed Exit receipt inside its owned Cancel proof.
+        reserve=value['command']=='exit' and value.get('success') is True
+        if len(_menu_bytes(value))+1<=(3*CAP//4 if reserve else CAP):return value
+    # Keep all live target items by identity, including the item still awaiting
+    # its final hit and input. Replace only the completed File opener on disk.
+    files=_file_samples(value);packed=_file_record(files)
+    stored=[files[0]]+[{k:v for k,v in row.items() if k not in packed['fields']} for row in files[1:]]
+    opener,*rest=value['pointers']
+    candidate=dict(value,fileColumns=packed,pointers=[dict(opener,snapshots=stored),*rest])
+    if core:
+        observed=value['menuObservation']['snapshot']
+        assert _menu_bytes(observed)==_menu_bytes(value['keys'][0]['before'])
+        candidate.update(coreColumns=_core_record(value['coreSnapshots'],observed),
+            menuObservation=dict(value['menuObservation']))
+        del candidate['coreSnapshots'],candidate['menuObservation']['snapshot']
+    assert _menu_bytes(source_core_action(candidate))==_menu_bytes(value)
+    return candidate
+
+
 def retain_native_menu_receipt(process,value):
-    raw=(json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(',',':'))+'\n').encode()
+    stored=_view_for_storage(_core_for_storage(value))
+    raw=(json.dumps(stored,ensure_ascii=False,allow_nan=False,separators=(',',':'))+'\n').encode()
     assert len(raw)<=CAP, 'Native menu receipt exceeded finite bound'
     output=Path(process.opengeul_evidence_output);assert output.is_absolute() and output.is_dir()
     assert all(not part.is_symlink() and not getattr(part,'is_junction',lambda:False)() for part in (output,*output.parents))
     name=process.opengeul_evidence_case;assert re.fullmatch('[A-Za-z0-9_-]{1,100}',name)
     seq=getattr(process,'opengeul_native_menu_sequence',0);assert type(seq) is int and 0<=seq<128
     process.opengeul_native_menu_sequence=seq+1
-    with (output/(name+'-native-menu-'+format(seq,'03d')+'.json')).open('xb') as stream:stream.write(raw)
+    with (output/(name+'-native-menu-'+format(seq,'03d')+'.json')).open('xb') as stream:
+        written=stream.write(raw)
+        assert written==len(raw)
+    if stored is not value:
+        if 'coreColumns' in stored:del value['coreSnapshots']
+        value.update(stored)
 
 
 def _run(api,process,document,record,operation,*,gesture=False,probe=None,clock=time.monotonic,seconds=5):
@@ -1311,7 +1468,15 @@ def inspect_native_menu(api,process,document,record,gesture,**options):
 
 def _require_native_menu_action_record(value,shell_pid,document,command=None,*,source_admission=None):
     assert type(value) is dict
-    assert len(json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode())<=CAP
+    try:raw=json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode()
+    except ValueError:raise AssertionError('Native menu action is not valid finite JSON') from None
+    assert len(raw)<=CAP
+    if source_admission is not None:
+        if 'coreColumns' in value or 'fileColumns' in value:
+            value=source_core_action(value)
+            _require_source_header(value,source_admission)
+        _require_source_focus_protocol(value,source_admission)
+    else:assert 'coreColumns' not in value and 'fileColumns' not in value
     assert value['kind']=='owned-native-menu-action' and value['schemaVersion']==1
     assert value['success'] is True and value['deliveryProved'] is False and value['shellPid']==shell_pid and value['documentHwnd']==document
     assert value['engineHandleReleased'] is True and value['dpiScope']['restored'] is True and not value['cleanupErrors']
@@ -1397,6 +1562,119 @@ def detached_native_menu_action(value):
     raw=json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(',',':'))
     assert len(raw.encode())<=CAP
     return json.loads(raw)
+
+
+_VIEW_REFS=('editor','peerRoot','documentRoot','previewIndicator','shellMenuClassification')
+_VIEW_PACKING={'firstMatchedIndex','firstMatchedFields','expandedViewBytes','expandedViewSha256'}
+_VIEW_FIELDS={'binding','editor','peerRoot','documentRoot','nativeReady','statusSequenceRaw',
+    'shellMenuCount','nativeMenuBarCount','previewIndicatorCount','previewIndicator'}
+
+
+def _successful_source_view(value):
+    source=value.get('sourceMenu')
+    return (value.get('kind')=='owned-native-view-observation' and value.get('success') is True
+        and type(source) is dict and type(source.get('pointProfileVersion')) is int
+        and source['pointProfileVersion']==4)
+
+
+def _view_anchor(value):
+    assert type(value['preview']) is type(value['menuVisible']) is bool
+    anchor=None
+    for i,sample in enumerate(value['samples']):
+        assert type(sample) is dict and set(sample)=={'observedAt','targetMatched','statusSequence','state'}
+        state=sample['state'];assert type(state) is dict
+        bars,count=state['nativeMenuBarCount'],state['previewIndicatorCount']
+        assert all(type(n) is int and n in (0,1) for n in (bars,count))
+        matched=bars==int(value['menuVisible']) and count==int(value['preview'])
+        assert sample['targetMatched'] is matched
+        if matched and anchor is None:anchor=i
+    assert anchor is not None and anchor<len(value['samples'])-1
+    return anchor
+
+
+def _view_pack(value):
+    """Reference only already observed, byte-identical fields after the first match."""
+    raw=_menu_bytes(value)
+    if len(raw)+1<=CAP:return value
+    samples=value['samples']
+    assert type(samples) is list and 2<=len(samples)<=64 and len(raw)+1<=len(samples)*CAP
+    anchor=_view_anchor(value)
+    rows=samples[:anchor+1];fields=[];seen={key:{} for key in _VIEW_REFS}
+    for i in range(anchor,len(samples)):
+        sample=samples[i];state=sample['state'];same=[]
+        for key in _VIEW_REFS:
+            if key not in state:continue
+            original=seen[key].setdefault(_menu_bytes(state[key]),i)
+            if original<i:same.append([key,original])
+        if i==anchor:continue
+        fields.append(same)
+        literal=dict(state)
+        for key,_ in same:del literal[key]
+        rows.append(dict(sample,state=literal))
+    return dict(value,samples=rows,firstMatchedIndex=anchor,firstMatchedFields=fields,
+        expandedViewBytes=len(raw)+1,expandedViewSha256=hashlib.sha256(raw).hexdigest())
+
+
+def source_view_samples(value):
+    """Resolve fixed direct references only. All status and target observations stay inline."""
+    samples=value['samples']
+    assert type(samples) is list and 2<=len(samples)<=64
+    packed=_VIEW_PACKING.intersection(value)
+    if not packed and 'sourceMenu' not in value:return samples
+    assert _successful_source_view(value)
+    encoded=_menu_bytes(value);assert len(encoded)+1<=CAP
+    pending=[v for k,v in value.items() if k not in _VIEW_PACKING]
+    while pending:
+        item=pending.pop()
+        if type(item) is dict:
+            assert not _VIEW_PACKING.intersection(item)
+            pending.extend(item.values())
+        elif type(item) is list:pending.extend(item)
+    anchor=_view_anchor(value)
+    if packed:
+        assert packed==_VIEW_PACKING
+        assert type(value['firstMatchedIndex']) is int and value['firstMatchedIndex']==anchor
+        fields=value['firstMatchedFields'];size=value['expandedViewBytes']
+        assert type(fields) is list and len(fields)==len(samples)-anchor-1
+        assert type(size) is int and CAP<size<=len(samples)*CAP
+    rows=[]
+    for i,sample in enumerate(samples):
+        state=sample['state']
+        if packed and i>anchor:
+            refs=fields[i-anchor-1]
+            assert type(refs) is list and len(refs)<=len(_VIEW_REFS)
+            state=dict(state)
+            for pair in refs:
+                assert type(pair) is list and len(pair)==2
+                key,index=pair
+                assert type(key) is str and key in _VIEW_REFS and key not in state
+                assert type(index) is int and anchor<=index<i
+                # Only the first identical literal can be used, never a restored row.
+                literal=samples[index]['state']
+                assert key in literal
+                state[key]=literal[key]
+        assert set(state) in (_VIEW_FIELDS,_VIEW_FIELDS|{'shellMenuClassification'})
+        indicator=state['previewIndicator']
+        assert (type(indicator) is dict if state['previewIndicatorCount'] else indicator is None)
+        rows.append(dict(sample,state=state))
+    if not packed:return samples
+    # At most one bounded receipt per expanded row, with no chained references.
+    # Re-encoding also checks the original byte count, digest and field choices.
+    raw={k:v for k,v in value.items() if k not in _VIEW_PACKING}
+    raw['samples']=rows
+    assert _menu_bytes(_view_pack(raw))==encoded
+    return json.loads(_menu_bytes(rows))
+
+
+def _view_for_storage(value):
+    if not _successful_source_view(value):return value
+    if _VIEW_PACKING.intersection(value):
+        source_view_samples(value)
+        return value
+    stored=_view_pack(value)
+    if stored is value:return value
+    assert _menu_bytes(source_view_samples(stored))==_menu_bytes(value['samples'])
+    return json.loads(_menu_bytes(stored))
 
 
 def observe_native_view(api,process,document,record,*,module,preview,menu_visible=True,
@@ -4271,12 +4549,11 @@ def _require_source_focus_protocol(value,admission):
 
 def require_source_qualified_native_menu_action(value,shell_pid,document,*,admission,command=None):
     _require_source_header(value,admission)
-    _require_source_focus_protocol(value,admission)
     # Only this public actual-object check supplies authority. The shared record
     # validator itself proves structural/history consistency, never source trust.
     result=_require_native_menu_action_record(value,shell_pid,document,command,source_admission=admission)
-    _require_source_point_uses(value,admission)
-    return result
+    _require_source_point_uses(result,admission)
+    return value
 
 
 def require_native_menu_action(value,shell_pid,document,command=None,*,source_admission=None):

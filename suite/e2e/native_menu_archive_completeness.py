@@ -121,7 +121,8 @@ def _source_authority(admission,suite):
 
 
 def _action_profiles_v4(action,admission):
-    from owned_native_menu import _require_provider_point_v4
+    from owned_native_menu import _require_provider_point_v4,source_core_action
+    action=source_core_action(action)
     digest=admission.admission_sha256
     words=tuple(int(digest[index:index+8],16) for index in range(0,64,8))
     points=[];snapshots=[];results=[]
@@ -201,6 +202,88 @@ def _action_profiles_v4(action,admission):
     else:_require(not results, 'A global-only source menu action retained a local worker packet')
 
 
+def _calc_exit_cancel(row,index,resumed,admission):
+    """Join the one physical Cancel between the exact Exit and resumed menu."""
+    import math
+    from owned_menu_cancel import _target
+    from owned_native_menu import CAP,_require_source_header,_require_source_focus_snapshot
+    _require(__debug__, 'Cancel replay requires active producer assertions')
+    value=row['nativeExitCancelAction']
+    journal=row['nativeMenuPromptCancels']
+    assert row['nativeExitCancelVerified'] is True
+    assert type(value) is dict and type(journal) is list and len(journal)==1
+    raw=_action_bytes(value)
+    assert len(raw)+1<=CAP and _action_bytes(journal[0])==raw
+    origin=row['nativeMenuActions'][index]
+    assert type(value['originIndex']) is int and value['originIndex']==index
+    assert _action_bytes(value['nativeMenuTrigger'])==_action_bytes(origin)
+    for key in ('binding','originalProcess','originalEngine','shellPid','documentHwnd'):
+        assert _action_bytes(value[key])==_action_bytes(origin[key])
+    assert value['kind']=='owned-shell-menu-cancel' and value['purpose']=='MENU_CANCEL'
+    assert value['caption']=='OpenGeul Calc' and value['cleanupErrors']==[]
+    assert all(value[key] is True for key in ('success','inputVerified','engineHandleReleased',
+        'providerClientReleased','clickCompleted','pointerSetReturned'))
+    assert not {'failureType','ownedButtonRelease'}.intersection(value)
+    dpi=value['dpiScope']
+    assert dpi['verified'] is dpi['restored'] is True
+    assert type(dpi['previousContext']) is int and dpi['previousContext']!=0
+    original._positive(value['engineHandleValue'])
+    shell=value['shellPid'];document=value['documentHwnd']
+    dialog=original._positive(value['dialogHwnd'])
+    assert dialog!=document
+    times=[value[k] for k in ('startedAt','inputStartedAt','inputFinishedAt','finishedAt','deadline')]
+    assert all(type(t) in (int,float) and math.isfinite(t) for t in times)
+    start,pressed,released,finish,deadline=times
+    assert origin['finishedAt']<=start<=pressed<=released<=finish<deadline<=start+5
+    assert finish<=resumed['startedAt'] and finish<origin['startedAt']+20
+    if admission is None:
+        assert 'sourceMenu' not in value and 'pointUses' not in value
+    else:
+        _require_source_header(value,admission)
+        assert value['pointUses']==[]
+    # Even a packed Exit retains its original first File snapshot intact.
+    doc=origin['pointers'][0]['snapshots'][0]['document']
+    samples,hits=value['snapshots'],value['hits']
+    assert type(samples) is list and len(samples)==3 and type(hits) is list and len(hits)==2
+    anchor=None
+    for sample in samples:
+        assert _action_bytes(sample['binding'])==_action_bytes(value['binding'])
+        if admission is None:assert 'sourceFocus' not in sample
+        else:
+            _require_source_focus_snapshot(sample,value,admission)
+            assert sample['sourceFocus']['branchCode']==0
+        target=_target(sample,value['binding'],shell,document,dialog,value['caption'],doc)
+        if anchor is None:anchor=target
+        assert target==anchor
+    left,top,right,bottom=anchor[3]
+    point=[(left+right)//2,(top+bottom)//2]
+    for key in ('chosenPhysicalPoint','pointerReadback','beforeClickCursorReadback'):
+        assert _action_bytes(value[key])==_action_bytes(point)
+    for hit in hits:
+        original._positive(hit['hitHwnd'])
+        assert original._positive(hit['pid'])==shell and original._positive(hit['rootHwnd'])==dialog
+        assert hit['withinControl'] is hit['uiaMatches'] is True and _action_bytes(hit['point'])==_action_bytes(point)
+    for key,n in (('schemaVersion',1),('pointerMoveAttempts',1),('inputCallAttempts',1),('requestedInputs',2),('insertedInputs',2)):
+        assert type(value[key]) is int and value[key]==n
+    assert value['inputCountBasis']=='SendInput return value'
+    assert type(value['swappedPrimary']) is bool and value['primaryButton']==('right' if value['swappedPrimary'] else 'left')
+    states=value['physicalButtonStateSamples']
+    assert type(states) is list and len(states)==5
+    for state,key in zip(states,(1,2,4,5,6)):
+        assert type(state['virtualKey']) is int and state['virtualKey']==key
+        assert type(state['rawState']) is int and not state['rawState']&0x8000
+    after=value['after']
+    assert after['accepted'] is after['originalDocumentAlive'] is True and after['originalDialogAlive'] is False
+    assert after['transition']=='original-owned-dialog-destroyed'
+    original._positive(after['dialogObservationCount'])
+    assert _action_bytes(after['lastOriginalProcess'])==_action_bytes(value['originalProcess'])
+    for key in ('hwnd','pid','rootHwnd','threadId'):
+        assert original._positive(after['lastOriginalDocument'][key])==doc[key]
+    if 'lastLiveDialog' in after:
+        for key in ('hwnd','pid','rootHwnd','threadId','ownerHwnd','className','title'):
+            assert _action_bytes(after['lastLiveDialog'][key])==_action_bytes(samples[0]['dialog'][key])
+
+
 def _menu_actions(row,shell,attachment,generation,suite,*,source_admission=None):
     from owned_native_menu import require_native_menu_action as require_action
     def require_native_menu_action(*args):
@@ -262,6 +345,9 @@ def _menu_actions(row,shell,attachment,generation,suite,*,source_admission=None)
             view=row['nativeViewRoundtrip']
             for action in view['previewActions']:slot(action,'printPreview',False)
             for action in view['coreCommands']:slot(action,'core-commands',True)
+        if module!='calc':
+            _require(not {'nativeMenuPromptCancels','nativeExitCancelAction','nativeExitCancelVerified'}.intersection(row),
+                'Unplanned native menu Cancel receipt')
         if module=='writer':
             slot(row['nativeHwpLauncher']['menuAction'],'new-hwp',False)
             finish_command('home')
@@ -270,7 +356,9 @@ def _menu_actions(row,shell,attachment,generation,suite,*,source_admission=None)
             wrapper=row.get('postExitCancelMenu')
             _require(type(wrapper) is dict and wrapper.get('gesture')=='open-escape'
                 and wrapper.get('success') is True, 'Original Calc cancel menu finish receipt is missing')
+            exit_index=previous_slot
             slot(wrapper.get('receipt'),'open-escape',True)
+            _calc_exit_cancel(row,exit_index,wrapper['receipt'],source_admission)
         elif module=='base':
             slot(row['baseSaveMenuAction'],'save',False)
             finish_command('exit')
@@ -283,7 +371,7 @@ def _menu_actions(row,shell,attachment,generation,suite,*,source_admission=None)
                 _require(_action_bytes(action) in members,
                     'Nested native action differs from the original flat ledger')
                 profiles(action)
-    except (AssertionError,KeyError,TypeError,OverflowError,RecursionError):
+    except (AssertionError,KeyError,IndexError,TypeError,OverflowError,RecursionError):
         raise ValueError('Original native menu action receipt is incomplete, foreign or changed') from None
 
 
@@ -333,9 +421,33 @@ def _view_case(row, module):
         for item in view['coreCommands']), 'Original native core command plan differs')
 
 
+def _source_fullscreen_input(item,generation):
+    # The two journals can agree on an incomplete toggle. Replay the producer's
+    # fixed insertion and cleanup contract without claiming keyboard delivery.
+    from owned_fullscreen import _events
+    _require(type(item.get('schemaVersion')) is int and item['schemaVersion']==1
+        and item.get('inputVerified') is True and item.get('deliveryProved') is False
+        and all(type(item.get(key)) is int and item[key]==count for key,count in
+            (('inputCallAttempts',1),('requestedInputs',6),('insertedInputs',6)))
+        and _action_bytes(item.get('events'))==_action_bytes(_events())
+        and 'ownedKeyUp' not in item and 'failureType' not in item,
+        'Source fullscreen requires one complete Ctrl+Shift+J insertion')
+    engine={key:item['originalEngine'][key] for key in ('pid','creationTime','image')}
+    _require(original._positive(item.get('documentHwnd'))==item['binding']['document']
+        and original._positive(item.get('shellPid'))==item['originalProcess']['pid']
+        and _action_bytes(item.get('nativeArchiveGeneration'))==_action_bytes(generation)==_action_bytes(engine),
+        'Source fullscreen differs from the original attachment or archive generation')
+    dpi=item.get('dpiScope')
+    _require(item.get('engineHandleReleased') is True and item.get('providerClientReleased') is True
+        and item.get('cleanupErrors')==[] and type(dpi) is dict
+        and type(dpi.get('previousContext')) is int and dpi['previousContext']!=0
+        and dpi.get('verified') is True and dpi.get('restored') is True,
+        'Source fullscreen cleanup did not complete')
+
+
 def _source_view_receipts_v4(row,admission):
     """Join already-produced direct view headers to the same flat menu plan."""
-    from owned_native_menu import _require_source_header,CAP
+    from owned_native_menu import _require_source_header,CAP,source_view_samples
     if row['module'] not in VIEW_MODULES:return
     view=row['nativeViewRoundtrip'];ledger=row['nativeMenuActions']
     try:
@@ -360,9 +472,13 @@ def _source_view_receipts_v4(row,admission):
                 origin=ledger[wanted]
                 _require(all(item[key]==origin[key] for key in ('binding','originalProcess','originalEngine')),
                     'Source view receipt belongs to another original generation')
+                if field=='observations':
+                    source_view_samples(item)
+                    source_view_samples(originals[index])
                 if field=='fullscreenActions':
                     _require(_action_bytes(item['nativeMenuOrigin'])==_action_bytes(origin),
                         'Source fullscreen origin differs from the original flat ledger')
+                    _source_fullscreen_input(item,row['nativeArchiveGeneration'])
                 # These direct operations perform no provider-local point work.
                 # Fullscreen alone retains its separately replayed menu origin.
                 direct={key:value for key,value in item.items()

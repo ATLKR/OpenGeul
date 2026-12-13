@@ -1,6 +1,7 @@
 """Source-qualified focus ancestry is observation, never a new input target."""
 import copy
 import gc
+import json
 from pathlib import Path
 import sys
 import weakref
@@ -453,6 +454,32 @@ class SourceFocusAncestryTests(unittest.TestCase):
                 altered=copy.deepcopy(value);change(altered)
                 with self.assertRaises((AssertionError,KeyError,TypeError)):
                     m.require_native_menu_action(altered,77,11,source_admission=self.prepared.admission)
+
+    def test_action_record_rejects_nonfinite_json_before_replaying_nested_proof(self):
+        m,value,process,record,clock,b,state=self.nested_action()
+        for field in ('beforeAt','afterAt'):
+            for number in (float('nan'),float('inf'),float('-inf')):
+                with self.subTest(field=field,number=number):
+                    altered=copy.deepcopy(value)
+                    altered['keys'][1]['before']['sourceFocus']['proof']['rows'][0]['containment'][field]=number
+                    with self.assertRaises(AssertionError):
+                        m.require_native_menu_action(altered,77,11,source_admission=self.prepared.admission)
+
+    def test_action_record_keeps_exact_cap_and_serialization_error_boundaries(self):
+        m,value,process,record,clock,b,state=self.nested_action()
+        size=len(json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode())
+        with patch.object(m,'CAP',size):
+            self.assertIs(m.require_native_menu_action(value,77,11,source_admission=self.prepared.admission),value)
+        with patch.object(m,'CAP',size-1),self.assertRaises(AssertionError):
+            m.require_native_menu_action(value,77,11,source_admission=self.prepared.admission)
+        altered=copy.deepcopy(value)
+        container=altered['keys'][1]['before']['sourceFocus']['proof']['rows'][0]['containment']
+        container['beforeAt']=object()
+        with self.assertRaises(TypeError):
+            m.require_native_menu_action(altered,77,11,source_admission=self.prepared.admission)
+        container['beforeAt']=container
+        with self.assertRaises(AssertionError):
+            m.require_native_menu_action(altered,77,11,source_admission=self.prepared.admission)
 
     def test_nested_popup_receipt_rejects_malformed_changed_or_merely_point_contained_exposures(self):
         m,value,process,record,clock,b,state=self.nested_action()
