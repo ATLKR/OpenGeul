@@ -20,7 +20,7 @@ class McpFixtureTests(unittest.TestCase):
         self.root=Path(self.temp.name);self.basic=self.root/'inputs';self.password=self.root/'password'
         self.basic.mkdir();self.password.mkdir();self.output=self.root/'output'
         self.binding={'repository':'ATLKR/OpenGeul','sourceCommit':'a'*40,'sourceRun':'12','runAttempt':'2'}
-        self.wasm={**expected(),'artifacts':{name:hashlib.sha256(name.encode()).hexdigest() for name in FILES},'generator':'wasm-pack 0.14.0 --target web --release --no-opt'}
+        self.wasm={**expected(),'artifacts':{name:hashlib.sha256(name.encode()).hexdigest() for name in FILES},'generator':'wasm-pack 0.14.0 --target web --release --no-opt --no-default-features --features console_error_panic_hook,wasm-api'}
         self.wasm_file=self.root/'wasm.json';self.write(self.wasm_file,self.wasm)
         basic=package('OpenGeul fixture 한글 가나다 &amp; &lt;xml&gt; Ω 123')
         (self.basic/'basic.hwpx').write_bytes(basic);(self.password/'prior.hwpx').write_bytes(basic)
@@ -51,6 +51,15 @@ class McpFixtureTests(unittest.TestCase):
         self.assertEqual((self.output/'password-fixtures/manifest.json').read_bytes(),(self.password/'manifest.json').read_bytes())
         self.assertTrue(m.verify(self.output,self.binding,self.wasm)['publicQaOnly'])
         self.assertFalse(proof['fullSourceQualified'])
+
+    def test_wasm_svg_preparation_pin_is_mandatory_and_exact(self):
+        m=self.module();self.assertEqual(self.wasm.get('pdfSearchTextPatcher'),self.digest(ROOT/'scripts/pdf_search_text.py'))
+        m.wasm_proof(self.wasm)
+        for damage in ('missing','changed'):
+            candidate=copy.deepcopy(self.wasm)
+            if damage=='missing':candidate.pop('pdfSearchTextPatcher',None)
+            else:candidate['pdfSearchTextPatcher']='0'*64
+            with self.subTest(damage=damage),self.assertRaises(ValueError):m.wasm_proof(candidate)
     def test_arm_qa_uses_distinct_producer_artifact_and_requires_same_architecture(self):
         m=self.module();proof=m.stage(self.basic,self.password,self.wasm_file,self.output,self.binding,architecture='arm64')
         self.assertEqual(proof['artifactName'],'opengeul-mcp-fixtures-arm64-12')

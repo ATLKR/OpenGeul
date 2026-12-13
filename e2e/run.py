@@ -20,16 +20,30 @@ class EvidenceResult(unittest.TextTestResult):
         self.started[test.id()] = time.monotonic(); super().startTest(test)
 
     def addSuccess(self, test):
-        self.status[test.id()] = ('passed', ''); super().addSuccess(test)
+        self.status.setdefault(test.id(), ('passed', '')); super().addSuccess(test)
+
+    def _record_problem(self, test, status, message):
+        previous = self.status.get(test.id())
+        if previous is not None:
+            priority = {'passed': 0, 'skipped': 1, 'failed': 2, 'error': 3}
+            status = max((previous[0], status), key=priority.__getitem__)
+            message = '\n'.join(part for part in (previous[1], message) if part)
+        self.status[test.id()] = (status, message)
 
     def addFailure(self, test, err):
-        self.status[test.id()] = ('failed', self._exc_info_to_string(err, test)); super().addFailure(test, err)
+        self._record_problem(test, 'failed', self._exc_info_to_string(err, test)); super().addFailure(test, err)
 
     def addError(self, test, err):
-        self.status[test.id()] = ('error', self._exc_info_to_string(err, test)); super().addError(test, err)
+        self._record_problem(test, 'error', self._exc_info_to_string(err, test)); super().addError(test, err)
+
+    def addSubTest(self, test, subtest, err):
+        super().addSubTest(test, subtest, err)
+        if err is not None:
+            status = 'failed' if issubclass(err[0], test.failureException) else 'error'
+            self._record_problem(test, status, self._exc_info_to_string(err, test))
 
     def addSkip(self, test, reason):
-        self.status[test.id()] = ('skipped', reason); super().addSkip(test, reason)
+        self._record_problem(getattr(test, 'test_case', test), 'skipped', reason); super().addSkip(test, reason)
 
     def stopTest(self, test):
         status, message = self.status.get(test.id(), ('error', 'No result recorded'))

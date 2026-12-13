@@ -1,7 +1,7 @@
 import re
 import unittest
 from playwright.sync_api import expect
-from driver import edit, digest
+from driver import edit, digest, wait_native_status
 from hwpx_oracle import inspect_hwpx
 from test_editor import EditorTests, NativeTests, MODE
 from test_supported_features import SupportedTests, SupportedNativeTests
@@ -38,7 +38,10 @@ class FollowupTests:
         self.assertLessEqual(toolbar.bounding_box()['height'], old_height)
         self.page.reload(wait_until='domcontentloaded')
         # Wait for the user's ready screen and native HOP MenuBar binding.
-        expect(self.page.locator('#sb-message')).to_contain_text('HWP 파일을 선택', timeout=60000)
+        if MODE=='native':
+            wait_native_status(self.page,'chooseFile',timeout=60000)
+        else:
+            expect(self.page.locator('#sb-message')).to_contain_text('HWP 파일을 선택', timeout=60000)
         self.page.locator('textarea[aria-label="문서 편집 입력"]').wait_for(state='attached')
         expect(self.page.locator('#icon-toolbar .tb-label').first).not_to_be_visible()
         self.page.locator('[data-menu="view"] > .menu-title').click()

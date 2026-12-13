@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "file": "native_document_windows.py",
+  "beforeBytes": 25694,
+  "beforeSha256": "4c89b39466c6ab02e374e8cc04a52697f73b22344bca7fb5277777d42c84f57a",
+  "afterBytes": 26364,
+  "afterSha256": "f4d7967617d5dbddad6fd152be9047b212fa6d8d00d6fa62d72c0fd62e9b72ba",
+  "hunks": [
+    {
+      "afterStart": 441,
+      "beforeLines": [
+        "    def wait_closed(self):\n",
+        "        from driver import until\n",
+        "        until(lambda: not self.owner.probe.user.IsWindow(self.hwnd) and self.page.is_closed(), timeout=30)\n",
+        "\n"
+      ],
+      "afterLines": [
+        "    def wait_closed(self):\n",
+        "        import time\n",
+        "        from driver import until\n",
+        "        deadline = time.monotonic() + 30\n",
+        "        def remaining():\n",
+        "            seconds = deadline - time.monotonic()\n",
+        "            if seconds <= 0:\n",
+        "                raise AssertionError('Owned document close exceeded its original 30-second budget')\n",
+        "            return seconds\n",
+        "        # is_closed() reads Playwright's cached state. A native Alt-F4 close\n",
+        "        # needs the dispatcher to deliver its event; time.sleep cannot do that.\n",
+        "        if not self.page.is_closed():\n",
+        "            self.page.wait_for_event('close', timeout=remaining() * 1000)\n",
+        "        until(lambda: not self.owner.probe.user.IsWindow(self.hwnd) and self.page.is_closed(),\n",
+        "              timeout=remaining())\n",
+        "        remaining()  # A late event or native read cannot qualify after the deadline.\n",
+        "\n"
+      ]
+    }
+  ]
+}

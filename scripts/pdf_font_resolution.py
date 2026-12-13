@@ -14,15 +14,22 @@ PDF = 'third_party/rhwp/src/renderer/pdf.rs'
 GUARD = 'third_party/rhwp/src/renderer/pdf/opengeul_pdf_guard.rs'
 POLICY = 'third_party/rhwp/src/renderer/pdf/opengeul_font_policy.rs'
 SOURCE_FILES = (PDF, GUARD, POLICY)
-INPUT_SOURCE_SHA256 = {
-    PDF: '84bb9980b3a42e42998872bc9112a1714ef82984a5981b59c51d148f90b9e804',
+RHWP_091_INPUT_SOURCE_SHA256 = {
+    PDF: 'f977238341423c0e2d754ee461eba006f40672d1979298d5747d8f685867db39',
     GUARD: '844e00c23f76bb6bab2554cda58173ef07ed929e7f58971b89366a31db017a68',
     POLICY: 'a27b64bfc47e986cf92bb66237fdaa20fc8522fc88757dfd606d9c17ea70578f',
 }
-OUTPUT_SOURCE_SHA256 = {
-    **INPUT_SOURCE_SHA256,
-    PDF: '8bb23f71c9eccd728fb06b66f61247e90289a3c3114edaa5886cd278b4b72ac3',
+RHWP_091_OUTPUT_SOURCE_SHA256 = {
+    **RHWP_091_INPUT_SOURCE_SHA256,
+    PDF: '047078d8f54929ceead227ddbd4cd8ff0480fb1e08b2467f1a646f91031e7ca7',
 }
+INPUT_SOURCE_SHA256 = {'third_party/rhwp/src/renderer/pdf.rs': 'eb9c3312d82e67958647a12a896b3253fb31a5b8efb6a404d5c2f8db8e9a6c2c',
+ 'third_party/rhwp/src/renderer/pdf/opengeul_pdf_guard.rs': '844e00c23f76bb6bab2554cda58173ef07ed929e7f58971b89366a31db017a68',
+ 'third_party/rhwp/src/renderer/pdf/opengeul_font_policy.rs': 'a27b64bfc47e986cf92bb66237fdaa20fc8522fc88757dfd606d9c17ea70578f'}
+OUTPUT_SOURCE_SHA256 = {'third_party/rhwp/src/renderer/pdf.rs': '24911589abeaf0b35fae9fbe1e15382583d908ec6e8d65cbd6964088ddd7bf0c',
+ 'third_party/rhwp/src/renderer/pdf/opengeul_pdf_guard.rs': '844e00c23f76bb6bab2554cda58173ef07ed929e7f58971b89366a31db017a68',
+ 'third_party/rhwp/src/renderer/pdf/opengeul_font_policy.rs': 'a27b64bfc47e986cf92bb66237fdaa20fc8522fc88757dfd606d9c17ea70578f'}
+
 REPLACEMENTS = ((
     b'    options.fontdb = std::sync::Arc::new(fontdb);\n',
     b'    options.fontdb = std::sync::Arc::new(fontdb);\n'

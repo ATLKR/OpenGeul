@@ -153,6 +153,144 @@ def patch_document_cancellation(host: Path) -> None:
     replace(host/'src/core/desktop-events.test.ts', anchor, CLOSE_CANCELLATION_TEST
         + (ROOT/'overlay/desktop-close-failure-tests.txt').read_text(encoding='utf-8') + anchor)
 
+def patch_document_editor(host: Path) -> None:
+    core = host/'src/core/document-open.ts'
+    anchor = "// Upstream's open orchestration is private to its main.ts."
+    replace(core, anchor, """// The pinned editor has no public table-drag cancellation API. Keep its
+// private fields type-checked here. Finishing the drag would record A in B.
+function retireTableMove(input: import('@/upstream/editor').InputHandler | null): void {
+  if (!input || !input['isMoveDragging']) return;
+  input['isMoveDragging'] = false;
+  input['moveDragState'] = null;
+  document.removeEventListener('mouseup', input['onMouseUpBound']);
+  if (input['dragRafId']) {
+    cancelAnimationFrame(input['dragRafId']);
+    input['dragRafId'] = 0;
+  }
+  input['container'].style.cursor = '';
+}
+
+// WASM commits before desktop cleanup, recent-file IPC and font loading finish.
+// A blank document can reuse the handle. Save As can notify without replacing it.
+export function bindDocumentEditor(
+  wasm: Pick<WasmBridge, 'documentGeneration' | 'borrowDocumentHandle' | 'onFileNameChanged'>,
+  retire: () => void,
+  getInput: () => import('@/upstream/editor').InputHandler | null,
+) {
+  function capture() {
+    const generation = wasm.documentGeneration;
+    const handle = wasm.borrowDocumentHandle();
+    return () => wasm.documentGeneration === generation && wasm.borrowDocumentHandle() === handle;
+  }
+  let owner = capture();
+  let ready = true;
+  let failure: { error: unknown } | undefined;
+  const observe = () => {
+    if (owner()) return;
+    ready = false;
+    failure = undefined;
+    const next = capture();
+    owner = next;
+    try {
+      retireTableMove(getInput());
+      retire();
+    } catch (error) {
+      // Propagate through initialization, outside the native candidate rollback.
+      if (owner === next) failure = { error };
+    }
+  };
+  const notify = wasm.onFileNameChanged;
+  wasm.onFileNameChanged = name => {
+    observe();
+    notify?.call(wasm, name);
+  };
+  return {
+    current: () => ready && owner(),
+    begin() {
+      observe();
+      if (failure) throw failure.error;
+      const next = owner;
+      const matches = () => owner === next && next();
+      return {
+        matches,
+        publish(activate: () => void) {
+          if (!matches()) return false;
+          activate();
+          if (!matches()) return false;
+          ready = true;
+          return true;
+        },
+      };
+    },
+  };
+}
+
+""" + anchor)
+    main = host/'src/main.ts'
+    replace(main, "import { loadDocumentForOpen }", "import { bindDocumentEditor, loadDocumentForOpen }")
+    replace(main, 'const commandRuntime = createCommandRuntime({',
+        """function suspendEditorControls(): void {
+  const viewport = document.getElementById('scroll-container');
+  if (viewport && !viewport.classList.contains('home-visible')) viewport.inert = true;
+  toolbar?.setEnabled(false);
+}
+const documentEditor = bindDocumentEditor(wasm, () => {
+  suspendEditorControls();
+  eventBus.emit('document-swapped');
+  canvasView?.prepareDocumentLoad();
+  inputHandler?.deactivate();
+}, () => inputHandler);
+const commandRuntime = createCommandRuntime({""")
+    anchor = 'const { dispatcher, registry, services: commandServices } = commandRuntime;'
+    replace(main, anchor, anchor + """
+const editorContext = commandServices.getContext;
+commandServices.getContext = () => {
+  const context = editorContext();
+  return documentEditor.current() ? context : { ...context, hasDocument: false, isEditable: false };
+};""")
+    replace(main, '    inputHandler.setEditMode(commandRuntime.getEditMode());',
+        """    inputHandler.setEditMode(commandRuntime.getEditMode());
+    // A deactivated handler still listens for IME and clipboard events.
+    const inputHost = container.closest('main') ?? document.body;
+    const blockRetiredInput = (event: Event) => {
+      if (documentEditor.current()) return;
+      if (event instanceof KeyboardEvent && event.key === 'Escape') return;
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || target.parentElement !== inputHost ||
+        !target.matches('[aria-label="문서 편집 입력"]')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (target instanceof HTMLTextAreaElement) target.value = '';
+      else if (target.isContentEditable) target.textContent = '';
+    };
+    for (const type of ['keydown', 'beforeinput', 'input', 'compositionstart', 'compositionend', 'copy', 'cut', 'paste']) {
+      inputHost.addEventListener(type, blockRetiredInput, true);
+    }""")
+    replace(main, '  getInputHandler: () => inputHandler,',
+        '  getInputHandler: () => documentEditor.current() ? inputHandler : null,')
+    anchor = '  displayName: string,\n): Promise<void> {\n  const msg = sbMessage();'
+    replace(main, anchor, anchor + '\n  let ownsInitialization = () => true;')
+    replace(main, "    eventBus.emit('document-swapped');\n    canvasView?.prepareDocumentLoad();",
+        '    const editor = documentEditor.begin();\n    ownsInitialization = editor.matches;')
+    replace(main, "        msg.textContent = t('hop.status.loadingFonts',",
+        "        if (editor.matches()) msg.textContent = t('hop.status.loadingFonts',")
+    replace(main, '    msg.textContent = displayName;',
+        '    if (!editor.matches()) return;\n    msg.textContent = displayName;')
+    replace(main, '    inputHandler?.deactivate();\n', '')
+    replace(main, '    await canvasView?.loadDocument();',
+        '    await canvasView?.loadDocument();\n    if (!editor.matches()) return;')
+    replace(main, '    toolbar?.setEnabled(true);\n', '')
+    replace(main, '    inputHandler?.activateWithCaretPosition();',
+        """    if (!editor.publish(() => inputHandler?.activateWithCaretPosition())) return;
+    const viewport = document.getElementById('scroll-container');
+    if (viewport) viewport.inert = false;
+    toolbar?.setEnabled(true);""")
+    replace(main, "    console.error('[initDoc] 오류:', error);",
+        """    if (!ownsInitialization()) return;
+    if (!documentEditor.current()) suspendEditorControls();
+    msg.textContent = t('hop.status.initError', { error: String(error) });
+    console.error('[initDoc] 오류:', error);""")
+
 def patch_clipboard_document_guard(host: Path) -> None:
     command = host/'src/command/commands/edit.ts'
     replace(command, '  void writeSelectedText(services, inputHandler)',
@@ -174,7 +312,7 @@ def patch_close_session_acceptance(host: Path, native: Path) -> None:
     replace(native/'commands.rs', """pub fn destroy_current_window(window: WebviewWindow) -> Result<(), String> {
     window
         .destroy()
-        .map_err(|e| format!("창을 닫을 수 없습니다: {}", e))
+        .map_err(|e| crate::ui_text::text_with("window.closeFailed", &[&e]))
 }""", """pub fn destroy_current_window(
     window: WebviewWindow,
     doc_id: Option<String>,
@@ -185,10 +323,10 @@ def patch_close_session_acceptance(host: Path, native: Path) -> None:
     let mut sessions = state
         .sessions
         .lock()
-        .map_err(|_| "문서 세션 잠금 실패".to_string())?;
+        .map_err(|_| crate::ui_text::text("session.lockFailed").to_string())?;
     window
         .destroy()
-        .map_err(|e| format!("창을 닫을 수 없습니다: {}", e))?;
+        .map_err(|e| crate::ui_text::text_with("window.closeFailed", &[&e]))?;
     // JavaScript may never resume after accepted destruction. Keep failed
     // closes intact; an already-absent session needs no further cleanup.
     if let Some(doc_id) = doc_id {
@@ -243,10 +381,16 @@ def patch(source: Path) -> None:
         '#[path = "opengeul_hwpx_state.rs"]\nmod opengeul_hwpx;\n\nuse crate::pending_open::PendingOpenPaths;')
     replace(native/'state.rs', '        let bytes = std::fs::read(&staged_path).map_err(|e| {',
         '        opengeul_hwpx::validate_staging_path(&staged_path, &target_path)?;\n        let bytes = std::fs::read(&staged_path).map_err(|e| {')
-    replace(native/'state.rs', '''        let core =
-            editable_core_from_bytes(&bytes, "저장 바이트 검증 실패", "저장 문서 변환 실패")?;
-        session.finish_hwp_save''', '''        let core =
-            editable_core_from_bytes(&bytes, "저장 바이트 검증 실패", "저장 문서 변환 실패")?;
+    replace(native/'state.rs', '''        let core = editable_core_from_bytes(
+            &bytes,
+            crate::ui_text::text("save.verifyFailed"),
+            crate::ui_text::text("save.convertFailed"),
+        )?;
+        session.finish_hwp_save''', '''        let core = editable_core_from_bytes(
+            &bytes,
+            crate::ui_text::text("save.verifyFailed"),
+            crate::ui_text::text("save.convertFailed"),
+        )?;
         #[cfg(test)]
         opengeul_hwpx::run_hwp_save_parse_hook();
         if !allow_external_overwrite {
@@ -282,27 +426,27 @@ def patch(source: Path) -> None:
     replace(document_open, '    if (password === null) return null;\n    try {',
         '    if (password === null) return null;\n    beforeReplace();\n    try {')
     replace(bridge, """    if (this.sourceFormat === 'hwpx') {
-      throw new Error('HWPX 원본 저장은 아직 안전하게 지원하지 않습니다. 다른 이름으로 저장에서 HWP 파일로 저장하세요.');
+      throw new Error(t('hop.save.hwpxInPlace'));
     }
     return this.saveHwpThroughStaging(docId, null);""", """    const target = resolveSavePath(this.sourcePath, this.sourceFormat);
     if (target.format !== this.sourceFormat) return this.saveDocumentAs();
     return this.saveHwpThroughStaging(docId, null, target.format);""")
-    replace(bridge, """    const targetPath = await this.selectSavePath(this.suggestedHwpName(), 'HWP 문서', ['hwp']);
+    replace(bridge, """    const targetPath = await this.selectSavePath(this.suggestedHwpName(), t('hop.save.filterHwp'), ['hwp']);
     if (!targetPath) return null;""", """    const { save } = await import('@tauri-apps/plugin-dialog');
     const formats: DocumentFormat[] = this.sourceFormat === 'hwpx' ? ['hwpx', 'hwp'] : ['hwp', 'hwpx'];
     const targetPath = await save({
       defaultPath: this.suggestedHwpName().replace(/\\.hwp$/i, `.${this.sourceFormat}`),
-      filters: formats.map((format) => ({ name: `${format.toUpperCase()} 문서`, extensions: [format] })),
+      filters: formats.map((format) => ({
+        name: t('hop.save.filterHwp').replace(/\\bHWP\\b/g, format.toUpperCase()), extensions: [format],
+      })),
     });
     if (!targetPath) return null;
     const target = resolveSavePath(targetPath, this.sourceFormat);""")
     # Keep upstream's cleartext consent and private operation methods inside its lock.
     replace(bridge, "return this.saveHwpThroughStaging(docId, this.withExtension(targetPath, 'hwp'));",
         "return this.saveHwpThroughStaging(docId, target.path, target.format);")
-    replace(bridge, "저장한 HWP 파일에는 암호가 적용되지 않습니다. 암호 없이 저장하시겠습니까?",
-        "저장한 ${target.format.toUpperCase()} 파일에는 암호가 적용되지 않습니다. 암호 없이 저장하시겠습니까?")
-    replace(bridge, "message('저장한 ${target.format.toUpperCase()} 파일에는 암호가 적용되지 않습니다. 암호 없이 저장하시겠습니까?',",
-        "message(`저장한 ${target.format.toUpperCase()} 파일에는 암호가 적용되지 않습니다. 암호 없이 저장하시겠습니까?`,")
+    replace(bridge, "t('hop.save.withoutPasswordPrompt')",
+        "t('hop.save.withoutPasswordPrompt').replace(/\\bHWP\\b/g, target.format.toUpperCase())")
     replace(bridge, '    if (!this.docId || this.dirty) return;', '    if (!this.docId) return;\n    this.editGeneration += 1;\n    if (this.dirty) return;')
     start = bridge.read_text(encoding='utf-8')
     old = start[start.index('  private async saveHwpThroughStaging('):start.index('  private async confirmExternalOverwriteIfNeeded(')]
@@ -364,17 +508,20 @@ def patch(source: Path) -> None:
             f"    documentState.markDirty(typeof reason === 'string' ? reason : '{reason}');\n    (wasm as DirtyAwareBridge).markDocumentDirty?.();")
     replace(host/'src/main.ts', """eventBus.on('desktop-document-saved', () => {
   documentState.markClean('save');
-  sbMessage().textContent = '저장 완료';
+  sbMessage().textContent = t('hop.status.saved');
 });""", """eventBus.on('desktop-document-saved', (payload) => {
   const stillDirty = Boolean((payload as { dirty?: boolean } | null)?.dirty);
   if (!stillDirty) documentState.markClean('save');
-  sbMessage().textContent = stillDirty ? '이전 변경 저장 완료 — 추가 변경 미저장' : '저장 완료';
+  sbMessage().textContent = stillDirty ? '이전 변경 저장 완료 — 추가 변경 미저장' : t('hop.status.saved');
 });""")
-    replace(host/'src/command/commands/file.ts', "emitStatus(services, '저장 완료');",
-        "emitStatus(services, result.dirty ? '이전 변경 저장 완료 — 추가 변경 미저장' : '저장 완료');", count=2)
+    replace(host/'src/command/commands/file.ts', "emitStatus(services, t('hop.status.saved'));",
+        "emitStatus(services, result.dirty ? '이전 변경 저장 완료 — 추가 변경 미저장' : t('hop.status.saved'));", count=2)
     patch_document_cancellation(host)
+    patch_document_editor(host)
     patch_clipboard_document_guard(host)
     test = core/'tauri-bridge.test.ts'
+    replace(test, "import { TauriBridge } from './tauri-bridge';",
+        "import { TauriBridge } from './tauri-bridge';\nimport { bindDocumentEditor } from './document-open';")
     replace(test, "    exportHwpMock = vi.fn(() => new Uint8Array([1, 2, 3]));",
         "    exportHwpMock = vi.fn(() => new Uint8Array([1, 2, 3]));\n    exportHwpxMock = vi.fn(() => new Uint8Array([0x50, 0x4b, 3]));\n    exportHwpx() { return this.exportHwpxMock(); }")
     text = test.read_text(encoding='utf-8')
@@ -392,7 +539,7 @@ def patch(source: Path) -> None:
     value['preservedFiles'] = {name: digest for name, digest in value['baselinePreservedFiles'].items()
         if hashlib.sha256((source/name).read_bytes()).hexdigest() == digest}
     value['hwpxSaveV1'] = True
-    value['changes'] += ['HWPX native staged save and reopen validation','format-aware WASM export','async-save dirty-state preservation','native-dialog cancellation completion status','async Cut document replacement guard','async document replacement edit preservation','native session cleanup after accepted window destruction']
+    value['changes'] += ['HWPX native staged save and reopen validation','format-aware WASM export','async-save dirty-state preservation','native-dialog cancellation completion status','async Cut document replacement guard','async document replacement edit preservation','editor history bound to published document','native session cleanup after accepted window destruction']
     value['extendedFiles'] = ['commands.rs','state.rs','lib.rs','tauri-bridge.ts','main.ts','file.ts','desktop-events.ts','edit.ts','document-open.ts']
     font_proof['afterSha256'][FONT_MAIN] = hashlib.sha256((source/FONT_MAIN).read_bytes()).hexdigest()
     validate_async_font_selection_proof(source, font_proof)

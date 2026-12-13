@@ -1,5 +1,6 @@
 """Select real Windows controls; never a search field or hidden legacy control."""
 import hashlib
+import time
 
 from ui_contract import canonical_local_path
 
@@ -146,8 +147,12 @@ def require_explorer_selection(row, target, hwnd, *, diagnostic=None):
     return row
 
 
-def dismiss_error_dialog(pid: int) -> str:
+def dismiss_error_dialog(pid: int, *, locale_code=1, purpose='open') -> str:
     """Read the actual TaskDialog text through its HWND, then dismiss it physically."""
+    from driver import native_public_text_for_locale
+    if type(purpose) is not str or purpose != 'open':
+        raise AssertionError('Unknown source-defined native error purpose')
+    prefix = native_public_text_for_locale(locale_code, 'openErrorAlertPrefix')
     from pywinauto import Desktop
     dialog=bind_dialog(Desktop(backend='win32'), pid)
     # Win32 exposes the button but not the DirectUI message. UIA root enumeration
@@ -155,7 +160,7 @@ def dismiss_error_dialog(pid: int) -> str:
     accessible=Desktop(backend='uia').window(handle=dialog.handle)
     message='\n'.join(control.window_text() for control in accessible.descendants(control_type='Text')
                       if control.window_text())
-    if '실패' not in message and '오류' not in message:
+    if not message.startswith(prefix):
         raise AssertionError(f'Expected the native file-open error, got {message!r}')
     buttons=[control for control in dialog.descendants(class_name='Button')
              if control.is_visible() and control.is_enabled()
@@ -168,8 +173,104 @@ def dismiss_error_dialog(pid: int) -> str:
     return message
 
 
-def information_dialog_binding(probe, dialog, accessible, pid, process_record, message, *, expected=None):
+
+_INFORMATION_BUTTON_KEYS=frozenset(('index','controlId','hwnd','pid','visible','enabled',
+    'hwndMatches','pidMatches','rootMatches','nativeReady','nativeClassMatches','failed'))
+_INFORMATION_FAILURE_KEYS=frozenset(('schemaVersion','stageCode','expectedHwnd','expectedPid','selectedCount',
+    'buttonCount','truncated','collectionFailed','elapsedMs','processMatches','dialogMatches',
+    'foregroundHwnd','foregroundMatches','buttons'))
+
+
+def information_button_failure(error):
+    """Return only the closed numeric failure schema, never arbitrary attributes."""
+    try:
+        value=getattr(error,'_opengeul_information_buttons',None)
+        if type(value)is not dict or set(value)!=_INFORMATION_FAILURE_KEYS:return None
+        if any(type(v)is not int or not -1<=v<2**64 for k,v in value.items() if k!='buttons'):return None
+        if value['schemaVersion']!=1 or value['stageCode']!=1:return None
+        if not 0<=value['elapsedMs']<2**32 or not 0<=value['foregroundHwnd']<2**64:return None
+        if not 0<value['expectedHwnd']<2**64 or not 0<value['expectedPid']<2**32:return None
+        if not -1<=value['selectedCount']<=2**31-1 or not -1<=value['buttonCount']<=2**31-1:return None
+        if any(value[k] not in (-1,0,1) for k in ('processMatches','dialogMatches','foregroundMatches')):return None
+        if any(value[k] not in (0,1) for k in ('truncated','collectionFailed')):return None
+        rows=value['buttons']
+        if type(rows)is not list or len(rows)>64:return None
+        for index,row in enumerate(rows):
+            if type(row)is not dict or set(row)!=_INFORMATION_BUTTON_KEYS:return None
+            if any(type(v)is not int or not -2**31<=v<2**64 for v in row.values()):return None
+            if row['index']!=index or not -2**31<=row['controlId']<2**31:return None
+            if not 0<=row['hwnd']<2**64 or not 0<=row['pid']<2**32 or not 0<=row['failed']<=31:return None
+            if any(row[k] not in (-1,0,1) for k in ('visible','enabled','hwndMatches','pidMatches',
+                    'rootMatches','nativeReady','nativeClassMatches')):return None
+        if value['buttonCount']!=-1 and len(rows)>value['buttonCount']:return None
+        return {**value,'buttons':[dict(row) for row in rows]}
+    except Exception:return None
+
+
+def _information_button_inventory(probe, controls, hwnd, pid, process_record, window, selected):
+    """Failure-only, one second/64 Button metadata observations; no text or input."""
+    started=time.monotonic();deadline=started+1.
+    value=dict(schemaVersion=1,stageCode=1,expectedHwnd=hwnd,expectedPid=pid,selectedCount=selected,
+        buttonCount=-1,truncated=0,collectionFailed=0,elapsedMs=0,processMatches=-1,dialogMatches=-1,
+        foregroundHwnd=0,foregroundMatches=-1,buttons=[])
+    try:
+        probe.verify_process(pid,process_record);value['processMatches']=1
+        value['dialogMatches']=int(probe.window(hwnd)==window)
+        foreground=probe.foreground()
+        if type(foreground)is int and 0<=foreground<2**64:
+            value['foregroundHwnd']=foreground;value['foregroundMatches']=int(foreground==hwnd)
+        else:value['collectionFailed']=1
+    except Exception:value['collectionFailed']=1
+    if type(controls) not in (list,tuple):value['collectionFailed']=1
+    else:
+        value['buttonCount']=len(controls);value['truncated']=int(len(controls)>64)
+        for index,control in enumerate(controls[:64]):
+            if time.monotonic()>=deadline:value['truncated']=1;break
+            row=dict(index=index,controlId=0,hwnd=0,pid=0,visible=-1,enabled=-1,
+                hwndMatches=-1,pidMatches=-1,rootMatches=-1,nativeReady=-1,nativeClassMatches=-1,failed=0)
+            for field,query,low,high,code in (
+                ('controlId',control.control_id,-2**31,2**31,1),
+                ('hwnd',lambda:control.handle,1,2**64,2),
+                ('pid',control.process_id,1,2**32,4)):
+                try:
+                    result=query()
+                    if type(result)is not int or not low<=result<high:raise ValueError()
+                    row[field]=result
+                except Exception:row['failed']|=code
+            for field,query in (('visible',control.is_visible),('enabled',control.is_enabled)):
+                try:
+                    result=query()
+                    if type(result)not in (bool,int) or result not in (0,1):raise ValueError()
+                    row[field]=int(result)
+                except Exception:row['failed']|=8
+            if row['hwnd']:
+                try:
+                    native=probe.window(row['hwnd'])
+                    row.update(hwndMatches=int(native['hwnd']==row['hwnd']),
+                        pidMatches=int(native['pid']==pid and row['pid']==pid),
+                        rootMatches=int(native['root']==hwnd),nativeClassMatches=int(native['cls']=='Button'),
+                        nativeReady=int(bool(native['visible']) and bool(native['enabled'])))
+                except Exception:row['failed']|=16
+            value['buttons'].append(row)
+            if row['failed']:value['collectionFailed']=1
+    value['elapsedMs']=max(0,int((time.monotonic()-started)*1000))
+    return value
+
+
+def _attach_information_button_failure(error, probe, controls, hwnd, pid, process_record, window, selected):
+    try:
+        value=_information_button_inventory(probe,controls,hwnd,pid,process_record,window,selected)
+        error._opengeul_information_buttons=value
+        if information_button_failure(error)is None:del error._opengeul_information_buttons
+    except Exception:pass  # Diagnostic collection cannot replace the original failure.
+
+
+def information_dialog_binding(probe, dialog, accessible, pid, process_record, message, *, expected=None, operation=None, locale_code=1):
     """Bind one exact public native message and its actual confirmation point."""
+    recent_empty = type(operation) is str and operation == 'file:open-recent-empty'
+    from driver import native_public_text_for_locale
+    if operation is not None and not recent_empty or recent_empty and message != native_public_text_for_locale(locale_code, 'noRecentAlert'):
+        raise AssertionError('Unknown source-defined native information operation')
     probe.verify_process(pid, process_record)
     hwnd = dialog.handle
     window = probe.window(hwnd)
@@ -181,6 +282,18 @@ def information_dialog_binding(probe, dialog, accessible, pid, process_record, m
         raise AssertionError('Native information dialog is not the held owned window')
     if not isinstance(message, str) or not message or len(message) > 2048:
         raise AssertionError('Expected native information text must be bounded and exact')
+    owner = None
+    if recent_empty:
+        # HOP's empty-recent alert uses dialog 2.7's default Ok configuration.
+        # Its title is source productName; GWL_ID is not TaskDialog's result ID.
+        if dialog.window_text() != 'OpenGeul' or not window['owners']:
+            raise AssertionError('Recent-empty TaskDialog title or owner is not source-defined')
+        owner = probe.window(window['owners'][0])
+        if (owner['hwnd'] != window['owners'][0] or owner['root'] != owner['hwnd']
+            or owner['pid'] != pid or type(owner['tid']) is not int or owner['tid'] <= 0
+            or owner['cls'] not in ('Tauri Window', 'Chrome_WidgetWin_1') or not owner['visible']
+            or owner['owners'] != window['owners'][1:]):
+            raise AssertionError('Recent-empty TaskDialog owner is not the original native editor')
     from uia_snapshot import snapshot_descendants
     texts = snapshot_descendants(accessible, control_type='Text')
     if len(texts) > 128:
@@ -189,16 +302,34 @@ def information_dialog_binding(probe, dialog, accessible, pid, process_record, m
                 and text.window_text() == message]
     if len(matching) != 1:
         raise AssertionError('Native information message does not match exactly once')
-    buttons = [control for control in dialog.descendants(class_name='Button')
-               if control.control_id() == 1 and control.is_visible() and control.is_enabled()]
+    controls = None
+    try:
+        controls = dialog.descendants(class_name='Button')
+        if recent_empty:
+            buttons = [control for control in controls if control.is_visible() and control.is_enabled()] if len(controls) == 1 else []
+        else:
+            buttons = [control for control in controls
+                       if control.control_id() == 1 and control.is_visible() and control.is_enabled()]
+    except Exception as error:
+        _attach_information_button_failure(error,probe,controls,hwnd,pid,process_record,window,-1)
+        raise
     if len(buttons) != 1:
-        raise AssertionError('Expected one owned native information confirmation button')
+        error = AssertionError('Expected one owned native information confirmation button')
+        _attach_information_button_failure(error,probe,controls,hwnd,pid,process_record,window,len(buttons))
+        raise error
     control = buttons[0]
     button = probe.window(control.handle)
     if (control.process_id() != pid or button['pid'] != pid or button['root'] != hwnd
             or button['cls'] != 'Button' or type(button['tid']) is not int or button['tid'] <= 0
             or not button['visible'] or not button['enabled']):
         raise AssertionError('Native information confirmation button is not owned')
+    observed_gwl = None
+    if recent_empty:
+        if button['hwnd'] != control.handle or control.handle == hwnd or control.class_name() != 'Button':
+            raise AssertionError('Recent-empty TaskDialog configuration has no distinct native button')
+        observed_gwl = control.control_id()
+        if type(observed_gwl) is not int or not -(2**31) <= observed_gwl < 2**31:
+            raise AssertionError('Recent-empty native window identifier is unavailable')
     rect = control.rectangle(); bounds = [rect.left, rect.top, rect.right, rect.bottom]
     if any(type(value) is not int for value in bounds) or rect.right <= rect.left or rect.bottom <= rect.top:
         raise AssertionError('Native information confirmation has no actual bounds')
@@ -208,13 +339,18 @@ def information_dialog_binding(probe, dialog, accessible, pid, process_record, m
         raise AssertionError('Native information confirmation point or foreground is not owned')
     record = {'window': window, 'message': message, 'button': button, 'buttonId': 1,
               'buttonBounds': bounds, 'point': list(point), 'hit': hit, 'foreground': foreground}
+    if recent_empty:
+        record.pop('buttonId')
+        record.update(sourceOperation=operation, dialogTitle='OpenGeul', owner=owner,
+                      sourceDefinedLogicalId=1, observedNativeGwlId=observed_gwl)
+        probe.verify_process(pid, process_record)
     if expected is not None and record != expected:
         raise AssertionError('Native information ownership changed before physical confirmation')
     return record
 
 
-def acknowledge_information_dialog(probe, dialog, accessible, pid, process_record, message, click):
-    first = information_dialog_binding(probe, dialog, accessible, pid, process_record, message)
-    information_dialog_binding(probe, dialog, accessible, pid, process_record, message, expected=first)
+def acknowledge_information_dialog(probe, dialog, accessible, pid, process_record, message, click, *, operation=None, locale_code=1):
+    first = information_dialog_binding(probe, dialog, accessible, pid, process_record, message, operation=operation, locale_code=locale_code)
+    information_dialog_binding(probe, dialog, accessible, pid, process_record, message, expected=first, operation=operation, locale_code=locale_code)
     click(tuple(first['point']))
     return first

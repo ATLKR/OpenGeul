@@ -2,6 +2,7 @@
 
 The original normalized svg2pdf API remains available for nested SVG images.
 All inputs are pinned before any write; font data and embedding policy are untouched.
+SVG vector strokes also retain antialiasing through Chromium's print path.
 """
 from __future__ import annotations
 
@@ -18,13 +19,13 @@ PATCHES = CORE + 'vendor/svg2pdf/RHWP_PATCHES.md'
 SVG = CORE + 'src/renderer/svg.rs'
 TEXT = CORE + 'vendor/svg2pdf/src/render/text.rs'
 # PDF is pinned after the existing OpenGeul embedding/completeness guards.
-SOURCE_SHA256 = {
-    LIB: '15cc41eef2f9d65773a0f0dd2ddd8144331a8304e42425f90adc06ba137c4406',
-    RENDER: '040df1fbe7fedd93b65dff234a6091243a61d59b02f92be3eeaf373bbef7cf35',
-    PDF: '0d460d7e4944588f79f4ea9a9857598e21a4c10d76cd907067ff2077e5455a04',
-    PATCHES: '87293452a2e13bbf6403a0fe07f679d2405e5a248df57a31bdbcde5f325b776c',
-    SVG: 'a5f10616101d31582185eaba2283aa5d44a8529d23a681096d512a1341244829',
-    TEXT: '2c1d3b4890157916bd39c63f6d54ec5ad48422d704c48b5a7ec58e85d052991d',
+RHWP_091_SOURCE_SHA256 = {
+    LIB: '520999ca4b7de311bdbcf814f6c545310f76856589645aa2c4c981d9972cca86',
+    RENDER: 'ed70f3b6e6f8203d974bb92b3a4512145c26368f3a808ea6436ccbaf4cfd5f0e',
+    PDF: 'd62a292ad80f18514e9174e8b824d1ea6770abd513a03f0567172affe19f2377',
+    PATCHES: 'dbb13ee392a0ec79275ebaea056019931ee0222f400f99e8202128a2b1e60acc',
+    SVG: '2fd6dc376ff97a7cde9ef126a458847282395523c0642d1cee0de07bf3f728ef',
+    TEXT: '2a9dcf21e803d327d0ff771a1597b4892e952a54b78aa8f894ab8f263a947d94',
 }
 PRESERVED_SHA256 = {
     CORE + 'vendor/svg2pdf/LICENSE-APACHE': '62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a',
@@ -33,15 +34,53 @@ PRESERVED_SHA256 = {
     CORE + 'tests/fixtures/fonts/RHWPExactKerningSmoke.LICENSE.md': 'd9f8802d5d5e5bb802041be5bbde1317ee38301c06b2fc9cc37d199eb53f9d64',
 }
 # Explicit reviewed output bytes, including the existing font-policy guards.
-PATCHED_SHA256 = {
-    LIB: 'dc33760dff462546dec8e47c896a6c278d9533758e21847eda0ddfd8386a5e02',
-    RENDER: 'fadb08aa5901d5fb09642c95c37bf0de7b94fa87e23a34ab5c0c41820cd110ae',
-    PDF: '84bb9980b3a42e42998872bc9112a1714ef82984a5981b59c51d148f90b9e804',
-    PATCHES: 'bc7f84bb9ecf563dbbcbd766624f54946e9c3020b887b7b239847419ee94de97',
-    SVG: '8f885604bcf4c4e569d3c8ea88835c64c2295df71b72275a76b9b10fa649c661',
-    TEXT: 'f1c567987c73859910adfaca4daa37869924c1b26ac6089a4ff821d90b6b91bf',
+RHWP_091_PATCHED_SHA256 = {
+    LIB: '8ed60d863787acd6a5f9fe060b17bcb31d17213aef2ec3de5f1d56bb7bdc2eec',
+    RENDER: '9a6584c062b7986937e054c061bb74488a4b8cfd8be7e8d44fdc786ce8be94de',
+    PDF: 'f977238341423c0e2d754ee461eba006f40672d1979298d5747d8f685867db39',
+    PATCHES: '4a9765c5a806dd3e6e5e573266d7bf4bf4cc703c7072fc1071fcb3cd21b783ef',
+    SVG: 'af11b804b9cc8fb82fd25ef06a0c8b52aeba52369f1066fb48c7642ab905508a',
+    TEXT: '975437bc272d678997591d39741764080875c9560aad40949ea167f7b9e6b7bf',
 }
+SOURCE_SHA256 = {'third_party/rhwp/vendor/svg2pdf/src/lib.rs': '520999ca4b7de311bdbcf814f6c545310f76856589645aa2c4c981d9972cca86',
+ 'third_party/rhwp/vendor/svg2pdf/src/render/mod.rs': 'ed70f3b6e6f8203d974bb92b3a4512145c26368f3a808ea6436ccbaf4cfd5f0e',
+ 'third_party/rhwp/src/renderer/pdf.rs': 'bc8e266c69c775b6031d2a3db17cfe19fee6c4b9ca449418b38b801d094fd25b',
+ 'third_party/rhwp/vendor/svg2pdf/RHWP_PATCHES.md': 'dbb13ee392a0ec79275ebaea056019931ee0222f400f99e8202128a2b1e60acc',
+ 'third_party/rhwp/src/renderer/svg.rs': 'f79dafc8a74810b444ba53f3673c6a6a5e08be04fa03dedc83f0de4533d4c0c3',
+ 'third_party/rhwp/vendor/svg2pdf/src/render/text.rs': '2a9dcf21e803d327d0ff771a1597b4892e952a54b78aa8f894ab8f263a947d94'}
+PATCHED_SHA256 = {'third_party/rhwp/vendor/svg2pdf/src/lib.rs': '8ed60d863787acd6a5f9fe060b17bcb31d17213aef2ec3de5f1d56bb7bdc2eec',
+ 'third_party/rhwp/vendor/svg2pdf/src/render/mod.rs': '9a6584c062b7986937e054c061bb74488a4b8cfd8be7e8d44fdc786ce8be94de',
+ 'third_party/rhwp/src/renderer/pdf.rs': 'eb9c3312d82e67958647a12a896b3253fb31a5b8efb6a404d5c2f8db8e9a6c2c',
+ 'third_party/rhwp/vendor/svg2pdf/RHWP_PATCHES.md': '4a9765c5a806dd3e6e5e573266d7bf4bf4cc703c7072fc1071fcb3cd21b783ef',
+ 'third_party/rhwp/src/renderer/svg.rs': '2e48761f283cbbc16ee0cef8c04a154c07cf58fb90979870dd4ab4751830951a',
+ 'third_party/rhwp/vendor/svg2pdf/src/render/text.rs': '975437bc272d678997591d39741764080875c9560aad40949ea167f7b9e6b7bf'}
+
 SOURCE_FILES = tuple((*SOURCE_SHA256, *PRESERVED_SHA256))
+RHWP_091_SVG_STROKE_INPUT_SHA256 = '58ac3a5483934f957bc1a49add82f7015da02ca6ebc2c8865608032ec7cdec3a'
+SVG_STROKE_INPUT_SHA256 = 'c087714201f24381884984d1cb332228d98f754fd905168a19fb9620ff89fe02'
+
+SVG_CRISP_STROKE_HINT = r'''        if self.axis_stroke_hint_allowed
+            && !style.preserve_fractional_position
+            && style.dash_pattern.is_none()
+        {
+            let source = super::render_tree::LineNode::new(x1, y1, x2, y2, style.clone());
+            let raster = super::raster_stroke::raster_line_geometry(
+                &source,
+                [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                self.profile,
+                width,
+            );
+            if raster.4 > width {
+                // 원본 벡터 좌표·선폭은 그대로 두고 Print의 가는 직교선에만
+                // 브라우저의 장치 픽셀 coverage 처리를 요청한다.
+                attrs.push_str(" shape-rendering=\"crispEdges\"");
+            }
+        }
+'''
+SVG_VECTOR_STROKES = '''        // Preserve vector stroke geometry in SVG. A crispEdges raster hint can
+        // discard subpixel strokes when Chromium records this SVG for printing.
+        // Canvas/Skia keep their separate device-pixel coverage calculation.
+'''
 
 ADDITIVE_API = '''
 /// Convert a tree into a root Form retaining its SVG width and height.
@@ -178,6 +217,19 @@ def _replace(text: str, old: str, new: str) -> str:
     return text.replace(old, new, 1)
 
 
+def preserve_svg_vector_strokes(text: str) -> str:
+    # apply() admits the whole original file before calling this pure transform.
+    # A repeated transform accepts only the exact reviewed whole-file output.
+    current = digest(text.encode('utf-8'))
+    if current == PATCHED_SHA256[SVG]:return text
+    if current != SVG_STROKE_INPUT_SHA256:
+        raise ValueError('SVG stroke reviewed input/output mismatch')
+    output = _replace(text, SVG_CRISP_STROKE_HINT, SVG_VECTOR_STROKES)
+    if digest(output.encode('utf-8')) != PATCHED_SHA256[SVG]:
+        raise ValueError('SVG stroke reviewed output mismatch')
+    return output
+
+
 def patched_texts(texts: dict[str, str]) -> dict[str, str]:
     lib = _replace(texts[LIB],
         'use crate::render::{tree_to_stream, tree_to_xobject};',
@@ -198,8 +250,14 @@ def patched_texts(texts: dict[str, str]) -> dict[str, str]:
         '''        // Root Forms retain SVG coordinates; apply only the 96 DPI -> 72 pt scale.
         content.transform([0.75, 0.0, 0.0, 0.75, 0.0, 0.0]);''')
     svg = _replace(texts[SVG],
-        '                let common_attrs = attrs_for_cluster(cluster_str, &color);',
-        '''                let mut common_attrs = attrs_for_cluster(cluster_str, &color);
+        '''                let common_attrs = match &outline_attrs {
+                    Some(stroke) => attrs_for_cluster(cluster_str, "none") + stroke,
+                    None => attrs_for_cluster(cluster_str, &color),
+                };''',
+        '''                let mut common_attrs = match &outline_attrs {
+                    Some(stroke) => attrs_for_cluster(cluster_str, "none") + stroke,
+                    None => attrs_for_cluster(cluster_str, &color),
+                };
                 let advance = cluster_advance(*char_idx, cluster_str);
                 if advance.is_finite() && advance > 0.0 {
                     common_attrs.push_str(&format!(
@@ -207,6 +265,7 @@ def patched_texts(texts: dict[str, str]) -> dict[str, str]:
                         self.output.len(), advance.to_bits(),
                     ));
                 }''')
+    svg = preserve_svg_vector_strokes(svg)
     text = _replace(texts[TEXT], '    let mut flags = FontFlags::empty();',
         ALIAS_FONT_WRITER + '    let mut flags = FontFlags::empty();')
     text = _replace(text, '    pub face_index: u32,',

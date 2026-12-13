@@ -18,7 +18,10 @@ export async function resolve(specifier, context, next) {
  else if(specifier.startsWith('.') && context.parentURL) {
   const candidate=fileURLToPath(new URL(specifier,context.parentURL));
   if(!existsSync(candidate) && existsSync(candidate+'.ts')) path=candidate+'.ts';
+  else if(existsSync(pathResolve(candidate,'index.ts'))) path=pathResolve(candidate,'index.ts');
  }
+ if(path && !existsSync(path) && path.endsWith('.ts') && existsSync(pathResolve(path.slice(0,-3),'index.ts')))
+  path=pathResolve(path.slice(0,-3),'index.ts');
  if(path)return {url:pathToFileURL(path).href,shortCircuit:true};
  return next(specifier,context);
 }

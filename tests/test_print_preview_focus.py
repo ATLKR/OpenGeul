@@ -357,6 +357,139 @@ class PrintPreviewFocusTests(unittest.TestCase):
         self.assertEqual(self.probe.foreground_calls,[200])
         self.assertIsNone(self.probe.focused_control)
 
+    def commit_fixture(self):
+        module,margins=self.settings()
+        clock=types.SimpleNamespace(now=0.)
+        clock.monotonic=lambda:clock.now
+        clock.sleep=lambda seconds:setattr(clock,'now',clock.now+seconds)
+        module.time=clock
+        self.probe.foreground_hwnd=200
+        return module,margins,clock,self.guard()
+
+    def test_preview_deadline_rejects_late_option_before_click(self):
+        module,_,clock,guard=self.commit_fixture()
+        descendants=self.preview.descendants
+        def slow(**filters):
+            if 'expand' in self.actions:clock.now=30.
+            return descendants(**filters)
+        self.preview.descendants=slow
+        with self.assertRaisesRegex(AssertionError,'did not reach'):
+            module.configure_preview(self.preview,{10,20},focus=guard)
+        self.assertEqual(self.actions,['expand'])
+        self.assertEqual(self.probe.foreground_calls,[])
+
+    def test_preview_deadline_rejects_late_matching_commit_despite_diagnostic_failure(self):
+        module,_,clock,guard=self.commit_fixture()
+        descendants=self.preview.descendants
+        def slow(**filters):
+            if 'click' in self.actions:clock.now=30.25
+            return descendants(**filters)
+        self.preview.descendants=slow
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(Path,'write_text',side_effect=OSError('diagnostic failed')), \
+                self.assertRaisesRegex(AssertionError,'did not reach'):
+            module.configure_preview(self.preview,{10,20},Path(directory),focus=guard)
+        self.assertEqual(self.actions,['expand','click'])
+        self.assertEqual(self.probe.foreground_calls,[])
+
+    def test_preview_deadline_caps_final_sleep_and_starts_no_further_read(self):
+        for finished,expected in ((29.9375,[.0625]),(30.,[]),(30.25,[])):
+            with self.subTest(finished=finished):
+                module,_,clock,_=self.commit_fixture()
+                reads=[];sleeps=[]
+                def read():
+                    reads.append(clock.now)
+                    if len(reads)>1:self.fail('read started at or after deadline')
+                    clock.now=finished
+                    return False
+                def sleep(seconds):
+                    sleeps.append(seconds)
+                    clock.now+=seconds
+                clock.sleep=sleep
+                with self.assertRaisesRegex(AssertionError,'did not reach'):module.wait(read)
+                self.assertEqual(reads,[0.])
+                self.assertEqual(sleeps,expected)
+
+    def test_preview_deadline_preserves_timely_result_and_late_read_exception(self):
+        module,_,clock,_=self.commit_fixture()
+        clock.sleep=lambda seconds:self.fail('unexpected sleep')
+        def ready():
+            clock.now=29.9375
+            return self.target
+        self.assertIs(module.wait(ready),self.target)
+        primary=OSError('read failed')
+        def failed():
+            clock.now+=31
+            raise primary
+        with self.assertRaises(OSError) as caught:module.wait(failed)
+        self.assertIs(caught.exception,primary)
+
+    def test_commit_waits_for_transiently_absent_dropdown_without_repeating_input(self):
+        module,margins,clock,guard=self.commit_fixture()
+        descendants=self.preview.descendants
+        def available(**filters):
+            controls=descendants(**filters)
+            if 'click' in self.actions and clock.now==0:
+                return [c for c in controls if c is not margins]
+            return controls
+        self.preview.descendants=available
+        result=module.configure_preview(self.preview,{10,20},focus=guard)
+        self.assertEqual(clock.now,.15)
+        self.assertEqual(result['margins'],'None')
+        self.assertNotIn('commitPending',result)
+        self.assertEqual(self.actions,['expand','click'])
+        self.assertEqual(self.probe.foreground_calls,[])
+
+    def test_commit_absence_and_nonmatching_values_share_the_original_deadline(self):
+        module,margins,clock,guard=self.commit_fixture()
+        descendants=self.preview.descendants
+        def available(**filters):
+            controls=descendants(**filters)
+            if 'click' in self.actions:
+                if clock.now==0:return [c for c in controls if c is not margins]
+                margins.iface_value.CurrentValue='Default' if clock.now<.3 else 'synthetic-unreviewed'
+            return controls
+        self.preview.descendants=available
+        with tempfile.TemporaryDirectory() as directory:
+            folder=Path(directory)
+            with self.assertRaisesRegex(AssertionError,'did not reach'):
+                module.configure_preview(self.preview,{10,20},folder,focus=guard)
+            data=(folder/'preview-settings.json').read_text(encoding='utf-8')
+        self.assertNotIn('synthetic-unreviewed',data)
+        pending=json.loads(data)['requested']['commitPending']
+        self.assertEqual(set(pending),{'settingCode','missingCount','unchangedCount','otherCount'})
+        self.assertEqual((pending['settingCode'],pending['missingCount'],pending['unchangedCount']),(2,1,1))
+        self.assertGreater(pending['otherCount'],0)
+        self.assertGreaterEqual(clock.now,30)
+        self.assertLess(clock.now,30.2)
+        self.assertEqual(self.actions,['expand','click'])
+        self.assertEqual(self.probe.foreground_calls,[])
+
+    def test_commit_diagnostic_read_or_write_failure_preserves_original_exception(self):
+        for phase in ('read','write'):
+            with self.subTest(phase=phase),tempfile.TemporaryDirectory() as directory:
+                module,margins,_,guard=self.commit_fixture()
+                primary=OSError('expand failed')
+                def failed_read(**filters):raise RuntimeError('diagnostic read failed')
+                def fail():
+                    self.actions.append('expand')
+                    if phase=='read':self.preview.descendants=failed_read
+                    raise primary
+                margins.iface_expand_collapse.Expand=fail
+                with patch.object(Path,'write_text',side_effect=RuntimeError('diagnostic write failed')), \
+                        self.assertRaises(OSError) as caught:
+                    module.configure_preview(self.preview,{10,20},Path(directory),focus=guard)
+                self.assertIs(caught.exception,primary)
+                self.assertEqual(self.actions,['expand'])
+
+    def test_commit_success_still_requires_requested_evidence_write(self):
+        module,_,_,guard=self.commit_fixture()
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(Path,'write_text',side_effect=OSError('write failed')), \
+                self.assertRaisesRegex(OSError,'write failed'):
+            module.configure_preview(self.preview,{10,20},Path(directory),focus=guard)
+        self.assertEqual(self.actions,['expand','click'])
+
     def test_actual_configure_preview_foreign_focus_failure_dispatches_nothing(self):
         module,_=self.settings();guard=self.guard();self.probe.foreground_result=False
         with self.assertRaises(AssertionError):module.configure_preview(self.preview,{10,20},focus=guard)
@@ -428,6 +561,35 @@ class PrintPreviewFocusTests(unittest.TestCase):
         with self.assertRaises(AssertionError):module.configure_preview(self.preview,{10,20},focus=guard)
         self.assertEqual(self.actions,['expand','expand']);self.assertEqual(self.probe.foreground_calls,[200])
         self.assertGreaterEqual(clock.now,30);self.assertLess(clock.now,30.2)
+
+    def test_recovery_deadline_blocks_activation_after_slow_owned_foreground_read(self):
+        module,_,clock=self.lost_dropdown();guard=self.guard()
+        observe=guard.foreign_foreground
+        def delayed(control,binding):
+            foreign=observe(control,binding)
+            # Discovery is timely, but the final identity check consumes the remainder.
+            clock.now=29.875 if not clock.now else 30.
+            return foreign
+        guard.foreign_foreground=delayed
+        with self.assertRaisesRegex(AssertionError,'did not reach'):
+            module.configure_preview(self.preview,{10,20},focus=guard)
+        self.assertEqual(self.actions,['expand'])
+        self.assertEqual(self.probe.foreground_calls,[])
+        self.assertEqual(self.probe.activation_barriers,[])
+
+    def test_recovery_deadline_blocks_expand_after_slow_activation(self):
+        module,_,clock=self.lost_dropdown();guard=self.guard()
+        sync=self.probe.sync_activation
+        def delayed(hwnd,expected,report):
+            result=sync(hwnd,expected,report)
+            clock.now=30.125
+            return result
+        self.probe.sync_activation=delayed
+        with self.assertRaisesRegex(AssertionError,'did not reach'):
+            module.configure_preview(self.preview,{10,20},focus=guard)
+        self.assertEqual(self.actions,['expand'])
+        self.assertEqual(self.probe.foreground_calls,[200])
+        self.assertEqual(self.probe.activation_barriers,[200])
 
     def test_recovery_failed_foreground_activation_never_expands_again(self):
         module,margins,_=self.lost_dropdown();guard=self.guard();self.probe.foreground_result=False

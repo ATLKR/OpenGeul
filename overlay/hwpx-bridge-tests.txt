@@ -262,7 +262,7 @@
     expect(native.docId).toBe('old-doc');
     expect(native.sourcePath).toBe('/tmp/old.hwp');
     expect(native.revision).toBe(1);
-    expect(document.title).toBe('• old.hwp - HOP');
+    expect(document.title).toBe('• old.hwp - OpenGeul');
     expect(invokeMock).not.toHaveBeenCalledWith('close_document', { docId: 'old-doc' });
     expect(invokeMock).toHaveBeenCalledWith('close_document', { docId: 'incoming-doc' });
     expect(getWasmMock(setup.bridge, 'loadDocumentMock')).toHaveBeenCalledTimes(encryptedAttempt ? 1 : 0);
@@ -293,7 +293,7 @@
     expect((await opening)?.message).toBe('new.hwp — 1페이지');
     expect(setup.content()).toBe('NEW');
     expect(setup.bridge.hasUnsavedChanges()).toBe(false);
-    expect(document.title).toBe('new.hwp - HOP');
+    expect(document.title).toBe('new.hwp - OpenGeul');
     expect(invokeMock).toHaveBeenCalledWith('close_document', { docId: 'old-doc' });
     expect(invokeMock).not.toHaveBeenCalledWith('close_document', { docId: 'incoming-doc' });
   });
@@ -344,7 +344,7 @@
     expect((await creating)?.message).toBe('새 문서.hwp — 1페이지');
     expect(setup.content()).toBe('BLANK');
     expect(setup.bridge.hasUnsavedChanges()).toBe(false);
-    expect(document.title).toBe('새 문서.hwp - HOP');
+    expect(document.title).toBe('새 문서.hwp - OpenGeul');
     expect(invokeMock).toHaveBeenCalledWith('close_document', { docId: 'old-doc' });
     expect(invokeMock).not.toHaveBeenCalledWith('close_document', { docId: 'incoming-doc' });
   });
@@ -390,4 +390,196 @@
     await expect(opening).rejects.toThrow('문서 교체를 준비하는 동안 현재 문서가 변경');
     expectEditedDocumentPreserved(setup, 'OLD +EDIT', true);
     expect(passwordLoad).toHaveBeenCalledTimes(1);
+  });
+
+  function editorFor(
+    bridge: TauriBridge, deactivate: () => void,
+    input: import('@/upstream/editor').InputHandler | null = null,
+  ) {
+    let generation = 1;
+    let handle = {};
+    Object.defineProperties(bridge, {
+      documentGeneration: { get: () => generation },
+      borrowDocumentHandle: { value: () => handle },
+    });
+    const notify = vi.fn();
+    bridge.onFileNameChanged = notify;
+    const binding = bindDocumentEditor(bridge, deactivate, () => input);
+    return {
+      binding, notify,
+      replace: (reuse = false) => {
+        if (!reuse) handle = {};
+        generation++;
+        bridge.onFileNameChanged?.('next.hwp');
+      },
+      changeHandle: () => { handle = {}; },
+    };
+  }
+
+  it.each([true, false])('retires both histories before post-commit IPC with reused handle=%s', async (blank) => {
+    const s = await replacementSetup();
+    const history = { undo: true, redo: true };
+    const deactivate = vi.fn(() => { history.undo = history.redo = false; });
+    const editor = editorFor(s.bridge, deactivate);
+    const mock = getWasmMock(s.bridge, blank ? 'createNewDocumentMock' : 'loadDocumentMock');
+    mock.mockImplementation(() => {
+      editor.replace(blank);
+      return { pageCount: 1, fontsUsed: [] };
+    });
+    s.deferNative(blank ? 'close_document' : 'note_finder_recent_document');
+    const loading = blank ? s.bridge.createNewDocumentAsync() : s.bridge.openDocumentByPath('/tmp/new.hwp');
+    await s.entered.promise;
+    try {
+      expect(editor.binding.current()).toBe(false);
+      expect(history).toEqual({ undo: false, redo: false });
+      expect(deactivate).toHaveBeenCalledOnce();
+    } finally { s.blocked.resolve(); }
+    expect(await loading).not.toBeNull();
+    expect(editor.binding.begin().publish(vi.fn())).toBe(true);
+    expect(editor.binding.current()).toBe(true);
+    expect(deactivate).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])('retires the old table drag before publication, reused handle=%s', async reuse => {
+    const s = await replacementSetup();
+    const { onMouseMove, onMouseUp } = await import('@upstream/engine/input-handler-mouse');
+    const target = new EventTarget();
+    const frames = new Map<number, FrameRequestCallback>();
+    let frame = 0;
+    const cancelled = vi.fn((id: number) => frames.delete(id));
+    vi.stubGlobal('document', target);
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      frames.set(++frame, callback);
+      return frame;
+    });
+    vi.stubGlobal('cancelAnimationFrame', cancelled);
+    try {
+      const input = {
+        isMoveDragging: true, moveDragState: { totalDeltaH: -900 }, dragRafId: 0,
+        container: { style: { cursor: 'move' } },
+        updateMoveDrag: vi.fn(), finishMoveDrag: vi.fn(),
+        onMouseUpBound: vi.fn((e: Event) => onMouseUp.call(input, e as MouseEvent)),
+      };
+      const start = () => {
+        target.addEventListener('mouseup', input.onMouseUpBound, { once: true });
+        onMouseMove.call(input, { clientX: 24, clientY: 36 } as MouseEvent);
+      };
+      const retire = vi.fn();
+      const editor = editorFor(s.bridge, retire, input as unknown as import('@/upstream/editor').InputHandler);
+      start();
+      expect(frames.size).toBe(1);
+      s.bridge.onFileNameChanged?.('only-a-rename.hwp');
+      expect(cancelled).not.toHaveBeenCalled();
+      expect(input.isMoveDragging).toBe(true);
+      editor.replace(reuse);
+      expect(editor.binding.current()).toBe(false);
+      expect(retire).toHaveBeenCalledOnce();
+      expect(cancelled).toHaveBeenCalledExactlyOnceWith(1);
+      expect(input.dragRafId).toBe(0);
+      expect(input.isMoveDragging).toBe(false);
+      expect(input.moveDragState).toBeNull();
+      expect(input.container.style.cursor).toBe('');
+      target.dispatchEvent(new Event('mouseup'));
+      expect(input.onMouseUpBound).not.toHaveBeenCalled();
+      expect(editor.binding.begin().publish(vi.fn())).toBe(true);
+      input.moveDragState = { totalDeltaH: 240 };
+      input.isMoveDragging = true;
+      start();
+      expect(input.dragRafId).toBe(2);
+      for (const callback of frames.values()) callback(0);
+      target.dispatchEvent(new Event('mouseup'));
+      expect(input.updateMoveDrag).toHaveBeenCalledOnce();
+      expect(input.onMouseUpBound).toHaveBeenCalledOnce();
+      expect(input.finishMoveDrag).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps history on save rename, parse failure and password cancellation', async () => {
+    const s = await replacementSetup();
+    const deactivate = vi.fn();
+    const editor = editorFor(s.bridge, deactivate);
+    s.bridge.onFileNameChanged?.('renamed.hwp');
+    expect(editor.notify).toHaveBeenCalledWith('renamed.hwp');
+    const failure = new Error('invalid');
+    getWasmMock(s.bridge, 'loadDocumentMock').mockImplementation(() => { throw failure; });
+    await expect(s.bridge.openDocumentByPath('/tmp/new.hwp')).rejects.toBe(failure);
+    const encrypted = s.deferPassword();
+    passwordPrompt.mockResolvedValueOnce(null);
+    expect(await s.bridge.openDocumentByPath('/tmp/new.hwp')).toBeNull();
+    expect(encrypted).not.toHaveBeenCalled();
+    expect(editor.binding.current()).toBe(true);
+    expect(deactivate).not.toHaveBeenCalled();
+  });
+
+  it('only retires after successful password entry, before initialization', async () => {
+    const s = await replacementSetup();
+    const deactivate = vi.fn();
+    const editor = editorFor(s.bridge, deactivate);
+    const encrypted = s.deferPassword();
+    encrypted.mockImplementation(() => editor.replace());
+    const loading = s.bridge.openDocumentByPath('/tmp/new.hwp');
+    await s.entered.promise;
+    try {
+      expect(editor.binding.current()).toBe(true);
+      expect(deactivate).not.toHaveBeenCalled();
+    } finally { s.blocked.resolve(); }
+    expect(await loading).not.toBeNull();
+    expect(editor.binding.current()).toBe(false);
+    expect(deactivate).toHaveBeenCalledOnce();
+  });
+
+  it('rejects stale font/canvas completions, including a reused document handle', async () => {
+    const s = await replacementSetup();
+    const deactivate = vi.fn();
+    const editor = editorFor(s.bridge, deactivate);
+    editor.replace();
+    const slow = editor.binding.begin();
+    editor.replace(true);
+    expect(slow.matches()).toBe(false);
+    expect(deactivate).toHaveBeenCalledTimes(2);
+    expect(editor.binding.begin().publish(vi.fn())).toBe(true);
+    expect(slow.publish(vi.fn())).toBe(false);
+    expect(editor.binding.current()).toBe(true);
+    editor.changeHandle();
+    expect(editor.binding.current()).toBe(false);
+  });
+
+  it('holds a failing retirement outside the native rollback and never exposes old history', async () => {
+    const s = await replacementSetup();
+    const error = new Error('retirement failed');
+    const editor = editorFor(s.bridge, () => { throw error; });
+    getWasmMock(s.bridge, 'createNewDocumentMock').mockImplementation(() => {
+      editor.replace(true);
+      return { pageCount: 1, fontsUsed: [] };
+    });
+    expect(await s.bridge.createNewDocumentAsync()).not.toBeNull();
+    expect(invokeMock).not.toHaveBeenCalledWith('close_document', { docId: 'incoming-doc' });
+    expect(invokeMock).toHaveBeenCalledWith('close_document', { docId: 'old-doc' });
+    expect(editor.binding.current()).toBe(false);
+    expect(() => editor.binding.begin()).toThrow(error);
+    expect(editor.binding.current()).toBe(false);
+    expect(() => editor.binding.begin()).toThrow(error);
+    expect(editor.binding.current()).toBe(false);
+  });
+
+
+  it('publishes only a successful activation of the same document', async () => {
+    const s = await replacementSetup();
+    const editor = editorFor(s.bridge, vi.fn());
+    editor.replace();
+    const first = editor.binding.begin();
+    const error = new Error('caret activation failed');
+    expect(() => first.publish(() => { throw error; })).toThrow(error);
+    expect(editor.binding.current()).toBe(false);
+    expect(first.publish(() => editor.replace(true))).toBe(false);
+    expect(editor.binding.current()).toBe(false);
+    const stale = vi.fn();
+    expect(first.publish(stale)).toBe(false);
+    expect(stale).not.toHaveBeenCalled();
+    const current = vi.fn();
+    expect(editor.binding.begin().publish(current)).toBe(true);
+    expect(current).toHaveBeenCalledOnce();
+    expect(editor.binding.current()).toBe(true);
   });

@@ -72,6 +72,13 @@ EXPECTED_BROWSER_CASES = tuple(sorted(PREFIX + name for name in (*BASELINE_COMMO
 EXPECTED_NATIVE_CASES = tuple(sorted(PREFIX + name for name in (*BASELINE_COMMON, *BASELINE_NATIVE, *COMMON_CHECKS, *NATIVE_CHECKS)))
 # Reviewed counts are independent of test discovery and cannot shrink with deletion.
 EXPECTED_COUNTS = {'browser': 21, 'native': 42}
+NATIVE_TSF_HELPERS = (
+    'e2e/native_tsf_profile_adapter.py', 'e2e/native_tsf_profile/wire.h',
+    'e2e/native_tsf_profile/profile_query.cpp', 'e2e/native_tsf_profile/worker.py',
+    'e2e/native_tsf_profile/protocol.py', 'e2e/native_tsf_profile/build.py',
+    'e2e/native_tsf_profile/mode_query.h',
+    'suite/e2e/native_compiler_tools.py',
+)
 HELPERS = (
     'scripts/ensure-korean-ime.ps1', 'scripts/korean_ime_readiness.py',
     'e2e/advanced_edit_oracle.py', 'e2e/advanced_edit_cases.py',
@@ -89,7 +96,7 @@ HELPERS = (
     'e2e/webview_debug.py', 'e2e/requirements.txt',
     'e2e/uia_snapshot.py', 'scripts/releasekit.py', 'scripts/windows_arch.py',
     'scripts/equation_dialog_focus.py', 'scripts/prepare_upstream.py',
-)
+) + NATIVE_TSF_HELPERS + ('e2e/native_focus_snapshot.py',)
 
 
 def manifest(mode):

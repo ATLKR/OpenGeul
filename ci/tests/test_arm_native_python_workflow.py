@@ -6,11 +6,16 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT/'ci'))
 from policy import load_workflow
+from native_tsf_workflow import SIDECAR
 
 
 class NativeArmPythonWorkflowTests(unittest.TestCase):
     def setup(self, job):
-        actions=[s['with'] for s in job['steps'] if s.get('uses','').startswith('actions/setup-python@')]
+        sidecars=[s for s in job['steps'] if s.get('name')==SIDECAR['name']]
+        if sidecars:
+            self.assertEqual(sidecars,[SIDECAR])
+            self.assertEqual(job['runs-on'],'windows-11-arm')
+        actions=[s['with'] for s in job['steps'] if s.get('uses','').startswith('actions/setup-python@') and s not in sidecars]
         self.assertEqual(len(actions),1)
         self.assertEqual(actions[0]['python-version'],'3.12')
         return actions[0]

@@ -304,7 +304,7 @@ class OwnedPreviewFocus:
                 try:(self.evidence_dir/'print-focus-diagnostic.json').write_bytes(data)
                 except OSError:pass
 
-    def prepare(self,control,phase,*,binding=None):
+    def prepare(self,control,phase,*,binding=None,check_deadline=None):
         entry={'phase':phase,'operation':'prepare-before-input','foregroundBefore':self.probe.foreground()}
         try:
             # Binding precedes the one activation attempt; actual foreground is never fabricated.
@@ -323,6 +323,7 @@ class OwnedPreviewFocus:
                 if not entry['foreignForegroundAtRecovery']:
                     raise AssertionError('Conditional print recovery no longer has foreign foreground')
             if entry['foregroundAtActivation']!=self.preview_window:
+                if check_deadline is not None:check_deadline()
                 entry['setForegroundReturned']=self.probe.set_foreground(self.preview_window)
                 if not entry['setForegroundReturned']:raise AssertionError('Owned print foreground request failed')
                 entry['activationBarrier']={}
