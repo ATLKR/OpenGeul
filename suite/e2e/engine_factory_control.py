@@ -765,8 +765,11 @@ def child(core,backend,path,digest,nonce):
     code=request['moduleCode'];end=request['deadline'];action=request['actionDeadline']
     require(type(code)is int and code in CASES and (code == 1 if writer_file else path.parent.name=='case-'+str(code))
         and type(nonce)is int and 0<nonce<2**128 and type(request['nonce'])is int and request['nonce']==nonce)
+    # Match the parent's deadline calculation. On the same clock tick,
+    # subtracting now from that deadline can round above CASE_SECONDS.
+    now=time.monotonic()
     require(type(end)in(int,float)and math.isfinite(end)and type(action)in(int,float)
-        and math.isfinite(action)and 0<end-time.monotonic()<=CASE_SECONDS and action==end-RESERVE_SECONDS)
+        and math.isfinite(action)and now<end<=now+CASE_SECONDS and action==end-RESERVE_SECONDS)
     require(request['source']==SOURCE and backend.source_pins()==request['pins'],15)
     backend.checkout(SOURCE);source_pins();verify_root_files(backend.ROOT)
     branding=backend.branding_module();branding.context(SOURCE,request['run']);suite=Path(request['suite'])

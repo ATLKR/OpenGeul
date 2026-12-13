@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import math
 from pathlib import Path
 import py_compile
 import sys
@@ -467,6 +468,32 @@ class PortableFactoryTests(unittest.TestCase):
                 self.assertEqual(json.loads((out/'receipt.numeric.json').read_bytes()),expected)
                 self.assertEqual(prior,expected)
 
+    def test_child_same_tick_deadline_matches_parent_but_not_the_next_float(self):
+        m=self.m
+        now=250.109
+        limit=now+m.CASE_SECONDS
+        self.assertGreater(limit-now,m.CASE_SECONDS)
+        class SourceCheckReached(Exception):pass
+        def source_pins():raise SourceCheckReached
+        root=REPO/'synthetic-control'
+        path=root/'runtime-private'/'case-1'/'request.json'
+        def invoke(end,action):
+            request=dict(source=CALLER,pins={},suite='U',run=17,moduleCode=1,
+                nonce=1,deadline=end,actionDeadline=action)
+            raw=json.dumps(request).encode('ascii')
+            backend=types.SimpleNamespace(read=lambda _: (request,raw),source_pins=source_pins)
+            m.child(m,backend,path,digest(raw),1)
+        with patch.multiple(m,SOURCE=CALLER,OUTPUT_ROOT=root,
+                sys=types.SimpleNamespace(modules=sys.modules,platform='win32'),
+                time=types.SimpleNamespace(monotonic=lambda:now)):
+            with self.assertRaises(SourceCheckReached):
+                invoke(limit,limit-m.RESERVE_SECONDS)
+            for end in (now,math.nextafter(now,-math.inf),math.nextafter(limit,math.inf)):
+                with self.subTest(end=end),self.assertRaises(m.Rejected):
+                    invoke(end,end-m.RESERVE_SECONDS)
+            with self.assertRaises(m.Rejected):
+                invoke(limit,math.nextafter(limit-m.RESERVE_SECONDS,math.inf))
+
     def test_full_controller_routes_distinct_file_child_only_after_all_three_v1_actors(self):
         m=self.m;ctx=self.live_context();prior=self.prior_disposal()
         sha='00000001'*5;ctx.expected=sha
@@ -514,6 +541,8 @@ class PortableFactoryTests(unittest.TestCase):
             import calc_early_cleanup
             stack.enter_context(patch.object(calc_early_cleanup,'await_actor',retire))
             result=m.controller(m,backend,17)
+            self.assertEqual((result['stopCode'],len(ends),len(result['actors']),len(result['cases'])),
+                             (0,4,3,3))
             self.assertEqual(calls,['case-1','case-4','case-5','writer-file'])
             self.assertEqual(len(attempts),1)
             self.assertEqual(result,prior)
