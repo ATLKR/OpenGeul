@@ -201,4 +201,145 @@ class PreparationTests(unittest.TestCase):
         self.assertEqual(packet['compilerRows'],[[1,4312,1,20,0]])
 
 
+sdk=importlib.import_module('native_uia_sdk_preparation')
+
+
+class HostSdkArm64Tests(unittest.TestCase):
+    """Use synthetic PE files and a sealed fake process boundary."""
+
+    def test_recipe_is_pinned_for_both_fixture_and_library(self):
+        for fixture in (False, True):
+            for arch in ('x64', 'arm64'):
+                text = sdk.compile_recipe(arch, '14.44.35207', '10.0.26100.0', fixture=fixture)
+                self.assertIn('call "%~1" '+arch+' 10.0.26100.0 -vcvars_ver=14.44.35207', text)
+                self.assertEqual(text.count('--no-default-config --target=aarch64-pc-windows-msvc'),
+                                 (1 + int(fixture)) if arch == 'arm64' else 0)
+                self.assertEqual(text.count('/W4 /WX /utf-8 /guard:cf'), 1 + int(fixture))
+                self.assertIn('/MACHINE:'+arch.upper()+' /guard:cf /DYNAMICBASE /NXCOMPAT', text)
+
+    def test_fixed_native_directory_rejects_foreign_or_ambiguous_program_files(self):
+        self.assertTrue(hasattr(sdk,'_arm_llvm_tools'))
+        with patch.object(sdk,'os',SimpleNamespace(environ={'ProgramFiles':r'C:\Program Files'})), \
+             patch.object(sdk.shared,'_absolute',lambda path:path):
+            self.assertEqual(sdk._arm_llvm_tools(),[Path(r'C:\Program Files')/'LLVM/bin'/tool
+                                                    for tool in ('clang-cl.exe','lld-link.exe')])
+        for location in ('', 'LLVM', r'\\host\share\Program Files', r'C:\tools\..\Program Files',
+                         r'C:\Program Files (x86)', r'C:\Other\Program Files', r'C:\Program Files:stream'):
+            with self.subTest(location=location), patch.object(sdk, 'os', SimpleNamespace(environ={'ProgramFiles':location})):
+                with self.assertRaises(sdk.PreparationError):sdk._arm_llvm_tools()
+        with patch.object(sdk, 'os', SimpleNamespace(environ={'ProgramFiles':r'C:\Program Files',
+                                                              'ProgramW6432':r'D:\Program Files'})):
+            with self.assertRaises(sdk.PreparationError):sdk._arm_llvm_tools()
+
+    def setup_host(self, arch='arm64'):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.out=root/'output'; self.calls=[]
+        machine = 0xaa64 if arch=='arm64' else 0x8664
+        self.python=executable(root/'python.exe',machine)
+        for file in sdk.SOURCES:(root/file).write_bytes(b'synthetic')
+        self.llvm=[executable(root/name,machine) for name in ('clang-cl.exe','lld-link.exe')]
+        self.msvc=[executable(root/name,machine) for name in ('cl.exe','link.exe')]
+        self.selection={'toolsetVersion':'14.44.35207','installationRoot':str(root),
+                        'vcvars':{'path':str(root/'vcvarsall.bat')}}
+        self.arch={'processMachine':0,'nativeMachine':machine,'processArchitecture':arch,'nativeArchitecture':arch}
+        budget=SimpleNamespace(started=1.,deadline=31.,work_deadline=28.,now=lambda **kw:2.)
+        def stub(stage_runtime, folder, stage, script, actual_budget, receipt, arguments):
+            self.assertIs(actual_budget,budget)
+            self.calls.append(stage)
+            receipt['stages'].append(dict(stage=stage,natural=True,handlesClosed=True,cleanupErrors=[],
+                command=[receipt['command']['path'],'/d','/c',script.name,*map(str,arguments)]))
+            if stage=='discover':(folder/'selection.txt').write_text(str(root),encoding='utf-8')
+            else:
+                executable(folder/'native-uia-sdk.dll',machine,dll=True)
+                if self.changed_during_compile:self.llvm[0].write_bytes(self.llvm[0].read_bytes()+b'changed')
+        self.changed_during_compile=False
+        absolute=sdk.shared._absolute
+        def synthetic_absolute(path):
+            return path if str(path)==r'C:\Windows' else absolute(path)
+        self.enterContext(patch.object(sdk.shared,'_absolute',synthetic_absolute))
+        pin,pe=sdk.pin,sdk.pe
+        def synthetic_pin(file,**kwargs):
+            return {'bytes':1,'sha256':'a'*64} if file.name=='vswhere.exe' else pin(file,**kwargs)
+        def synthetic_pe(file,**kwargs):
+            return {'path':str(file)} if str(file).lower().endswith('cmd.exe') else pe(file,**kwargs)
+        for name,value in (('ROOT',root),('sys',SimpleNamespace(executable=str(self.python))),
+                ('os',SimpleNamespace(name='nt',environ={'ProgramFiles(x86)':str(root),'ProgramFiles':r'C:\Program Files'})),
+                ('_support',lambda **kw:{}),('pin',synthetic_pin),('pe',synthetic_pe),('exported_names',lambda *a,**kw:None),
+                ('PrivateRuntime',lambda env:object()),('_sdk',lambda *a:dict(version='10.0.26100.0',files={}))):
+            self.enterContext(patch.object(sdk,name,value))
+        self.enterContext(patch.object(sdk.shared,'_Budget',return_value=budget))
+        self.enterContext(patch.object(sdk.shared,'_msvc_selection',return_value=(self.selection,self.msvc)))
+        self.enterContext(patch.object(sdk.shared,'_run_stage',stub))
+        self.enterContext(patch.object(sdk.shared.native_arch,'observe_native_architecture',lambda:self.arch))
+        self.select=self.enterContext(patch.object(sdk,'_arm_llvm_tools',return_value=self.llvm,create=True))
+
+    def test_real_entry_uses_only_llvm_on_arm_and_rechecks_both_toolsets(self):
+        self.setup_host()
+        descriptor=sdk.prepare_backend(self.out)
+        receipt=json.loads((self.out/'preparation.json').read_bytes())
+        self.assertEqual(receipt['stages'][1]['command'][-2:],list(map(str,self.llvm)))
+        self.assertEqual(sdk.require_prepared(descriptor),self.out/'native-uia-sdk.dll')
+        pin=sdk.pin_native_tool
+        for changed in self.llvm+self.msvc:
+            def different(tool,*args,**kwargs):
+                result=pin(tool,*args,**kwargs)
+                if tool==changed:result['sha256']='0'*64
+                return result
+            with self.subTest(tool=changed.name),patch.object(sdk,'pin_native_tool',different):
+                with self.assertRaises(AssertionError):sdk.require_prepared(descriptor)
+        self.assertEqual(self.calls,['discover','compile'])
+
+    def test_replay_refuses_alternate_argv_even_with_an_updated_receipt_pin(self):
+        self.setup_host()
+        descriptor=sdk.prepare_backend(self.out)
+        path=self.out/'preparation.json'
+        receipt=json.loads(path.read_bytes())
+        receipt['stages'][1]['command'][-2:]=list(map(str,self.msvc))
+        path.write_text(json.dumps(receipt),encoding='utf-8')
+        descriptor['preparationReceipt'].update(sdk.pin(path))
+        with self.assertRaises(AssertionError):sdk.require_prepared(descriptor)
+        self.assertEqual(self.calls,['discover','compile'])
+
+    def test_compiler_drift_rejects_without_retry(self):
+        self.setup_host();self.changed_during_compile=True
+        with self.assertRaises(AssertionError):sdk.prepare_backend(self.out)
+        self.assertEqual(self.calls,['discover','compile'])
+
+    def test_missing_arm_llvm_refuses_before_compile(self):
+        self.setup_host();self.llvm[0].unlink()
+        with self.assertRaises(AssertionError):sdk.prepare_backend(self.out)
+        self.assertEqual(self.calls,['discover'])
+
+    def test_x64_keeps_original_msvc_only(self):
+        self.setup_host('x64')
+        descriptor=sdk.prepare_backend(self.out)
+        receipt=json.loads((self.out/'preparation.json').read_bytes())
+        self.assertEqual(receipt['stages'][1]['command'][-2:],list(map(str,self.msvc)))
+        self.assertEqual(sdk.require_prepared(descriptor),self.out/'native-uia-sdk.dll')
+        self.select.assert_not_called()
+
+    def test_wrong_llvm_machine_aborts_before_compile(self):
+        self.setup_host()
+        executable(self.llvm[1],0x8664)
+        with self.assertRaises(AssertionError):sdk.prepare_backend(self.out)
+        self.assertEqual(self.calls,['discover'])
+
+    def test_different_path_fd_identity_aborts_before_compile(self):
+        self.setup_host()
+        pin=sdk.pin_native_tool
+        def mismatch(tool,*args,**kwargs):
+            result=pin(tool,*args,**kwargs)
+            if tool==self.llvm[0]:
+                for label in ('fdBefore','fdAfter'):kwargs['facts'][label]['st_ino']+=1
+            return result
+        with patch.object(sdk,'pin_native_tool',mismatch):
+            with self.assertRaises(AssertionError):sdk.prepare_backend(self.out)
+        self.assertEqual(self.calls,['discover'])
+
+    def test_emulated_host_cannot_select_arm_llvm(self):
+        self.setup_host();self.arch.update(processMachine=0x8664)
+        with self.assertRaises(AssertionError):sdk.prepare_backend(self.out)
+        self.assertEqual(self.calls,['discover'])
+
+
 if __name__=='__main__':unittest.main()

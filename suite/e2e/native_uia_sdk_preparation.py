@@ -550,11 +550,40 @@ class PrivateRuntime(shared._Runtime):
         return self.native.OwnedOfficeProcess(argv,folder,environment=self.environment)
 
 
+def _arm_llvm_tools():
+    # No PATH, alternate installation, bundled x64 tools or per-attempt fallback.
+    root=os.environ.get('ProgramFiles')
+    native=os.environ.get('ProgramW6432',root)
+    need(type(root)is str and re.fullmatch(r'[a-z]:\\Program Files',root,re.I|re.ASCII)
+        and type(native)is str and native.casefold()==root.casefold(),4)
+    folder=shared._absolute(Path(root)/'LLVM/bin')
+    return [folder/'clang-cl.exe',folder/'lld-link.exe']
+
+
+def _arm_llvm_pins(python,check):
+    need(python['machine']==0xaa64 and python==host_python(check=check),4)
+    shared.native_arch.validate_native_architecture(shared.native_arch.observe_native_architecture(),'arm64')
+    check()
+    tools=_arm_llvm_tools();pins={}
+    for tool in tools:
+        facts={}
+        pin_row=pin_native_tool(tool,'arm64',check=check,facts=facts,compiler_mode='clang-lld')
+        # The generic LLVM path and FD observations are stable separately.
+        # Require their join too, just as for the original MSVC pair.
+        path,fd=facts['pathBefore'],facts['fdBefore']
+        need(path==facts['pathAfter'] and fd==facts['fdAfter'] and path['st_size']==pin_row['bytes']
+            and all(path[k]==fd[k] for k in ('st_dev','st_ino','st_size')),4)
+        pins[tool.name]=dict(pin=pin_row,stat=facts)
+    check()
+    return tools,pins
+
+
 def compile_recipe(architecture,toolset,sdk_version,*,fixture=False):
     need(architecture in('x64','arm64')and type(fixture)is bool,4)
     need(type(toolset)is str and re.fullmatch(r'\d{2}\.\d{2}\.\d{4,6}',toolset),4)
     need(type(sdk_version)is str and re.fullmatch(r'\d{1,3}(?:\.\d{1,6}){3}',sdk_version),4)
     flags='/nologo /c /O2 /MT /EHsc /std:c++17 /W4 /WX /utf-8 /guard:cf'
+    if architecture=='arm64':flags='--no-default-config --target=aarch64-pc-windows-msvc '+flags
     text='@echo off\nset "VSCMD_SKIP_SENDTELEMETRY=1"\ncall "%~1" '+architecture+' '+sdk_version+' -vcvars_ver='+toolset+' >nul 2>&1\nif errorlevel 1 exit /b 1\n'
     text+='"%~2" '+flags+' native_uia_sdk.cpp /Fonative_uia_sdk.obj >compiler.stdout 2>compiler.stderr\nif errorlevel 1 exit /b 1\n'
     objects='native_uia_sdk.obj'
@@ -563,6 +592,7 @@ def compile_recipe(architecture,toolset,sdk_version,*,fixture=False):
         objects+=' native_uia_sdk_fixture.obj'
     name='native-uia-sdk-fixture.exe'if fixture else'native-uia-sdk.dll'
     mode='/SUBSYSTEM:CONSOLE'if fixture else'/DLL'
+    if architecture=='arm64':mode+=' /WX'
     text+='"%~3" /NOLOGO '+mode+' /MACHINE:'+('X64'if architecture=='x64'else'ARM64')+' /guard:cf /DYNAMICBASE /NXCOMPAT /OUT:'+name+' '+objects+' OleAut32.lib kernel32.lib >>compiler.stdout 2>>compiler.stderr\nif errorlevel 1 exit /b 1\n'
     if fixture:text+=name+' >fixture.stdout 2>fixture.stderr\n'
     return text+'exit /b %errorlevel%\n'
@@ -637,9 +667,17 @@ def _prepare(output_folder,python_executable,fixture,*,budget=None,numeric=None)
         compiler=dict(selection=selection,before={},after={},statBefore={},statAfter={});receipt.update(compiler=compiler,sdk=sdk)
         for tool in tools:
             facts={};compiler['before'][tool.name]=pin_native_tool(tool,architecture,check=budget.now,facts=facts,compiler_mode='msvc');compiler['statBefore'][tool.name]=facts
+        selected=tools
+        if architecture=='arm64':
+            selected,compiler['llvmBefore']=_arm_llvm_pins(python,budget.now)
         compile_script=folder/'compile.cmd';compile_script.write_text(compile_recipe(architecture,selection['toolsetVersion'],sdk['version'],fixture=fixture),encoding='ascii')
-        _phase(numeric,8);shared._run_stage(runtime,folder,'compile',compile_script,budget,receipt,[Path(selection['vcvars']['path']),*tools])
+        _phase(numeric,8);shared._run_stage(runtime,folder,'compile',compile_script,budget,receipt,[Path(selection['vcvars']['path']),*selected])
         _phase(numeric,9)
+        if architecture=='arm64':
+            _,compiler['llvmAfter']=_arm_llvm_pins(python,budget.now)
+            need(compiler['llvmBefore']==compiler['llvmAfter'],4)
+            need(receipt['stages'][1]['command']==[command['path'],'/d','/c','compile.cmd',
+                selection['vcvars']['path'],*map(str,selected)],4)
         for tool in tools:
             facts={};compiler['after'][tool.name]=pin_native_tool(tool,architecture,check=budget.now,facts=facts,compiler_mode='msvc');compiler['statAfter'][tool.name]=facts
         need(compiler['before']==compiler['after']and compiler['statBefore']==compiler['statAfter'],4)
@@ -719,6 +757,11 @@ def require_prepared(descriptor,*,python_executable=None,check=None,preparation_
     shared._validate_msvc_stat_facts(dict(before=receipt['compiler']['statBefore'],after=receipt['compiler']['statAfter']),receipt['compiler']['before'])
     selection,tools=shared._msvc_selection(receipt['compiler']['selection']['installationRoot'],python['architecture'],check)
     need(selection==receipt['compiler']['selection'],6)
+    if python['architecture']=='arm64':
+        selected,pins=_arm_llvm_pins(python,check)
+        need(pins==receipt['compiler']['llvmBefore']==receipt['compiler']['llvmAfter'],6)
+        need(receipt['stages'][1]['command']==[receipt['command']['path'],'/d','/c','compile.cmd',
+            selection['vcvars']['path'],*map(str,selected)],6)
     for tool in tools:need(pin_native_tool(tool,python['architecture'],check=check,compiler_mode='msvc')==receipt['compiler']['before'][tool.name],6)
     check()
     need((library.parent/'compile.cmd').read_text(encoding='ascii')==compile_recipe(python['architecture'],selection['toolsetVersion'],receipt['sdk']['version']),6)
