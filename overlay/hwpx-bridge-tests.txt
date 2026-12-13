@@ -391,3 +391,136 @@
     expectEditedDocumentPreserved(setup, 'OLD +EDIT', true);
     expect(passwordLoad).toHaveBeenCalledTimes(1);
   });
+
+  function editorFor(bridge: TauriBridge, deactivate: () => void) {
+    let generation = 1;
+    let handle = {};
+    Object.defineProperties(bridge, {
+      documentGeneration: { get: () => generation },
+      borrowDocumentHandle: { value: () => handle },
+    });
+    const notify = vi.fn();
+    bridge.onFileNameChanged = notify;
+    const binding = bindDocumentEditor(bridge, deactivate);
+    return {
+      binding, notify,
+      replace: (reuse = false) => {
+        if (!reuse) handle = {};
+        generation++;
+        bridge.onFileNameChanged?.('next.hwp');
+      },
+      changeHandle: () => { handle = {}; },
+    };
+  }
+
+  it.each([true, false])('retires both histories before post-commit IPC with reused handle=%s', async (blank) => {
+    const s = await replacementSetup();
+    const history = { undo: true, redo: true };
+    const deactivate = vi.fn(() => { history.undo = history.redo = false; });
+    const editor = editorFor(s.bridge, deactivate);
+    const mock = getWasmMock(s.bridge, blank ? 'createNewDocumentMock' : 'loadDocumentMock');
+    mock.mockImplementation(() => {
+      editor.replace(blank);
+      return { pageCount: 1, fontsUsed: [] };
+    });
+    s.deferNative(blank ? 'close_document' : 'note_finder_recent_document');
+    const loading = blank ? s.bridge.createNewDocumentAsync() : s.bridge.openDocumentByPath('/tmp/new.hwp');
+    await s.entered.promise;
+    try {
+      expect(editor.binding.current()).toBe(false);
+      expect(history).toEqual({ undo: false, redo: false });
+      expect(deactivate).toHaveBeenCalledOnce();
+    } finally { s.blocked.resolve(); }
+    expect(await loading).not.toBeNull();
+    expect(editor.binding.begin().publish(vi.fn())).toBe(true);
+    expect(editor.binding.current()).toBe(true);
+    expect(deactivate).toHaveBeenCalledOnce();
+  });
+
+  it('keeps history on save rename, parse failure and password cancellation', async () => {
+    const s = await replacementSetup();
+    const deactivate = vi.fn();
+    const editor = editorFor(s.bridge, deactivate);
+    s.bridge.onFileNameChanged?.('renamed.hwp');
+    expect(editor.notify).toHaveBeenCalledWith('renamed.hwp');
+    const failure = new Error('invalid');
+    getWasmMock(s.bridge, 'loadDocumentMock').mockImplementation(() => { throw failure; });
+    await expect(s.bridge.openDocumentByPath('/tmp/new.hwp')).rejects.toBe(failure);
+    const encrypted = s.deferPassword();
+    passwordPrompt.mockResolvedValueOnce(null);
+    expect(await s.bridge.openDocumentByPath('/tmp/new.hwp')).toBeNull();
+    expect(encrypted).not.toHaveBeenCalled();
+    expect(editor.binding.current()).toBe(true);
+    expect(deactivate).not.toHaveBeenCalled();
+  });
+
+  it('only retires after successful password entry, before initialization', async () => {
+    const s = await replacementSetup();
+    const deactivate = vi.fn();
+    const editor = editorFor(s.bridge, deactivate);
+    const encrypted = s.deferPassword();
+    encrypted.mockImplementation(() => editor.replace());
+    const loading = s.bridge.openDocumentByPath('/tmp/new.hwp');
+    await s.entered.promise;
+    try {
+      expect(editor.binding.current()).toBe(true);
+      expect(deactivate).not.toHaveBeenCalled();
+    } finally { s.blocked.resolve(); }
+    expect(await loading).not.toBeNull();
+    expect(editor.binding.current()).toBe(false);
+    expect(deactivate).toHaveBeenCalledOnce();
+  });
+
+  it('rejects stale font/canvas completions, including a reused document handle', async () => {
+    const s = await replacementSetup();
+    const deactivate = vi.fn();
+    const editor = editorFor(s.bridge, deactivate);
+    editor.replace();
+    const slow = editor.binding.begin();
+    editor.replace(true);
+    expect(slow.matches()).toBe(false);
+    expect(deactivate).toHaveBeenCalledTimes(2);
+    expect(editor.binding.begin().publish(vi.fn())).toBe(true);
+    expect(slow.publish(vi.fn())).toBe(false);
+    expect(editor.binding.current()).toBe(true);
+    editor.changeHandle();
+    expect(editor.binding.current()).toBe(false);
+  });
+
+  it('holds a failing retirement outside the native rollback and never exposes old history', async () => {
+    const s = await replacementSetup();
+    const error = new Error('retirement failed');
+    const editor = editorFor(s.bridge, () => { throw error; });
+    getWasmMock(s.bridge, 'createNewDocumentMock').mockImplementation(() => {
+      editor.replace(true);
+      return { pageCount: 1, fontsUsed: [] };
+    });
+    expect(await s.bridge.createNewDocumentAsync()).not.toBeNull();
+    expect(invokeMock).not.toHaveBeenCalledWith('close_document', { docId: 'incoming-doc' });
+    expect(invokeMock).toHaveBeenCalledWith('close_document', { docId: 'old-doc' });
+    expect(editor.binding.current()).toBe(false);
+    expect(() => editor.binding.begin()).toThrow(error);
+    expect(editor.binding.current()).toBe(false);
+    expect(() => editor.binding.begin()).toThrow(error);
+    expect(editor.binding.current()).toBe(false);
+  });
+
+
+  it('publishes only a successful activation of the same document', async () => {
+    const s = await replacementSetup();
+    const editor = editorFor(s.bridge, vi.fn());
+    editor.replace();
+    const first = editor.binding.begin();
+    const error = new Error('caret activation failed');
+    expect(() => first.publish(() => { throw error; })).toThrow(error);
+    expect(editor.binding.current()).toBe(false);
+    expect(first.publish(() => editor.replace(true))).toBe(false);
+    expect(editor.binding.current()).toBe(false);
+    const stale = vi.fn();
+    expect(first.publish(stale)).toBe(false);
+    expect(stale).not.toHaveBeenCalled();
+    const current = vi.fn();
+    expect(editor.binding.begin().publish(current)).toBe(true);
+    expect(current).toHaveBeenCalledOnce();
+    expect(editor.binding.current()).toBe(true);
+  });

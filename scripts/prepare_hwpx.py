@@ -153,6 +153,127 @@ def patch_document_cancellation(host: Path) -> None:
     replace(host/'src/core/desktop-events.test.ts', anchor, CLOSE_CANCELLATION_TEST
         + (ROOT/'overlay/desktop-close-failure-tests.txt').read_text(encoding='utf-8') + anchor)
 
+def patch_document_editor(host: Path) -> None:
+    core = host/'src/core/document-open.ts'
+    anchor = "// Upstream's open orchestration is private to its main.ts."
+    replace(core, anchor, """// WASM commits before desktop cleanup, recent-file IPC and font loading finish.
+// A blank document can reuse the handle. Save As can notify without replacing it.
+export function bindDocumentEditor(
+  wasm: Pick<WasmBridge, 'documentGeneration' | 'borrowDocumentHandle' | 'onFileNameChanged'>,
+  retire: () => void,
+) {
+  function capture() {
+    const generation = wasm.documentGeneration;
+    const handle = wasm.borrowDocumentHandle();
+    return () => wasm.documentGeneration === generation && wasm.borrowDocumentHandle() === handle;
+  }
+  let owner = capture();
+  let ready = true;
+  let failure: { error: unknown } | undefined;
+  const observe = () => {
+    if (owner()) return;
+    ready = false;
+    failure = undefined;
+    const next = capture();
+    owner = next;
+    try { retire(); }
+    catch (error) {
+      // Propagate through initialization, outside the native candidate rollback.
+      if (owner === next) failure = { error };
+    }
+  };
+  const notify = wasm.onFileNameChanged;
+  wasm.onFileNameChanged = name => {
+    observe();
+    notify?.call(wasm, name);
+  };
+  return {
+    current: () => ready && owner(),
+    begin() {
+      observe();
+      if (failure) throw failure.error;
+      const next = owner;
+      const matches = () => owner === next && next();
+      return {
+        matches,
+        publish(activate: () => void) {
+          if (!matches()) return false;
+          activate();
+          if (!matches()) return false;
+          ready = true;
+          return true;
+        },
+      };
+    },
+  };
+}
+
+""" + anchor)
+    main = host/'src/main.ts'
+    replace(main, "import { loadDocumentForOpen }", "import { bindDocumentEditor, loadDocumentForOpen }")
+    replace(main, 'const commandRuntime = createCommandRuntime({',
+        """function suspendEditorControls(): void {
+  const viewport = document.getElementById('scroll-container');
+  if (viewport && !viewport.classList.contains('home-visible')) viewport.inert = true;
+  toolbar?.setEnabled(false);
+}
+const documentEditor = bindDocumentEditor(wasm, () => {
+  suspendEditorControls();
+  eventBus.emit('document-swapped');
+  canvasView?.prepareDocumentLoad();
+  inputHandler?.deactivate();
+});
+const commandRuntime = createCommandRuntime({""")
+    anchor = 'const { dispatcher, registry, services: commandServices } = commandRuntime;'
+    replace(main, anchor, anchor + """
+const editorContext = commandServices.getContext;
+commandServices.getContext = () => {
+  const context = editorContext();
+  return documentEditor.current() ? context : { ...context, hasDocument: false, isEditable: false };
+};""")
+    replace(main, '    inputHandler.setEditMode(commandRuntime.getEditMode());',
+        """    inputHandler.setEditMode(commandRuntime.getEditMode());
+    // A deactivated handler still listens for IME and clipboard events.
+    const inputHost = container.closest('main') ?? document.body;
+    const blockRetiredInput = (event: Event) => {
+      if (documentEditor.current()) return;
+      if (event instanceof KeyboardEvent && event.key === 'Escape') return;
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || target.parentElement !== inputHost ||
+        !target.matches('[aria-label="문서 편집 입력"]')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (target instanceof HTMLTextAreaElement) target.value = '';
+      else if (target.isContentEditable) target.textContent = '';
+    };
+    for (const type of ['keydown', 'beforeinput', 'input', 'compositionstart', 'compositionend', 'copy', 'cut', 'paste']) {
+      inputHost.addEventListener(type, blockRetiredInput, true);
+    }""")
+    replace(main, '  getInputHandler: () => inputHandler,',
+        '  getInputHandler: () => documentEditor.current() ? inputHandler : null,')
+    anchor = '  displayName: string,\n): Promise<void> {\n  const msg = sbMessage();'
+    replace(main, anchor, anchor + '\n  let ownsInitialization = () => true;')
+    replace(main, "    eventBus.emit('document-swapped');\n    canvasView?.prepareDocumentLoad();",
+        '    const editor = documentEditor.begin();\n    ownsInitialization = editor.matches;')
+    replace(main, "        msg.textContent = t('hop.status.loadingFonts',",
+        "        if (editor.matches()) msg.textContent = t('hop.status.loadingFonts',")
+    replace(main, '    msg.textContent = displayName;',
+        '    if (!editor.matches()) return;\n    msg.textContent = displayName;')
+    replace(main, '    inputHandler?.deactivate();\n', '')
+    replace(main, '    await canvasView?.loadDocument();',
+        '    await canvasView?.loadDocument();\n    if (!editor.matches()) return;')
+    replace(main, '    toolbar?.setEnabled(true);\n', '')
+    replace(main, '    inputHandler?.activateWithCaretPosition();',
+        """    if (!editor.publish(() => inputHandler?.activateWithCaretPosition())) return;
+    const viewport = document.getElementById('scroll-container');
+    if (viewport) viewport.inert = false;
+    toolbar?.setEnabled(true);""")
+    replace(main, "    console.error('[initDoc] 오류:', error);",
+        """    if (!ownsInitialization()) return;
+    if (!documentEditor.current()) suspendEditorControls();
+    msg.textContent = t('hop.status.initError', { error: String(error) });
+    console.error('[initDoc] 오류:', error);""")
+
 def patch_clipboard_document_guard(host: Path) -> None:
     command = host/'src/command/commands/edit.ts'
     replace(command, '  void writeSelectedText(services, inputHandler)',
@@ -379,8 +500,11 @@ def patch(source: Path) -> None:
     replace(host/'src/command/commands/file.ts', "emitStatus(services, t('hop.status.saved'));",
         "emitStatus(services, result.dirty ? '이전 변경 저장 완료 — 추가 변경 미저장' : t('hop.status.saved'));", count=2)
     patch_document_cancellation(host)
+    patch_document_editor(host)
     patch_clipboard_document_guard(host)
     test = core/'tauri-bridge.test.ts'
+    replace(test, "import { TauriBridge } from './tauri-bridge';",
+        "import { TauriBridge } from './tauri-bridge';\nimport { bindDocumentEditor } from './document-open';")
     replace(test, "    exportHwpMock = vi.fn(() => new Uint8Array([1, 2, 3]));",
         "    exportHwpMock = vi.fn(() => new Uint8Array([1, 2, 3]));\n    exportHwpxMock = vi.fn(() => new Uint8Array([0x50, 0x4b, 3]));\n    exportHwpx() { return this.exportHwpxMock(); }")
     text = test.read_text(encoding='utf-8')
@@ -398,7 +522,7 @@ def patch(source: Path) -> None:
     value['preservedFiles'] = {name: digest for name, digest in value['baselinePreservedFiles'].items()
         if hashlib.sha256((source/name).read_bytes()).hexdigest() == digest}
     value['hwpxSaveV1'] = True
-    value['changes'] += ['HWPX native staged save and reopen validation','format-aware WASM export','async-save dirty-state preservation','native-dialog cancellation completion status','async Cut document replacement guard','async document replacement edit preservation','native session cleanup after accepted window destruction']
+    value['changes'] += ['HWPX native staged save and reopen validation','format-aware WASM export','async-save dirty-state preservation','native-dialog cancellation completion status','async Cut document replacement guard','async document replacement edit preservation','editor history bound to published document','native session cleanup after accepted window destruction']
     value['extendedFiles'] = ['commands.rs','state.rs','lib.rs','tauri-bridge.ts','main.ts','file.ts','desktop-events.ts','edit.ts','document-open.ts']
     font_proof['afterSha256'][FONT_MAIN] = hashlib.sha256((source/FONT_MAIN).read_bytes()).hexdigest()
     validate_async_font_selection_proof(source, font_proof)
