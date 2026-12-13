@@ -214,7 +214,7 @@ class UnexpectedWebDialogTests(unittest.TestCase):
 
 class FilenameInputBoundaryTests(unittest.TestCase):
     def picker(self, *, second_child=None, second_bounds=None, second_hit=None, second_foreground=None,
-               preparing_hits=(), drift=None, bounds=None):
+               preparing_hits=(), drift=None, bounds=None, pdf=False):
         """Exercise Session's real scoped filename dispatch with read-only Win32 fakes."""
         import driver
         from native_document_windows import BoundDocumentWindow
@@ -248,14 +248,19 @@ class FilenameInputBoundaryTests(unittest.TestCase):
         def rectangle():
             values = second_bounds if state['reads'] >= 2 and second_bounds is not None else (bounds or [10, 10, 110, 30])
             return SimpleNamespace(**dict(zip(('left', 'top', 'right', 'bottom'), values)))
+        def set_text(text):
+            events.append(('filename', text))
+            state['typed']=text
+            if drift=='write':raise OSError('Uncertain native write')
         filename = SimpleNamespace(handle=67, class_name=lambda: 'Edit', process_id=lambda: 321,
             parent=lambda: SimpleNamespace(handle=68, class_name=lambda: 'ComboBox', process_id=lambda: 321),
             is_visible=lambda: True, is_enabled=lambda: True, rectangle=rectangle,
-            set_edit_text=lambda text: (events.append(('filename', text)), state.update(typed=text)),
+            set_edit_text=set_text,
             window_text=lambda: state['typed'])
-        button = SimpleNamespace(control_id=lambda: 1, is_visible=lambda: True, is_enabled=lambda: True)
+        button = SimpleNamespace(control_id=lambda: 2 if pdf else 1, is_visible=lambda: True,
+            is_enabled=lambda: True, click_input=lambda: state.update(visible=False))
         dialog = SimpleNamespace(handle=66, process_id=lambda: 321, class_name=lambda: '#32770',
-            window_text=lambda: 'Save As',
+            window_text=lambda: 'Save As', set_focus=lambda: None,
             descendants=lambda **kw: [button] if kw.get('class_name') == 'Button' else [filename],
             client_rect=lambda: SimpleNamespace(left=0, top=0, right=300, bottom=200),
             client_to_screen=lambda point: point)
@@ -296,11 +301,37 @@ class FilenameInputBoundaryTests(unittest.TestCase):
         session._record_picker_readiness_failure=lambda *args:None
         with patch.dict(sys.modules, modules), patch.object(driver.ctypes, 'windll', SimpleNamespace(user32=user), create=True), \
                 patch.object(driver,'time',SimpleNamespace(monotonic=lambda:clock[0],sleep=pause)):
-            try: session.native_dialog(ROOT/'owned-target.hwpx', owner_scope=bound)
+            self.events=events
+            try:
+                if pdf:
+                    session.mode='native';session.page=object()
+                    with patch('print_focus.WindowsFocusProbe',return_value=probe), patch.object(driver,'menu') as menu:
+                        session.export_pdf(ROOT/'owned-target.pdf',cancel=True)
+                        menu.assert_called_once_with(session.page,'file:export-pdf')
+                else:
+                    session.native_dialog(ROOT/'owned-target.hwpx', owner_scope=bound)
             except AssertionError as error:
                 error.input_events = [event for event in events if isinstance(event, tuple) and event[0] == 'filename']
                 raise
         return events
+
+    def test_pdf_export_waits_for_the_same_exposed_edit_even_when_cancelling(self):
+        events=self.picker(pdf=True,preparing_hits=(67,66,67,67))
+        self.assertEqual(self.preflight,[(60,20)]*4)
+        self.assertEqual(events,[('filename',str(ROOT/'owned-target.pdf'))])
+        self.assertFalse(self.state['visible'])
+
+    def test_pdf_export_never_writes_after_route_or_focus_change(self):
+        for drift in ('child','combo','dialog','hidden','foreground','foreign'):
+            with self.subTest(drift=drift), self.assertRaises(RuntimeError):
+                self.picker(pdf=True,preparing_hits=(67,20) if drift=='foreign' else (),drift=drift)
+            self.assertIsNone(self.state['typed'])
+
+    def test_pdf_export_never_retries_an_uncertain_write(self):
+        with self.assertRaisesRegex(OSError,'Uncertain native write'):
+            self.picker(pdf=True,drift='write')
+        self.assertEqual(self.preflight,[(60,20)]*2)
+        self.assertEqual(self.events,[('filename',str(ROOT/'owned-target.pdf'))])
 
     def test_filename_write_follows_two_matching_control_observations_once(self):
         events = self.picker()

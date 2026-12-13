@@ -201,7 +201,7 @@ class NativeStatusLocaleTests(unittest.TestCase):
                         patch.dict(sys.modules, {'pywinauto': SimpleNamespace(Desktop=lambda **kwargs: desktop)}):
                     self.assertEqual(session.export_pdf(Path('synthetic.pdf')), {'saved': True, 'viewerOpened': True})
                 menu.assert_called_once_with(page, 'file:export-pdf')
-                self.assertEqual(actions, [(Path('synthetic.pdf'), {'cancel': False})])
+                self.assertEqual(actions, [(Path('synthetic.pdf'), {'cancel': False, 'pdf_export': True})])
 
     def test_dirty_title_still_fails_before_file_validation(self):
         session = driver.Session.__new__(driver.Session)
@@ -707,7 +707,9 @@ class ReviewedNativeErrorRecentInverseTests(unittest.TestCase):
         raw=(ROOT/'e2e/driver.py').read_bytes()
         old=contracts.without_owned_save_edit_readiness(raw)
         self.assertEqual(hashlib.sha256(old).hexdigest(),'0eb111e342b5093ea5354d104d8ceab6cd04720106f8ba79933fde3b8ce720e4')
-        for variant in (old,raw.replace(b'if hit!=child:',b'if False:',1),
+        for variant in (old,raw.replace(b'pdf_export=True',b'pdf_export=False',1),
+                        raw.replace(b"row['tid']!=bound_thread",b"False",1),
+                        raw.replace(b'if hit!=child:',b'if False:',1),
                         raw.replace(b'ready_for_input,timeout=20',b'ready_for_input,timeout=21',1),
                         raw.replace(b'if hit==row:return False',b'if hit==row:return edit',1),raw+b'\n'):
             with self.assertRaises(ValueError):contracts.without_owned_save_edit_readiness(variant)

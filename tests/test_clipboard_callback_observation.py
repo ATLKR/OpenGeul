@@ -1746,6 +1746,42 @@ NATIVE_ERROR_RECENT_LOCALE_INVERSE = {'driver.py': {'beforeBytes': 48642,
 def without_owned_save_edit_readiness(raw):
     begin=b'                # BEGIN OWNED_SAVE_EDIT_READINESS\n'
     end=b'                # END OWNED_SAVE_EDIT_READINESS\n'
+    if (type(raw)is bytes and len(raw)==56169
+            and hashlib.sha256(raw).hexdigest()=='81d58ea170743c5e3d3a7d5cf80cc84b1bfb986b73e61567030149206be1f31b'):
+        # Reverse only the reviewed PDF picker route. The complete Save As
+        # postimage and every earlier source guard must still match below.
+        for after, before in (
+            (b'        self.native_dialog(target, cancel=cancel, pdf_export=True)\n',
+             b'        self.native_dialog(target, cancel=cancel)\n'),
+            (b'    def native_dialog(self, target: Path|None, *, cancel=False, owner_scope=None, pdf_export=False):\n',
+             b'    def native_dialog(self, target: Path|None, *, cancel=False, owner_scope=None):\n'),
+            (b'        if pdf_export and (owner_scope is not None or target is None):\n'
+             b"            raise ValueError('PDF export requires its own filename dialog')\n",
+             b''),
+            (b'                if pdf_export:\n'
+             b'                    # PDF uses the session picker without a document Save As scope.\n'
+             b'                    from print_focus import WindowsFocusProbe\n'
+             b'                    pdf_probe=WindowsFocusProbe()\n',
+             b''),
+            (b'                    if not (scoped_save or pdf_export):return filename_ready()\n'
+             b"                    if scoped_save and owner_scope.picker_purpose!='save':\n",
+             b'                    if not scoped_save:return filename_ready()\n'
+             b"                    if owner_scope.picker_purpose!='save':\n"),
+            (b'                        if pdf_export:\n'
+             b'                            probe=pdf_probe\n'
+             b'                            row=probe.window(hwnd)\n'
+             b"                            if (row['pid']!=self.proc.pid or row['tid']!=bound_thread\n"
+             b"                                    or row['cls']!='#32770' or row['root']!=hwnd):\n"
+             b"                                raise RuntimeError('PDF filename dialog identity changed')\n"
+             b'                        else:\n'
+             b'                            probe=owner_scope.owner.probe\n'
+             b'                            row=owner_scope.bind_dialog(dialog)\n',
+             b'                        probe=owner_scope.owner.probe\n'
+             b'                        row=owner_scope.bind_dialog(dialog)\n'),
+        ):
+            if raw.count(after)!=1:
+                raise ValueError('Reviewed PDF filename readiness differs')
+            raw=raw.replace(after,before,1)
     if (type(raw)is bytes and len(raw)==55296
             and hashlib.sha256(raw).hexdigest()=='4cd2b55f5be7dde5702bde62f66512a90be540e2aa01c785897a07863960e37f'):
         # Reverse only the additional exposure check, then verify the complete

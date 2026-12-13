@@ -347,7 +347,7 @@ class Session:
         if self.mode != 'native':
             raise ValueError('GUI PDF export is a native desktop feature')
         menu(self.page, 'file:export-pdf')
-        self.native_dialog(target, cancel=cancel)
+        self.native_dialog(target, cancel=cancel, pdf_export=True)
         if cancel:
             # Closing the picker is cancellation input completion. Only the
             # caller's subsequent actual save/export success proves lock release.
@@ -650,9 +650,11 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
             with target.open('xb') as stream:stream.write(data)
         except Exception:pass  # Keep the primary failure, including a failed write.
 
-    def native_dialog(self, target: Path|None, *, cancel=False, owner_scope=None):
+    def native_dialog(self, target: Path|None, *, cancel=False, owner_scope=None, pdf_export=False):
         from pywinauto import Desktop
         from pywinauto.controls.hwndwrapper import InvalidWindowHandle
+        if pdf_export and (owner_scope is not None or target is None):
+            raise ValueError('PDF export requires its own filename dialog')
         # UIA can omit these shell dialogs on hosted desktops. Pin the exact HWND:
         # an invalid-file open can replace the file picker immediately with another
         # #32770 error dialog, and a dynamic WindowSpecification would mistake that
@@ -707,12 +709,16 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
                 # Visible shell children can precede the dialog's first layout.
                 # Wait only while this same foreground dialog covers its own Edit.
                 scoped_save=owner_scope is not None and owner_scope.picker_purpose=='save'
+                if pdf_export:
+                    # PDF uses the session picker without a document Save As scope.
+                    from print_focus import WindowsFocusProbe
+                    pdf_probe=WindowsFocusProbe()
                 pinned=None
                 exposed=None
                 def ready_for_input():
                     nonlocal pinned, exposed
-                    if not scoped_save:return filename_ready()
-                    if owner_scope.picker_purpose!='save':
+                    if not (scoped_save or pdf_export):return filename_ready()
+                    if scoped_save and owner_scope.picker_purpose!='save':
                         raise RuntimeError('Bound filename purpose changed')
                     from native_document_policy import require_filename_control
                     try:
@@ -724,8 +730,15 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
                         if pinned is not None:raise RuntimeError('Bound filename selection disappeared')
                         return False
                     try:
-                        probe=owner_scope.owner.probe
-                        row=owner_scope.bind_dialog(dialog)
+                        if pdf_export:
+                            probe=pdf_probe
+                            row=probe.window(hwnd)
+                            if (row['pid']!=self.proc.pid or row['tid']!=bound_thread
+                                    or row['cls']!='#32770' or row['root']!=hwnd):
+                                raise RuntimeError('PDF filename dialog identity changed')
+                        else:
+                            probe=owner_scope.owner.probe
+                            row=owner_scope.bind_dialog(dialog)
                         child=probe.window(edit.handle)
                         parent=edit.parent().handle
                         combo=probe.window(parent)

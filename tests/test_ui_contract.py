@@ -327,7 +327,7 @@ class UiContractTests(unittest.TestCase):
         target = ROOT/'owned-existing-target.pdf'
         with patch('driver.menu'), patch('driver.expect') as css_expect:
             self.assertIsNone(session.export_pdf(target, cancel=True))
-        session.native_dialog.assert_called_once_with(target, cancel=True)
+        session.native_dialog.assert_called_once_with(target, cancel=True, pdf_export=True)
         css_expect.assert_not_called()  # CSS state is not an operation-lock predicate.
 
     def test_native_cancel_enters_verified_filename_before_physical_cancel(self):
