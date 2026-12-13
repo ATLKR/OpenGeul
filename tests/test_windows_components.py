@@ -36,6 +36,7 @@ import picture_line_segment_owner
 import virtual_picture_layout_admission
 import hwpx_persistence_verification
 import renderer_font_candidates
+import patch_composition
 
 FOCUS_SOURCES = (
     'third_party/rhwp/rhwp-studio/src/ui/equation-editor-dialog.ts',
@@ -81,7 +82,9 @@ class WindowsComponentsTests(unittest.TestCase):
         helpers = self.helper().configured()['helpers']
         self.assertTrue(name in helpers, 'Native advanced input stager must be included in component helpers')
         self.assertEqual(helpers[name], digest(ROOT/name))
-        self.assertEqual(len(helpers), 111)
+        self.assertEqual(len(helpers), 112)
+        for name in ('scripts/patch_composition.py', 'overlay/composition-final.ts', 'overlay/composition-selection.ts'):
+            self.assertEqual(helpers[name], digest(ROOT / name))
         self.assertEqual(helpers[desktop_print_profile.HELPER], digest(ROOT/desktop_print_profile.HELPER))
         skia = 'scripts/native_skia_toolchain.py'
         self.assertEqual(helpers[skia], digest(ROOT/skia))
@@ -1251,7 +1254,7 @@ class WindowsComponentsTests(unittest.TestCase):
         _, contract = self.helper().source_contract(source, self.helper().configured())
         self.assertEqual(contract['compositionTextSha256'], normalized_sha)
         self.assertEqual(contract['preparedFiles'][path.relative_to(source).as_posix()], digest(path))
-        path.write_bytes(raw.replace(b'synthetic prepared source', b'changed prepared source'))
+        path.write_bytes(raw + b'// changed prepared source\r\n')
         with self.assertRaisesRegex(ValueError, 'Incomplete composition source ledger'):
             self.helper().source_contract(source, self.helper().configured())
 
@@ -1440,9 +1443,6 @@ class WindowsComponentsTests(unittest.TestCase):
                   'source': 'OpenGeul distribution overlays', 'preservedFiles': {},
                   'baselinePreservedFiles': {}, 'changes': ['synthetic owned source'],
                   'hwpxSaveV1': True, 'extendedFiles': ['commands.rs','state.rs','lib.rs','tauri-bridge.ts','main.ts','file.ts','desktop-events.ts','edit.ts','document-open.ts'],
-                  'compositionFix': {'beforeSha256': 'c'*64,
-                     'afterSha256': hashlib.sha256((engine/'input-handler-text.ts').read_text(encoding='utf-8').encode('utf-8')).hexdigest(),
-                     'helperSha256': digest(ROOT/'overlay/composition-final.ts'), 'evidence': 'synthetic'},
                   'namespacePatch': namespace, 'wasmRebuild': wasm,
                   'pdfSearchText': pdf_proof,
                   'pdfFontResolution': font_proof,
@@ -1478,6 +1478,8 @@ class WindowsComponentsTests(unittest.TestCase):
                   'comWorker': json.loads((source/com_source_contract.LEDGER_PATH).read_bytes()),
                   'nativeActivation': json.loads((source/native_source_contract.LEDGER_PATH).read_bytes())}
         write_json(source/'.opengeul-overlay.json', ledger)
+        (engine / 'input-handler-text.ts').write_bytes((ROOT / 'tests/fixtures/rhwp-0.9.2-input-handler-text.ts').read_bytes())
+        patch_composition.patch(source)
         return source
 
     def com_source(self, source):

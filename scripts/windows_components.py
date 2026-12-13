@@ -35,6 +35,7 @@ import picture_line_segment_owner
 import virtual_picture_layout_admission
 import hwpx_persistence_verification
 import renderer_font_candidates
+import patch_composition
 
 from buildkit import ROOT, audit_payload, package_version
 from releasekit import REPOSITORY, pe_machine
@@ -375,10 +376,7 @@ def validate_ledger(ledger: dict, contract: dict, config: dict) -> None:
         raise ValueError('Preserved source baseline mismatch')
     composition = ledger.get('compositionFix', {})
     files = contract['preparedFiles']
-    if (not isinstance(composition, dict) or composition.get('helperSha256') != config['helpers']['overlay/composition-final.ts']
-            or composition.get('afterSha256') != contract['compositionTextSha256']
-            or not isinstance(composition.get('beforeSha256'), str) or not SHA.fullmatch(composition['beforeSha256'])):
-        raise ValueError('Incomplete composition source ledger')
+    patch_composition.validate_contract(composition, files, contract['compositionTextSha256'], config['helpers'])
     clipboard = ledger.get('asyncClipboardGuard')
     if not isinstance(clipboard, dict) or set(clipboard) != {'beforeSha256', 'afterSha256'}:
         raise ValueError('Incomplete async clipboard source ledger')
@@ -744,6 +742,7 @@ def validate_component(folder: Path, role: str, current: dict, config: dict, *, 
             or any(not isinstance(contract[key], str) or not SHA.fullmatch(contract[key]) for key in ('ledgerSha256','compositionTextSha256'))):
         raise ValueError('Invalid prepared source contract')
     _hashes(contract['preparedFiles'], set(SOURCE_FILES) | set(NATIVE_FILES))
+    patch_composition.validate_prepared(contract['preparedFiles'], contract['compositionTextSha256'], config['helpers'])
     native_source_contract.validate(contract['nativeActivation'], contract['preparedFiles'], config)
     core_files = contract['coreSourceFiles']
     if not isinstance(core_files, dict) or not core_files or len(core_files) > MAX_FILES:
