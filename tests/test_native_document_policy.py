@@ -227,6 +227,8 @@ class FilenameInputBoundaryTests(unittest.TestCase):
             if drift=='child':child['tid']+=1
             if drift=='combo':combo['hwnd']+=1
             if drift=='dialog':dialog_row['owners']=[21]
+            if drift=='hidden':child['visible']=False
+            if drift=='layout' and len(preflight)==1:bounds[0]+=2
         parent = {**editor(20), 'pid': 321, 'enabled': False}
         dialog_row = {**editor(66), 'pid': 321, 'tid': 99, 'cls': '#32770', 'owners': [20]}
         child = {**dialog_row, 'hwnd': 67, 'root': 66, 'cls': 'Edit'}
@@ -307,14 +309,31 @@ class FilenameInputBoundaryTests(unittest.TestCase):
 
     def test_owned_save_waits_only_for_the_bound_dialog_to_expose_its_edit(self):
         events=self.picker(preparing_hits=(66,66,67))
-        self.assertEqual(self.preflight,[(60,20)]*3)
-        self.assertAlmostEqual(self.clock[0],0.2)
+        self.assertEqual(self.preflight,[(60,20)]*4)
+        self.assertAlmostEqual(self.clock[0],0.3)
         self.assertEqual(events,['child-read','hit-read','child-read','hit-read',
                                  ('filename',str(ROOT/'owned-target.hwpx'))])
 
+    def test_first_exposed_hit_cannot_authorize_a_transient_edit(self):
+        for drift, hits in (('hidden',(67,)), ('foreground',(67,)), (None,(67,20))):
+            with self.subTest(drift=drift), self.assertRaises(RuntimeError):
+                self.picker(preparing_hits=hits,drift=drift)
+            self.assertFalse(self.state['writing'])
+            self.assertIsNone(self.state['typed'])
+
+    def test_dialog_cover_or_layout_move_restarts_stability_before_both_final_reads(self):
+        for hits, drift, expected in (((67,66,67,67),None,[60,60,60,60]),
+                                      ((67,67,67),'layout',[60,61,61])):
+            with self.subTest(drift=drift):
+                events=self.picker(preparing_hits=hits,drift=drift,bounds=[10,10,110,30])
+                self.assertEqual(self.preflight,[(x,20) for x in expected])
+                self.assertEqual(self.points[-2:],[(expected[-1],20)]*2)
+                self.assertEqual(events,['child-read','hit-read','child-read','hit-read',
+                                         ('filename',str(ROOT/'owned-target.hwpx'))])
+
     def test_save_readiness_and_both_final_checks_share_the_visible_edit_center(self):
         self.picker(bounds=[-120,10,80,30])
-        self.assertEqual(self.points,[(40,20)]*3)
+        self.assertEqual(self.points,[(40,20)]*4)
         with self.assertRaises(RuntimeError):self.picker(bounds=[-120,10,-10,30])
         self.assertEqual(self.points,[])
         self.assertFalse(self.state['writing'])

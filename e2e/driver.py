@@ -708,8 +708,9 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
                 # Wait only while this same foreground dialog covers its own Edit.
                 scoped_save=owner_scope is not None and owner_scope.picker_purpose=='save'
                 pinned=None
+                exposed=None
                 def ready_for_input():
-                    nonlocal pinned
+                    nonlocal pinned, exposed
                     if not scoped_save:return filename_ready()
                     if owner_scope.picker_purpose!='save':
                         raise RuntimeError('Bound filename purpose changed')
@@ -751,8 +752,14 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
                         hit=probe.window(probe.hit(point))
                         if identity()!=bound_thread or probe.foreground()!=hwnd:
                             raise RuntimeError('Bound filename dialog lost ownership or foreground')
+                        # A just-created Edit can still disappear during layout.
+                        # Require consecutive exposed samples in this same poll
+                        # loop before the independent pre-write checks.
+                        previous,exposed=exposed,None
                         if hit==row:return False
                         if hit!=child:raise RuntimeError('Unexpected window covers the filename control')
+                        exposed=bounds
+                        if previous!=exposed:return False
                         return edit
                     except (AssertionError,OSError,ValueError) as error:
                         # until retries those exceptions for initial enumeration only.

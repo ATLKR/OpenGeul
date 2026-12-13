@@ -1746,6 +1746,22 @@ NATIVE_ERROR_RECENT_LOCALE_INVERSE = {'driver.py': {'beforeBytes': 48642,
 def without_owned_save_edit_readiness(raw):
     begin=b'                # BEGIN OWNED_SAVE_EDIT_READINESS\n'
     end=b'                # END OWNED_SAVE_EDIT_READINESS\n'
+    if (type(raw)is bytes and len(raw)==55296
+            and hashlib.sha256(raw).hexdigest()=='4cd2b55f5be7dde5702bde62f66512a90be540e2aa01c785897a07863960e37f'):
+        # Reverse only the additional exposure check, then verify the complete
+        # previous readiness block and driver against their existing digests.
+        for after, before in (
+            (b'                exposed=None\n', b''),
+            (b'                    nonlocal pinned, exposed\n', b'                    nonlocal pinned\n'),
+            (b'                        # A just-created Edit can still disappear during layout.\n'
+             b'                        # Require consecutive exposed samples in this same poll\n'
+             b'                        # loop before the independent pre-write checks.\n'
+             b'                        previous,exposed=exposed,None\n', b''),
+            (b'                        exposed=bounds\n'
+             b'                        if previous!=exposed:return False\n', b'')):
+            if raw.count(after)!=1:
+                raise ValueError('Owned Save As exposure check differs')
+            raw=raw.replace(after,before,1)
     if (type(raw)is not bytes or len(raw)!=54874
             or hashlib.sha256(raw).hexdigest()!='babd11489a8ef1bec652fd4c528ed611a98ce6249d592b06cdd7b10ac9054c7e'
             or raw.count(begin)!=1 or raw.count(end)!=1):
