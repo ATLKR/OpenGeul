@@ -51,7 +51,9 @@ function harness(t, pageCount = 3, failPage = -1, {detachOnYield = false} = {}) 
     window: {
       print() { events.push(['native-print']); },
       addEventListener(name, listener, options) { assert.deepEqual(options, {once: true}); listeners.set(name, listener); },
-      removeEventListener(name) { listeners.delete(name); },
+      removeEventListener(name, listener) {
+        if (listeners.get(name) === listener) listeners.delete(name);
+      },
       setTimeout(callback, delay) { timers.push({callback, delay}); return timers.length; },
       clearTimeout() {},
     },
@@ -62,7 +64,9 @@ function harness(t, pageCount = 3, failPage = -1, {detachOnYield = false} = {}) 
     t.after(() => previous ? Object.defineProperty(globalThis, name, previous) : delete globalThis[name]);
   }
   const wasm = {
-    fileName: 'synthetic.hwp', pageCount,
+    withPortableMetrics(read) { return read(); },
+    fileName: 'synthetic.hwp', pageCount, documentGeneration: 7,
+    borrowDocumentHandle() { return this; },
     getPageInfo(page) { events.push(['info', page]); return {width: 793.7, height: 1122.5}; },
     renderPageSvg() { assert.fail('Desktop printing must not use the default Screen renderer'); },
     renderPageSvgWithProfile(page, profile) {
@@ -74,6 +78,116 @@ function harness(t, pageCount = 3, failPage = -1, {detachOnYield = false} = {}) 
   };
   return {wasm, dom, events, listeners, timers};
 }
+
+for (const [screen, paper] of [[1, 6], [3, 1], [0, 2], [1, 0]]) {
+  test(`print uses the portable ${paper}-page layout, even on a ${screen}-page display`, async t => {
+    const h = harness(t);
+    let portable = false, reads = 0;
+    h.wasm.withPortableMetrics = read => {
+      assert.equal(portable, false);
+      portable = true;
+      try {
+        const result = read();
+        assert.ok(!(result instanceof Promise));
+        return result;
+      } finally { portable = false; }
+    };
+    Object.defineProperty(h.wasm, 'pageCount', {get() {
+      ++reads;
+      return portable ? paper : screen;
+    }});
+    const info = h.wasm.getPageInfo, render = h.wasm.renderPageSvgWithProfile;
+    h.wasm.getPageInfo = page => portable ? info(page) : {width: 500, height: 600};
+    h.wasm.renderPageSvgWithProfile = (...args) => {
+      assert.equal(portable, false);
+      return render(...args);
+    };
+    await openPrintDialog(h.wasm);
+    assert.equal(reads, 1);
+    assert.equal(portable, false);
+    assert.equal(h.events.filter(([name]) => name === 'native-print').length, Number(paper > 0));
+    if (!paper) {
+      assert.deepEqual(h.events, []);
+      return;
+    }
+    assert.deepEqual(h.events[0], ['info', 0]);
+    assert.deepEqual(h.events.filter(([name]) => name === 'render'),
+      Array.from({length: paper}, (_, page) => ['render', page, 'print']));
+    assert.equal(h.dom.getElementById('hop-print-root').children.length, paper);
+    assert.match(h.dom.getElementById('hop-print-style').textContent, /@page \{ size: 210mm 297mm; margin: 0; \}/);
+  });
+}
+
+test('pagination errors restore display metrics before any print DOM or request', async t => {
+  const h = harness(t);
+  let portable = false;
+  h.wasm.withPortableMetrics = read => {
+    portable = true;
+    try { return read(); } finally { portable = false; }
+  };
+  h.wasm.getPageInfo = () => {
+    assert.equal(portable, true);
+    throw Error('synthetic paper error');
+  };
+  await assert.rejects(openPrintDialog(h.wasm), /synthetic paper error/);
+  assert.equal(portable, false);
+  assert.equal(h.dom.getElementById('hop-print-root'), null);
+  assert.equal(h.dom.getElementById('hop-print-style'), null);
+  assert.deepEqual(h.events, []);
+});
+
+for (const phase of ['status', 'yield', 'frame', 'handle']) {
+  test(`replacing the document at ${phase} stops that print before another page or native UI`, async t => {
+    const h = harness(t, 6);
+    const change = () => {
+      if (phase === 'handle') {
+        const next = {};
+        h.wasm.borrowDocumentHandle = () => next;
+      } else ++h.wasm.documentGeneration;
+    };
+    if (phase !== 'status') {
+      const name = phase === 'yield' ? 'setTimeout' : 'requestAnimationFrame';
+      const original = globalThis[name];
+      Object.defineProperty(globalThis, name, {configurable: true, value(callback, ...args) {
+        return original(() => { change(); callback(); }, ...args);
+      }});
+    }
+    await openPrintDialog(h.wasm, {
+      onStatus() { if (phase === 'status') change(); },
+    });
+    assert.equal(h.events.filter(([name]) => name === 'render').length,
+      { status: 0, yield: 5, frame: 6, handle: 6 }[phase]);
+    assert.equal(h.events.some(([name]) => name === 'native-print'), false);
+    assert.equal(h.dom.getElementById('hop-print-root'), null);
+    assert.equal(h.dom.getElementById('hop-print-style'), null);
+    assert.equal(h.listeners.size, 0);
+    assert.equal(h.timers.length, 0);
+  });
+}
+
+test('a new print started mid-yield retains its own pages and its own cleanup', async t => {
+  const h = harness(t, 6);
+  const original = globalThis.setTimeout;
+  let oldPrint = 0, newPrint = 0, replacement;
+  Object.defineProperty(globalThis, 'setTimeout', {configurable: true, value(callback, delay) {
+    return original(() => {
+      ++h.wasm.documentGeneration;
+      h.wasm.pageCount = 1;
+      replacement = openPrintDialog(h.wasm, {print() { newPrint++; }});
+      callback();
+    }, delay);
+  }});
+  await openPrintDialog(h.wasm, {print() { oldPrint++; }});
+  await replacement;
+  assert.equal(oldPrint, 0);
+  assert.equal(newPrint, 1);
+  assert.equal(h.dom.getElementById('hop-print-root').children.length, 1);
+  assert.equal(h.listeners.size, 1);
+  h.listeners.get('afterprint')();
+  assert.equal(h.listeners.size, 0);
+  assert.equal(h.dom.getElementById('hop-print-root'), null);
+  assert.equal(h.dom.getElementById('hop-print-style'), null);
+});
 
 test('all pages use explicit Print in order before the actual native print callback', async t => {
   const h = harness(t, 6);
@@ -90,6 +204,7 @@ test('all pages use explicit Print in order before the actual native print callb
   assert.match(h.dom.getElementById('hop-print-style').textContent, /height: 1121px;/);
   assert.deepEqual(h.timers.map(timer => timer.delay), [5 * 60 * 1000]);
   h.listeners.get('afterprint')();
+  assert.equal(h.listeners.size, 0);
   assert.equal(h.dom.getElementById('hop-print-root'), null);
   assert.equal(root.isConnected, false);
 });

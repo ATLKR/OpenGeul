@@ -19,17 +19,72 @@ HOP_053_OUTPUT_SOURCE_SHA256 = {
 }
 INPUT_SOURCE_SHA256 = {'apps/studio-host/src/ui/print-dialog.ts': '80868c3721d43ed84912c36abbb81183c5e653ddda53d889c37c79907cd4ea2c',
  'apps/studio-host/src/ui/print-dialog.test.ts': 'e23d09a367842ef64c6f8fe28f6ff874ef787734065690dfc9d4207db11af5f1'}
-OUTPUT_SOURCE_SHA256 = {'apps/studio-host/src/ui/print-dialog.ts': '4e50ad3506ada375d622e7b2cd4e1904e2299a1d9ff6f866885186deae19f971',
- 'apps/studio-host/src/ui/print-dialog.test.ts': '14423ccee9baafb0dacda20c917f031221a3becfe32c2fcb0fc132ae9d7c0cb8'}
+OUTPUT_SOURCE_SHA256 = {'apps/studio-host/src/ui/print-dialog.ts': '23ebfa2a57315599e27b6127c3ce40ad184c311b427a51392c0b12d2a6a0693a',
+ 'apps/studio-host/src/ui/print-dialog.test.ts': 'e0508fcf0016dcb457d364cf132c1448bffc8433b229dfafaee663f0b9a13c33'}
 
 REPLACEMENTS = {
     DIALOG: (
+        ('  pageCount: number;',
+         """  readonly documentGeneration: number;
+  borrowDocumentHandle(): object | null;
+  withPortableMetrics<T>(read: () => T): T;
+  pageCount: number;""", 1),
+        ("""  const pageCount = document.pageCount;
+  if (pageCount === 0) return;
+
+  const pageInfo = document.getPageInfo(0);""",
+         """  // A new document can reuse the bridge and even the underlying handle.
+  // Only compare the borrowed handle by identity. The bridge owns its lifetime.
+  const generation = document.documentGeneration;
+  const handle = document.borrowDocumentHandle();
+  if (!Number.isSafeInteger(generation) || generation < 0 || handle === null || typeof handle !== 'object') return;
+  const sameDocument = () =>
+    document.documentGeneration === generation && document.borrowDocumentHandle() === handle;
+
+  // Read count and paper from the same layout as Print SVGs. Restore the
+  // screen before rendering individual pages or yielding to the event loop.
+  const layout = document.withPortableMetrics(() => {
+    const pageCount = document.pageCount;
+    if (pageCount === 0 || !sameDocument()) return null;
+    return { pageCount, pageInfo: document.getPageInfo(0) };
+  });
+  if (layout === null || !sameDocument()) return;
+  const { pageCount, pageInfo } = layout;""", 1),
         ('  renderPageSvg(pageNum: number): string;',
          "  renderPageSvgWithProfile(pageNum: number, profile: 'print'): string;", 1),
-        ('    appendPrintPage(root, document.renderPageSvg(i));',
-         "    appendPrintPage(root, document.renderPageSvgWithProfile(i, 'print'));", 1),
+        ("""  try {
+    for (let i = 0; i < pageCount; i += 1) {""",
+         """  const current = () => root.isConnected && style.isConnected && sameDocument();
+  try {
+    for (let i = 0; i < pageCount; i += 1) {
+      if (!current()) return cleanup();""", 1),
+        ('      appendPrintPage(root, document.renderPageSvg(i));',
+         """      if (!current()) return cleanup();
+      const svg = document.renderPageSvgWithProfile(i, 'print');
+      if (!current()) return cleanup();
+      appendPrintPage(root, svg);""", 1),
+        ('if (!root.isConnected) return;', 'if (!current()) return cleanup();', 2),
+        ("    options.onStatus?.(t('hop.status.openingPrintDialog'));",
+         """    if (!current()) return cleanup();
+    options.onStatus?.(t('hop.status.openingPrintDialog'));
+    if (!current()) return cleanup();""", 1),
+        ('    if (options.print) await options.print();',
+         """    if (!current()) return cleanup();
+    if (options.print) await options.print();""", 1),
     ),
     HOST_TEST: (
+        ('function pageInfo(overrides: Partial<PageInfo> = {}): PageInfo {',
+         """function borrowDocumentHandle(this: object): object {
+  return this;
+}
+
+function withPortableMetrics<T>(read: () => T): T {
+  return read();
+}
+
+function pageInfo(overrides: Partial<PageInfo> = {}): PageInfo {""", 1),
+        ('    const doc = {\n', '    const doc = {\n      documentGeneration: 1, borrowDocumentHandle, withPortableMetrics,\n', 5),
+        ('    const doc = { ', '    const doc = { documentGeneration: 1, borrowDocumentHandle, withPortableMetrics, ', 3),
         ('renderPageSvg', 'renderPageSvgWithProfile', 15),
         ('toHaveBeenCalledWith(0);', "toHaveBeenCalledWith(0, 'print');", 1),
         ('toHaveBeenCalledWith(1);', "toHaveBeenCalledWith(1, 'print');", 1),
