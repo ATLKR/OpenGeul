@@ -40,7 +40,7 @@ class SelectedCompositionTests(unittest.TestCase):
                 cwd=source, env=child_env, stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30, check=False)
             self.assertIn(result.returncode, (0, 1))
-            self.assertEqual(json.loads(result.stdout), {'cases': 106, 'failedCase': 0})
+            self.assertEqual(json.loads(result.stdout), {'cases': 138, 'failedCase': 0})
             self.assertEqual(result.returncode, 0)
 
 

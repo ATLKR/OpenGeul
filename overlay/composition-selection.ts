@@ -79,19 +79,30 @@ function selectionCurrent(h: any, selected: SelectedComposition): boolean {
     && !h.cursor.isInPictureObjectSelection() && bodyPosition(h.cursor.getPosition());
 }
 
+type BodyRange = Pick<SelectedComposition, 'anchor' | 'focus' | 'phase'>;
+function sameRange(h: any, state: BodyRange): boolean {
+  const live = h.cursor.getSelection();
+  return sameBodyLocation(live?.anchor, state.anchor) && sameBodyLocation(live?.focus, state.focus)
+    && h.cursor.blockSelectionPhase() === state.phase;
+}
+
+function verifiedSelectionText(h: any, pos: DocumentPosition, state: SelectedComposition): string | null {
+  const covered = h.getTextAt(pos, state.count);
+  if (!sameRange(h, state) || !h.canDeleteSelectionInFormMode()
+    || !h.canInsertTextInFormMode(pos) || !h.canDeleteTextInFormMode(pos, state.count)
+    || h._compositionFragment !== null || charCount(covered) !== state.count)
+    return null;
+  return covered;
+}
+
 function prepareBodyReplacement(h: any, pos: DocumentPosition, state: SelectedComposition, text: string): boolean {
   if (state.abandoned) return false;
   if (!selectionCurrent(h, state) || h._compositionFragment !== state.fragment)
     throw new Error('IME composition no longer owns the selection');
   if (state.fragment !== null) return true;
   if (!text) return false;
-  const live = h.cursor.getSelection();
-  const covered = h.getTextAt(pos, state.count);
-  if (!sameBodyLocation(live?.anchor, state.anchor) || !sameBodyLocation(live?.focus, state.focus)
-    || h.cursor.blockSelectionPhase() !== state.phase || !h.canDeleteSelectionInFormMode()
-    || !h.canInsertTextInFormMode(pos) || !h.canDeleteTextInFormMode(pos, state.count)
-    || h._compositionFragment !== null || charCount(covered) !== state.count)
-    throw new Error('IME selection changed');
+  const covered = verifiedSelectionText(h, pos, state);
+  if (covered === null) throw new Error('IME selection changed');
   const fragment = captureTextFragment(h.wasm, pos);
   if (fragment === null || !Number.isSafeInteger(fragment) || fragment < 0) throw new Error('IME selection capture failed');
   h._compositionFragment = fragment;
@@ -165,7 +176,24 @@ function independentReplacement(cmd: InsertTextCommand, anchor: DocumentPosition
 // The next input may be an IME echo, or an independent insertion of the
 // same syllable. Only bypass the echo guard on a fresh plain-text edit.
 // Do not retain an event, document handle, or a second copy of the text.
-const followups = new WeakMap<object, (e?: InputEvent) => boolean>();
+const followups = new WeakMap<object, (e?: InputEvent) => boolean | ((text: string) => void)>();
+
+// This was an independent insertText, not another composition. Replace the
+// newly selected range in one undo step without first issuing a delete.
+function replaceFollowup(h: any, pos: DocumentPosition, text: string): void {
+  const state = selections.get(pos);
+  selections.delete(pos);
+  if (!state || !selectionCurrent(h, state) || h.pendingCharShape || h.pendingCharShapeAnchor) return;
+  const covered = verifiedSelectionText(h, pos, state);
+  if (!covered) return;
+  const command = independentReplacement(new InsertTextCommand(pos, text, undefined, undefined, covered), pos);
+  h.cursor.clearSelection();
+  try { h.executeOperation({kind: 'command', command}); }
+  catch (error) {
+    if (selectionCurrent(h, state)) h.cursor.selectRange(state.anchor, state.focus, state.phase);
+    throw error;
+  }
+}
 
 function watchBodyFollowup(h: any, anchor: DocumentPosition | null): void {
   const area: HTMLTextAreaElement = h.textarea;
@@ -183,26 +211,58 @@ function watchBodyFollowup(h: any, anchor: DocumentPosition | null): void {
   // A matching new keystroke need not wait for a paint. Without a key,
   // keep suppressing same-task echoes until the next rendering opportunity.
   let key: boolean | undefined, held = '', fresh = false, advanced = false;
+  let selecting = false, selected: BodyRange | null = null;
+  let check: (() => boolean) | undefined;
+  let expiry: number | undefined;
   const frame = view.requestAnimationFrame(() => { advanced = true; });
-  const down = (e: KeyboardEvent) => {
+  const expire = () => {
+    if (expiry !== undefined) view.cancelAnimationFrame(expiry);
+    expiry = undefined;
+    check = undefined;
     fresh = false;
+  };
+  const down = (e: KeyboardEvent) => {
+    expire();
     if (!same(e)) return;
     // A Process key (229) identifies a physical release, never a direct edit.
     const trackable = !e.isComposing && !e.defaultPrevented;
     held = trackable && e.code !== 'Unidentified' ? e.code : '';
+    selecting = !!held && e.keyCode !== 229 && !e.altKey && !e.metaKey && !h.cursor.hasSelection() &&
+      ((e.shiftKey && ['Home', 'End', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) ||
+       (e.ctrlKey && !e.shiftKey && e.code === 'KeyA'));
     key = trackable && e.keyCode !== 229 && !e.ctrlKey && !e.metaKey && !e.altKey &&
       e.key === h._lastComposedText;
+    if (!key || !held) selected = null;
   };
   const up = (e: KeyboardEvent) => {
-    fresh = false;
+    expire();
     // Releasing a matching key only permits the existing paint/insertText check.
     if (held && e.code === held && same(e) && !e.isComposing && !e.defaultPrevented) {
+      const live = selecting && h.cursor.getSelection();
+      selected = live ? { ...live, phase: h.cursor.blockSelectionPhase() } : null;
+      selecting = false;
       held = '';
       key = undefined;
     }
   };
   const before = (e: InputEvent) => {
+    expire();
+    const picked = selected;
+    selected = null;
     fresh = (key ?? advanced) && e.cancelable && !area.value && direct(e);
+    if (fresh && (picked || h.cursor.hasSelection())) {
+      fresh = false;
+      if (picked && sameRange(h, picked) && !/[\r\n\t]/.test(h._lastComposedText)) {
+        const handle = h.wasm.borrowDocumentHandle();
+        if (!handle) return;
+        const owner = new WeakSet([handle]);
+        const unchanged = h.history.recoveryCheckpoint();
+        check = () => owner.has(h.wasm.borrowDocumentHandle()) && unchanged() && sameRange(h, picked);
+        // A cancelled beforeinput must not arm a later independent input.
+        expiry = view.requestAnimationFrame(expire);
+        fresh = true;
+      }
+    }
     if (!same(e) || key === false) return;
     held = '';
     key = undefined;
@@ -222,14 +282,17 @@ function watchBodyFollowup(h: any, anchor: DocumentPosition | null): void {
   const stop = () => {
     followups.delete(h);
     view.cancelAnimationFrame(frame);
+    if (expiry !== undefined) view.cancelAnimationFrame(expiry);
     detach();
     area.removeEventListener('focus', resume, true);
   };
   const pause = (e: FocusEvent) => {
     // A beforeinput/input pair may never straddle a focus change.
-    fresh = false;
+    expire();
     key = undefined;
     held = '';
+    selecting = false;
+    selected = null;
     if (!same(e)) return stop();
     detach();
     area.addEventListener('focus', resume, true);
@@ -241,9 +304,14 @@ function watchBodyFollowup(h: any, anchor: DocumentPosition | null): void {
   };
   followups.set(h, e => {
     stop();
-    return !!e && fresh && direct(e) && area.value === e.data && h.editMode === 'normal' &&
-      !h.cursor.hasSelection() && !h.cursor.isInHeaderFooter() && !h.cursor.isInFootnote() &&
-      bodyPosition(h.cursor.getPosition());
+    if (!e || !fresh || !direct(e) || area.value !== e.data || h.editMode !== 'normal' ||
+      h.cursor.isInHeaderFooter() || h.cursor.isInFootnote() || !bodyPosition(h.cursor.getPosition())) return false;
+    if (check) return (text: string) => {
+      if (!check?.() || !h.canDeleteSelectionInFormMode?.()) return;
+      const pos = beginBodyReplacement(h);
+      if (pos) replaceFollowup(h, pos, text);
+    };
+    return !h.cursor.hasSelection();
   });
   listen();
 }

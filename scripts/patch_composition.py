@@ -11,9 +11,9 @@ SELECTION = 'overlay/composition-selection.ts'
 INPUT_SHA256 = '41ff509a11b5c295716b974c25190ff4f86b4422a975729ac2c8beb62730385c'
 RECONCILED_SHA256 = '1e72b6a7b400e877f9d8d2e75182175ff9e5d429c94e2b6365de507bd99acc5b'
 FINAL_SHA256 = 'b7e72aa6e5cd01c49ff01fc9c1b44e9670646a314b35261032fa6369f228a4cb'
-SELECTION_SHA256 = 'ef01bb426db4af89f8777e5802fa0860de26ddb97154fa3676dd22e56a0c9a90'
-OUTPUT_SHA256 = 'bfadc25609eb2ed3b6e3ea716b75ace6b13581e20e31717650a8fdfccc835d80'
-WINDOWS_OUTPUT_SHA256 = '29437850a6e85d81d4152c6f0a16f6fc0abbf039e71723e69d54f450a98666ac'
+SELECTION_SHA256 = '474f12c99a2b2d5b163904b8b982088b740851b9bdc3efef4d8c7a46cfdcfebc'
+OUTPUT_SHA256 = 'b613c6b4c8d055670a7bff5e9b7da9dbf3ec93e698cd7b8bed5cbab5298dc21d'
+WINDOWS_OUTPUT_SHA256 = '970f700adbc4037d42d1c676d8e1e23cd9991aaf216c5740bc4992e58e8e5b6c'
 
 
 def digest(data: bytes) -> str:
@@ -157,7 +157,14 @@ def apply_selection(text: str, selection: str) -> str:
     change("  // 조합 종료 후 대기 중인 탐색 키 처리 (IME 조합 중 방향키 등)",
            "  watchBodyFollowup(this, anchor);\n  // 조합 종료 후 대기 중인 탐색 키 처리 (IME 조합 중 방향키 등)")
     change("  if (this._lastComposedText && text === this._lastComposedText) {",
-           "  const independent = followups.get(this)?.(e);\n  if (this._lastComposedText && text === this._lastComposedText && !independent) {")
+           """  const independent = followups.get(this)?.(e);
+  if (typeof independent === 'function') {
+    this._lastComposedText = '';
+    this.textarea.value = '';
+    independent(text);
+    return;
+  }
+  if (this._lastComposedText && text === this._lastComposedText && !independent) {""")
     return text
 
 

@@ -14,7 +14,17 @@ const handlers = stripTypeScriptTypes(helper + '\n' + source.slice(first, last) 
 class Insert {
   type = 'insertText';
   timestamp = 0;
-  constructor(_pos, _text, _time, _format, _covered, fragments) { this.fragments = fragments; }
+  constructor(pos, text, _time, _format, covered, fragments) {
+    Object.assign(this, {pos, text, covered, fragments});
+  }
+  execute(wasm) {
+    const backup = wasm.captureDeleteRange();
+    try {
+      const result = wasm.replaceDirect(this.pos, this.covered, this.text);
+      this.fragments = [backup];
+      return result;
+    } catch (error) { wasm.discardDeleteFragment(backup); throw error; }
+  }
   undo(wasm) {
     ok(this.fragments.length === 1);
     wasm.restoreDeleteFragment(this.fragments.pop());
@@ -42,7 +52,7 @@ function editor() {
   let next = 1, restored = 0, dropped = 0, text = 'a'.repeat(17), position = at(0);
   let selection = {anchor: at(17), focus: at(0)}, unchanged = true;
   const wasm = {
-    getParagraphLength: () => text.length, getLogicalLength: () => text.length,
+    getParagraphLength: () => [...text].length, getLogicalLength: () => [...text].length,
     getFieldList: () => [], getMemoAnchors: () => [], getHyperlinkContext: () => ({links: []}),
     documentGeneration: 2, borrowDocumentHandle: () => handle, clearActiveField: noop,
     captureDeleteRange() { stored.set(next, text); return next++; },
@@ -75,19 +85,21 @@ function editor() {
     cursor, wasm, textarea: {value: ''}, _compositionFragment: null,
     _lastCompositionText: '', _lastComposedText: '', compositionLength: 0,
     compositionAnchor: null, isComposing: false,
-    getTextAt: (p, n) => text.slice(p.charOffset, p.charOffset + n),
+    getTextAt: (p, n) => [...text].slice(p.charOffset, p.charOffset + n).join(''),
     canInsertTextInFormMode: yes, canDeleteTextInFormMode: yes, canDeleteSelectionInFormMode: yes,
     resetRawTextMutationEffects: noop, consumeRawTextMutationBeforeCursor: noop,
     prepareTextMutationBeforeCursor: noop, afterTextInputEdit: noop, flushDeferredPaginationIfNeeded: noop,
     updateCaret: noop, afterEdit: noop, caret: {hideComposition: noop},
     replaceTextAtRaw(p, n, value) {
-      text = text.slice(0, p.charOffset) + value + text.slice(p.charOffset + n);
+      const chars = [...text];
+      chars.splice(p.charOffset, n, ...value);
+      text = chars.join('');
     },
     recorded() { unchanged = false; },
     mutate() { unchanged = false; text = 'bb'; },
     apply(value) { this.textarea.value = value; input.call(this); },
     expect(length, live, restores, discards, selected) {
-      ok(text.length === length && stored.size === live && restored === restores &&
+      ok([...text].length === length && stored.size === live && restored === restores &&
          dropped === discards && !!selection === selected);
     },
   };
@@ -450,6 +462,99 @@ try {
         'process-pair', 'process-normal', 'process-interrupted', 'process-blur',
         'unauthenticated', 'unauthenticated-pair'].includes(mode));
       ok(!h._lastComposedText && !area.value && !listeners.size && !frames.size);
+    });
+  }
+  // A new keyboard selection after a composition may be replaced by the
+  // same syllable. The supplementary prefix takes one engine offset.
+  for (const mode of [
+    'backward', 'forward', 'select-all', 'not-released', 'no-gesture', 'synthetic-key',
+    'synthetic-before', 'synthetic-input', 'blur', 'pending-style', 'role-changed',
+    'reversed', 'lost', 'range-changed', 'history', 'generation', 'permission',
+    'failed-replace', 'no-paint', 'paste', 'ime-key', 'different-selection', 'expired', 'handle',
+    'matching-key', 'key-no-paint', 'fake-no-paint', 'process', 'other-key', 'key-changed-range',
+    'read-failed', 'read-before-input-failed',
+  ]) {
+    check(h => {
+      const area = h.textarea, events = new Map(), prefix = String.fromCodePoint(0x1f642);
+      let paint, current = true, cmd, calls = 0;
+      area.ownerDocument = {activeElement: area, defaultView: {
+        requestAnimationFrame(fn) { paint = fn; return 1; },
+        cancelAnimationFrame() { paint = null; },
+      }};
+      area.addEventListener = (type, fn) => events.set(type, fn);
+      area.removeEventListener = type => events.delete(type);
+      const owner = {isTrusted: true, target: area, currentTarget: area, isComposing: false};
+      let range = {anchor: at(17), focus: at(1)};
+      h.replaceTextAtRaw(at(0), 1, prefix);
+      h.cursor.getSelection = () => range;
+      h.cursor.hasSelection = () => !!range;
+      h.cursor.getSelectionOrdered = () => range && (range.anchor.charOffset < range.focus.charOffset
+        ? {start: range.anchor, end: range.focus} : {start: range.focus, end: range.anchor});
+      h.cursor.clearSelection = () => { range = null; };
+      h.cursor.selectRange = (anchor, focus, phase) => {
+        ok(phase === 2); range = {anchor, focus}; return true;
+      };
+      h.executeOperation = op => ok(op.kind === 'record');
+      start.call(h); h.apply('x'); end.call(h);
+      ok(!range && h.getTextAt(at(0), 2) === prefix + 'x' && h.cursor.getPosition().charOffset === 2);
+      h.history.recoveryCheckpoint = () => () => current;
+      h.wasm.replaceDirect = (pos, covered, text) => {
+        ok(pos.charOffset === 0 && covered === prefix + 'x' && text === 'x');
+        if (mode === 'failed-replace') h.wasm.failAfterDelete();
+        h.replaceTextAtRaw(pos, [...covered].length, text);
+        return at(1);
+      };
+      h.executeOperation = op => {
+        calls++;
+        ok(!range && op.kind === 'command' && op.command.mergeWith({}) === null);
+        cmd = op.command; h.cursor.moveTo(cmd.execute(h.wasm)); current = false;
+      };
+      const key = mode === 'forward' ? 'End' : mode === 'select-all' ? 'a' : 'Home';
+      const gesture = {...owner, key, code: key === 'a' ? 'KeyA' : key, keyCode: mode === 'ime-key' ? 229 : 36,
+        shiftKey: key !== 'a', ctrlKey: key === 'a', isTrusted: mode !== 'synthetic-key'};
+      if (mode !== 'no-gesture') events.get('keydown')(gesture);
+      range = mode === 'forward' ? {anchor: at(0), focus: at(2)} : {anchor: at(2), focus: at(0)};
+      h.cursor.moveTo(range.focus);
+      if (!['not-released', 'no-gesture'].includes(mode)) events.get('keyup')(gesture);
+      if (!mode.endsWith('no-paint')) paint();
+      if (['matching-key', 'key-no-paint', 'fake-no-paint', 'process', 'other-key', 'key-changed-range'].includes(mode)) {
+        events.get('keydown')({...owner, isTrusted: mode !== 'fake-no-paint', key: mode === 'other-key' ? 'y' : 'x',
+          code: mode === 'other-key' ? 'KeyY' : 'KeyX', keyCode: mode === 'process' ? 229 : 88});
+      }
+      if (mode === 'key-changed-range' || mode === 'different-selection') range = {anchor: range.focus, focus: range.anchor};
+      const evt = {...owner, data: 'x', inputType: mode === 'paste' ? 'insertFromPaste' : 'insertText'};
+      events.get('beforeinput')({...evt, cancelable: true, isTrusted: mode !== 'synthetic-before'});
+      if (mode === 'blur') { events.get('blur')(owner); events.get('focus')(owner); }
+      if (mode === 'expired') paint();
+      if (mode === 'handle') h.wasm.borrowDocumentHandle = () => ({});
+      if (mode === 'pending-style') h.pendingCharShape = {};
+      if (mode === 'role-changed') h.cursor.isInFootnote = yes;
+      if (mode === 'reversed') range = {anchor: range.focus, focus: range.anchor};
+      if (mode === 'lost') range = null;
+      if (mode === 'range-changed') range = {anchor: at(2), focus: at(1)};
+      if (mode === 'history') current = false;
+      if (mode === 'generation') h.wasm.documentGeneration++;
+      if (mode === 'permission') h.canDeleteSelectionInFormMode = no;
+      const get = h.getTextAt;
+      if (mode === 'read-failed') h.getTextAt = () => '';
+      if (mode === 'read-before-input-failed') h.wasm.borrowDocumentHandle = () => { throw new Error('read'); };
+      area.value = 'x';
+      const send = () => input.call(h, {...evt, isTrusted: mode !== 'synthetic-input'});
+      if (mode === 'read-failed' || mode === 'read-before-input-failed') {
+        mustThrow(send);
+        h.getTextAt = get;
+        ok(!calls && !h._lastComposedText && range.anchor.charOffset === 2 && range.focus.charOffset === 0);
+      } else if (mode === 'failed-replace') {
+        mustThrow(send);
+        ok(calls === 1 && range.anchor.charOffset === 2 && range.focus.charOffset === 0);
+      } else {
+        ok(!send());
+        if (['forward', 'backward', 'select-all', 'matching-key', 'key-no-paint'].includes(mode)) {
+          ok(calls === 1 && !range && h.getTextAt(at(0), 2) === 'x' && h.cursor.getPosition().charOffset === 1);
+          cmd.undo(h.wasm);
+        } else ok(!calls);
+      }
+      ok(!events.size && !paint && area.value === '' && h.getTextAt(at(0), 2) === prefix + 'x');
     });
   }
   console.log(JSON.stringify({cases, failedCase: 0}));
