@@ -1,6 +1,7 @@
 """Real native-menu policy at bounded synthetic Windows/UIA boundaries."""
 import copy
 import ctypes as C
+from functools import lru_cache
 import importlib.util
 from pathlib import Path
 import sys
@@ -13,6 +14,12 @@ from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'e2e'))
 SOURCE=Path(__file__).resolve().parents[1]/'e2e/owned_native_menu.py'
+
+
+@lru_cache(maxsize=1)
+def _feature_code(path,source):
+    # Suite CI disables bytecode files. Share only compilation, never module state.
+    return compile(source,path,'exec',dont_inherit=True)
 
 
 class Clock:
@@ -393,7 +400,35 @@ class OwnedNativeMenuTests(unittest.TestCase):
     def feature(self):
         self.assertTrue(SOURCE.is_file(),'A separate engine-owned native menu policy is required')
         spec=importlib.util.spec_from_file_location('tested_owned_native_menu',SOURCE)
-        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
+        module=importlib.util.module_from_spec(spec)
+        exec(_feature_code(str(SOURCE),SOURCE.read_bytes()),module.__dict__)
+        return module
+
+    def test_feature_reuses_only_code_with_fresh_policy_globals_and_classes(self):
+        first=self.feature();second=self.feature()
+        self.assertIsNot(first,second)
+        self.assertIsNot(first.LABELS,second.LABELS)
+        self.assertIsNot(first.NativeMenuProbe,second.NativeMenuProbe)
+        self.assertIsNot(first.require_native_menu_action,second.require_native_menu_action)
+        self.assertIs(second.require_native_menu_action.__globals__,second.__dict__)
+        self.assertIs(first.require_native_menu_action.__code__,second.require_native_menu_action.__code__)
+
+    def test_feature_recompiles_same_length_edits_and_identical_bytes_at_another_path(self):
+        root=Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        source=root/'a.py';other=root/'b.py'
+        with patch.object(sys.modules[__name__],'SOURCE',source):
+            source.write_bytes(b'def read(): return 1\n')
+            first=self.feature()
+            source.write_bytes(b'def read(): return 2\n')
+            changed=self.feature()
+            self.assertEqual((first.read(),changed.read()),(1,2))
+        with patch.object(sys.modules[__name__],'SOURCE',other):
+            other.write_bytes(source.read_bytes())
+            relocated=self.feature()
+            self.assertEqual(relocated.read(),2)
+            self.assertEqual(relocated.read.__code__.co_filename,str(other))
+            self.assertIsNot(relocated.read.__code__,changed.read.__code__)
+
     def fixture(self):
         m=self.feature();temporary=tempfile.TemporaryDirectory();self.addCleanup(temporary.cleanup)
         root=Path(temporary.name);out=root/'evidence';out.mkdir();clock=Clock();probe=Probe(root,clock)

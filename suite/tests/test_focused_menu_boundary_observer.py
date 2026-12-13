@@ -216,7 +216,10 @@ _COMPILED_RUNTIME_DELTA = "if getattr(self, '_native_point_profile_version', 1) 
 
 
 def without_compiled_runtime(tree):
-    tree=copy.deepcopy(tree)
+    return _undo_compiled_runtime_in_place(copy.deepcopy(tree))
+
+
+def _undo_compiled_runtime_in_place(tree):
     probe,=[node for node in tree.body if isinstance(node,ast.ClassDef)and node.name=='NativeMenuProbe']
     runtime,=[node for node in probe.body if isinstance(node,ast.FunctionDef)and node.name=='_runtime']
     candidates=[(index,node)for index,node in enumerate(runtime.body)if isinstance(node,ast.If)and any(isinstance(n,ast.Constant)and n.value=='_native_point_profile_version'for n in ast.walk(node.test))]
@@ -231,7 +234,10 @@ def without_compiled_runtime(tree):
 
 def without_pre_uia_win32(tree):
     """Reverse only the reviewed observation call, preserving the old hashes."""
-    tree=copy.deepcopy(tree)
+    return _undo_pre_uia_win32_in_place(copy.deepcopy(tree))
+
+
+def _undo_pre_uia_win32_in_place(tree):
     probe,=[node for node in tree.body if isinstance(node,ast.ClassDef)and node.name=='NativeMenuProbe']
     method,=[node for node in probe.body if isinstance(node,ast.FunctionDef)and node.name=='snapshot']
     expected=ast.dump(ast.parse('_observe_pre_uia_win32(self,binding,target)').body[0],include_attributes=False)
@@ -249,7 +255,10 @@ def without_pre_uia_win32(tree):
 
 def without_source_primary_capture(tree):
     """Reverse only the reviewed cache-only source capture in its original handler."""
-    tree=copy.deepcopy(tree)
+    return _undo_source_primary_capture_in_place(copy.deepcopy(tree))
+
+
+def _undo_source_primary_capture_in_place(tree):
     probes=[n for n in tree.body if isinstance(n,ast.ClassDef)and n.name=='NativeMenuProbe']
     if len(probes)!=1:raise ValueError('Unexpected source capture owner')
     probe=probes[0]
@@ -613,7 +622,11 @@ class FocusedBoundaryTests(unittest.TestCase):
                         result['.'.join(path)]=hashlib.sha256(ast.dump(child,include_attributes=False).encode()).hexdigest()
                     visit(child,path)
             text=without_first_popup_observation(self,text)
-            tree=without_pre_uia_win32(without_compiled_runtime(without_source_primary_capture(ast.parse(text))))
+            # This fresh parse is private to this one input. Keep the public
+            # inverses non-mutating for callers that retain their original AST.
+            tree=_undo_source_primary_capture_in_place(ast.parse(text))
+            tree=_undo_compiled_runtime_in_place(tree)
+            tree=_undo_pre_uia_win32_in_place(tree)
             tree=without_popup_header_and_scan(self,tree)
             probe,=[node for node in tree.body if isinstance(node,ast.ClassDef) and node.name=='NativeMenuProbe']
             # Independently reviewed final Base source 441b2892. These are new
