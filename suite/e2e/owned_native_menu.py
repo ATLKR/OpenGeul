@@ -1956,8 +1956,59 @@ class NativeMenuProbe(NativeControlProbe):
             self.uia=SimpleNamespace(iuia=self.provider_client,
                 tree_scope={'children':2,'descendants':4},build_condition=self._condition)
             self._point_type=library.tagPOINT
+            if (self._native_point_profile_version==4 and self._identity_scope is not None
+                    and self._identity_scope.get('gesture') is False):
+                self._bind_menu_services()
         except BaseException:
             self.close_provider();raise
+    def _bind_menu_services(self):
+        # A private v4 action may share fixed predicates and the control-view
+        # service. Every search, parent lookup and cache request stays live.
+        client=self.provider_client;creator=self._provider_creator
+        scope=self._identity_scope;context=self._menu_classification_context
+        original=copy.deepcopy(scope);thread=dict(creator);selection=self.source_selection
+        menu=copy.deepcopy(context[0])
+        services={}
+        def bound():
+            assert not self._provider_closed and not self._provider_pending()
+            assert self._uia.iuia is self.provider_client is client
+            assert self._provider_creator is creator and creator==thread
+            assert self._identity_scope is scope and scope==original
+            assert self._native_point_profile_version==4 and self._native_point_profile is True
+            assert self._menu_classification_context is context and context[0]==menu
+            assert self.source_selection is self._source_bound_selection is selection
+        def apartment():
+            # Bind only the private export. Its result and thread are never cached.
+            bound()
+            if 'apartment' not in services:
+                loader=C.WinDLL;ole=loader('ole32')
+                services['apartment']=(loader,ole,ole.CoGetApartmentType)
+            loader,ole,query=services['apartment']
+            assert C.WinDLL is loader and ole.CoGetApartmentType is query
+            return query
+        def guard():
+            bound()
+            assert original['startedAt']<self.deadline<=original['deadline'] and self.clock()<self.deadline
+            self._require_provider_creator()
+        def condition(*,control_type,name=None):
+            if name is not None or control_type not in ('MenuItem','MenuBar'):
+                return self._condition(control_type=control_type,name=name)
+            return get(control_type)
+        def get(key):
+            guard()
+            if key not in services:
+                item=(self._call(lambda:client.ControlViewWalker) if key is None
+                      else self._condition(control_type=key))
+                guard()
+                services[key]=item
+            return services[key]
+        self._uia.build_condition=condition
+        self._uia.menuWalker=lambda:get(None)
+        self._uia.menuApartment=apartment
+    def _menu_walker(self):
+        ui=self.uia
+        if hasattr(ui,'menuWalker'):return ui.menuWalker()
+        return ui.iuia.ControlViewWalker
     def begin_identity_scope(self,binding,shell,engine,start,deadline,operation,gesture):
         assert getattr(self,'_identity_scope',None) is None, 'A native identity scope cannot be replaced'
         self._identity_scope=dict(version=1,binding=dict(binding),shellPid=shell['pid'],
@@ -2167,7 +2218,7 @@ class NativeMenuProbe(NativeControlProbe):
                 fresh_peer=cursor;break
             else:
                 assert kind not in (50011,50010) and hwnd==0, 'Unexpected native File ancestry'
-            cursor=self._uia_call(6,self.uia.iuia.ControlViewWalker.GetParentElement,cursor)
+            cursor=self._uia_call(6,self._menu_walker().GetParentElement,cursor)
             assert cursor, 'Fresh File ancestry is detached'
         assert fresh_bar is not None and fresh_peer is not None, 'Fresh File ancestry exceeded its finite bound'
         fresh=dict(file=fresh_file,bar=fresh_bar,peer=fresh_peer,
@@ -2657,7 +2708,9 @@ class NativeMenuProbe(NativeControlProbe):
         self._ensure_provider()
         return self._uia_call(1,self.uia.iuia.ElementFromHandle,hwnd)
     def _mta_snapshot(self):
-        ole=C.WinDLL('ole32');function=ole.CoGetApartmentType
+        ui=getattr(self,'_uia',None)
+        if ui is not None and hasattr(ui,'menuApartment'):function=ui.menuApartment()
+        else:ole=C.WinDLL('ole32');function=ole.CoGetApartmentType
         function.argtypes,function.restype=(C.POINTER(C.c_int32),C.POINTER(C.c_int32)),C.c_int32
         kind=C.c_int32(-1);qualifier=C.c_int32(-1)
         # The creator guard must not configure or query the COM client it guards.
@@ -3850,7 +3903,7 @@ class NativeMenuProbe(NativeControlProbe):
                         assert kind==50032 and hwnd==binding['document'] and bar is not None
                         assert [row[0] for row in chain[bar_index:]]==[50010,50037,50032]
                         return bar,chain,bar_index
-                    cursor=self._call(self.uia.iuia.ControlViewWalker.GetParentElement,cursor);assert cursor
+                    cursor=self._call(self._menu_walker().GetParentElement,cursor);assert cursor
                 raise AssertionError('Owned system point ancestry limit')
             bar,chain,bar_index=point_bar()
             assert self._same(bar,counted) and not self._same(bar,engine_bar) and not self._same(bar,shell)
@@ -3922,7 +3975,7 @@ class NativeMenuProbe(NativeControlProbe):
                 if getattr(self,'_uses_comparison',False):assert self._same(cursor,self.menu_bar_element), 'Native menubar differs from the retained original'
                 bar_index=index
             if self._same(cursor,root):peer_equal=True;break
-            cursor=self._call(self.uia.iuia.ControlViewWalker.GetParentElement,cursor);assert cursor
+            cursor=self._call(self._menu_walker().GetParentElement,cursor);assert cursor
         else:raise AssertionError('Native menu ancestry exceeded bound')
         control=_getter_call_site(self,12,self._chrome,element);rect=control['rectangle'];point=[(rect[0]+rect[2])//2,(rect[1]+rect[3])//2]
         proof=self._fresh_proof(target) if getattr(self,'_uses_comparison',False) else None

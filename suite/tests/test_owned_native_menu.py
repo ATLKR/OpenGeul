@@ -297,6 +297,119 @@ class OwnedNativeMenuTests(unittest.TestCase):
         context=patch.dict(sys.modules,{'comtypes':module,'comtypes.client':client})
         return m,a,p,r,c,b,calls,(user,kernel,dwm),context
 
+    def fixed_service_fixture(self,*,mode='save'):
+        m,a,p,r,c,b,calls,(user,kernel,dwm),context=self.lazy_provider_boundary()
+        with context:
+            probe=m.NativeMenuProbe(c()+5,c,user=user,kernel=kernel,dwm=dwm,native_point_profile=True)
+            probe._native_point_profile_version=4
+            probe.source_selection=probe._source_bound_selection=object()
+            probe._mta_snapshot=lambda:(19,True)
+            binding=dict(document=11,parent=55,child=56,officePid=88)
+            if mode=='view':
+                probe._identity_scope=m._menu_scope(binding,b.native.shell,b.native.engine,c(),probe.deadline)
+            else:
+                probe.begin_identity_scope(binding,b.native.shell,b.native.engine,c(),probe.deadline,mode,mode=='open-escape')
+            probe.bind_menu_classification(m._menu_scope(binding,b.native.shell,b.native.engine,c(),probe.deadline),lambda:None)
+            client=probe.uia.iuia
+        probe.user=b.probe.user;probe._same=b.compare;probe._active_target='file'
+        probe.attachment_snapshot=b.probe.attachment_snapshot;probe.window_snapshot=b.window;probe.foreground=lambda:11
+        probe._identity_refs={key:b.Node(key if key!='contrast-edit' else 'edit') for key in ('file','bar','peer','contrast-edit')}
+        seen=NS(walkers=[],parents=[],points=[],requests=[])
+        def parent(element):
+            seen.parents.append(element.key)
+            return b.parent(element)
+        def walker(_):
+            item=NS(GetParentElement=parent)
+            seen.walkers.append(item)
+            return item
+        type(client).ControlViewWalker=property(walker)
+        client.ElementFromPoint=lambda pt:seen.points.append(1) or b.from_point(pt)
+        def request():
+            value=b.probe.uia.iuia.CreateCacheRequest()
+            seen.requests.append(value)
+            return value
+        client.CreateCacheRequest=request
+        return probe,c,b,calls,seen
+
+    def test_fixed_menu_service_keeps_live_parent_point_scan_and_identity_queries(self):
+        probe,c,b,calls,seen=self.fixed_service_fixture()
+        first=probe._physical_base();length=len(b.compares)
+        self.assertGreater(length,0)
+        second=probe._physical_base()
+        self.assertEqual(len(b.compares),2*length)
+        self.assertTrue(all(first[name] is not second[name] for name in first))
+        self.assertEqual((seen.points,seen.parents),([1,1],['file','bar']*2))
+        self.assertEqual(len(seen.requests),2);self.assertIsNot(seen.requests[0],seen.requests[1])
+        for _ in range(2):self.assertEqual(probe._discover_bar(b.Node('peer')).key,'bar')
+        self.assertEqual((len(seen.walkers),calls.count(('condition',))),(1,2))
+        b.parent=lambda element:b.Node('edit')
+        with self.assertRaises(AssertionError):probe._physical_base()
+        self.assertEqual(seen.parents[-1],'file')
+        self.assertTrue(probe.close_provider());self.assertIsNone(probe.uia)
+
+    def test_fixed_menu_service_rejects_changed_scope_creator_client_and_late_access(self):
+        for mode in ('client','timeout','creator','thread','apartment','scope','generation','binding','context','late','pending'):
+            with self.subTest(mode=mode):
+                p,c,b,calls,seen=self.fixed_service_fixture()
+                condition=p.uia.build_condition
+                self.assertEqual(condition(control_type='MenuItem'),(30003,50011))
+                if mode=='client':p.uia.iuia=NS(CreatePropertyCondition=lambda *args:args)
+                if mode=='timeout':p.provider_client=NS()
+                if mode=='creator':p._provider_creator=dict(p._provider_creator)
+                if mode=='thread':p._mta_snapshot=lambda:(23,True)
+                if mode=='apartment':p._mta_snapshot=lambda:(19,False)
+                if mode=='scope':p._identity_scope=dict(p._identity_scope)
+                if mode=='generation':p._identity_scope['officeCreationTime']+=1
+                if mode=='binding':p._identity_scope['binding']['child']+=1
+                if mode=='context':p._menu_classification_context[0]['binding']['child']+=1
+                if mode=='late':c.now=p.deadline
+                if mode=='pending':p._msaa_lease=NS(pending=True)
+                with self.assertRaises(AssertionError):condition(control_type='MenuItem')
+                self.assertEqual(calls.count(('condition',)),1)
+
+    def test_fixed_menu_service_retains_independent_instances_and_refuses_late_acquisition(self):
+        p,c,b,calls,seen=self.fixed_service_fixture()
+        q,*_=self.fixed_service_fixture()
+        a=p.uia.build_condition(control_type='MenuBar')
+        self.assertIsNot(q.uia.build_condition(control_type='MenuBar'),a)
+        self.assertIs(p.uia.build_condition(control_type='MenuBar'),a)
+        def late(key,value):
+            c.now=p.deadline
+            return key,value
+        p.provider_client.CreatePropertyCondition=late
+        with self.assertRaises(AssertionError):p.uia.build_condition(control_type='MenuItem')
+
+    def test_fixed_menu_service_leaves_view_and_gesture_clients_unchanged(self):
+        for mode in ('view','open-escape'):
+            with self.subTest(mode=mode):
+                p,c,b,calls,seen=self.fixed_service_fixture(mode=mode)
+                for _ in range(2):p.uia.build_condition(control_type='MenuBar')
+                self.assertEqual(calls.count(('condition',)),2)
+                self.assertFalse(hasattr(p.uia,'menuWalker'))
+
+    def test_fixed_menu_service_keeps_each_live_apartment_and_thread_sample(self):
+        p,c,b,calls,seen=self.fixed_service_fixture()
+        del p._mta_snapshot
+        observed=[];mode=[1];thread=[19]
+        def apartment(kind,qualifier):
+            observed.append('mta');kind._obj.value=mode[0];return 0
+        def current():
+            observed.append('thread');return thread[0]
+        p.kernel.GetCurrentThreadId=current
+        with patch.object(C,'WinDLL',return_value=NS(CoGetApartmentType=apartment),create=True) as create:
+            condition=p.uia.build_condition
+            item=condition(control_type='MenuItem')
+            self.assertIs(condition(control_type='MenuItem'),item)
+            mode[0]=0
+            with self.assertRaises(AssertionError):condition(control_type='MenuItem')
+            mode[0]=1;thread[0]=20
+            with self.assertRaises(AssertionError):condition(control_type='MenuItem')
+            self.assertEqual(observed,['mta','thread']*5)
+            create.assert_called_once_with('ole32')
+            thread[0]=19;create.return_value.CoGetApartmentType=lambda *args:0
+            with self.assertRaises(AssertionError):condition(control_type='MenuItem')
+            self.assertEqual(observed,['mta','thread']*5)
+
     def test_constructor_and_initial_win32_failure_do_not_create_or_configure_uia(self):
         m,a,p,r,c,b,calls,(user,kernel,dwm),context=self.lazy_provider_boundary()
         primary=RuntimeError('synthetic original native GUI query failure')

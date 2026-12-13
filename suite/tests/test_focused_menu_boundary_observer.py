@@ -51,8 +51,40 @@ def restore_failure_counts(test,source):
     return source
 
 
+def restore_menu_services(test,source):
+    """Pin the service setup and all three live parent lookup sites before reversal."""
+    def digest(text):
+        blocks=[]
+        for start,end in (('    def _ensure_provider(', '    def begin_identity_scope('),
+                          ('    def _physical_base(', '    def _observe_physical_foreground_mismatch('),
+                          ('    def _mta_snapshot(', '    def _admit_provider_creator('),
+                          ('    def _classify_shell_menus(', '    def _view_condition(')):
+            test.assertEqual((text.count(start),text.count(end)),(1,1))
+            blocks.append(text[text.index(start):text.index(end)])
+        return hashlib.sha256(''.join(blocks).encode()).hexdigest()
+    test.assertEqual(digest(source),'e70ed42ea2b0404e29dbf1b2a0bdb1cee46193b1d525bcc6384b7bfc40fbd55a')
+    begin='    def _bind_menu_services('
+    end='    def begin_identity_scope('
+    init='''            if (self._native_point_profile_version==4 and self._identity_scope is not None
+                    and self._identity_scope.get('gesture') is False):
+                self._bind_menu_services()
+'''
+    walker='self._menu_walker().GetParentElement'
+    test.assertEqual((source.count(begin),source.count(init),source.count(walker)),(1,1,3))
+    source=source[:source.index(begin)]+source[source.index(end):]
+    source=source.replace(init,'',1).replace(walker,'self.uia.iuia.ControlViewWalker.GetParentElement')
+    binding='''        ui=getattr(self,'_uia',None)
+        if ui is not None and hasattr(ui,'menuApartment'):function=ui.menuApartment()
+        else:ole=C.WinDLL('ole32');function=ole.CoGetApartmentType'''
+    test.assertEqual(source.count(binding),1)
+    source=source.replace(binding,"        ole=C.WinDLL('ole32');function=ole.CoGetApartmentType",1)
+    test.assertEqual(digest(source),'ddd0154cc265bb3cd5163de31850bfacc73c1580cb70b9b88f53a4c59efc84d9')
+    return source
+
+
 def restore_condition_wrappers(test,source):
     """Restore exactly the five outer Python wrappers, keeping typed COM calls pinned."""
+    source=restore_menu_services(test,source)
     source=restore_failure_counts(test,source)
     # Restore the two original sites only after authenticating the complete
     # observation-local predicate helper. Leave the old view body pin in force.
@@ -320,6 +352,13 @@ class FocusedBoundaryTests(unittest.TestCase):
                 with self.assertRaises(AssertionError):restore_failure_counts(self,source.replace(needle,edit))
             with self.assertRaises(AssertionError):restore_failure_counts(self,source.replace(needle,'')+needle)
 
+    def test_fixed_service_inverse_rejects_ungated_or_stale_parent_lookups(self):
+        source=(BASE/'suite/e2e/owned_native_menu.py').read_text(encoding='utf-8')
+        for needle in ('                self._bind_menu_services()','            self._require_provider_creator()',
+                       'self._menu_walker().GetParentElement','self._identity_scope is scope and scope==original'):
+            self.assertIn(needle,source)
+            with self.assertRaises(AssertionError):restore_menu_services(self,source.replace(needle,'pass',1))
+
     def test_condition_setup_inverse_keeps_the_original_typed_calls_and_five_sites(self):
         source=(BASE/'suite/e2e/owned_native_menu.py').read_text(encoding='utf-8')
         restored=restore_condition_wrappers(self,source)
@@ -389,10 +428,10 @@ class FocusedBoundaryTests(unittest.TestCase):
                     method.body.insert(0,ast.parse('self.clock()').body[0])
                 elif damage=='placement':handler.body[2],handler.body[3]=handler.body[3],handler.body[2]
                 else:branch.body[0].value.args[int(damage[-1])]=ast.Name(id='unreviewed',ctx=ast.Load())
-                with self.assertRaises(ValueError):without_source_primary_capture(tree)
+                with self.assertRaises(ValueError):_undo_source_primary_capture_in_place(tree)
         tree=ast.parse(source);_,_,run,_,_,_=contexts(tree)
         run.body.insert(0,ast.parse('probe._uia_call(8,lambda:0)').body[0])
-        changed=without_source_primary_capture(tree)
+        changed=_undo_source_primary_capture_in_place(tree)
         restored_run=next(n for n in normalized.body if isinstance(n,ast.FunctionDef)and n.name=='_run')
         changed_run=next(n for n in changed.body if isinstance(n,ast.FunctionDef)and n.name=='_run')
         self.assertNotEqual(ast.dump(changed_run,include_attributes=False),ast.dump(restored_run,include_attributes=False))
