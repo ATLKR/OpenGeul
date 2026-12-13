@@ -21,11 +21,15 @@ _IIDS = dict(client='30cbe57d-d9d0-452a-ab13-7ac5ac4825ee',
     dispatch='00020400-0000-0000-c000-000000000046')
 
 
-def _iid(interface, expected):
+def _iid(interface, expected, parsed=None):
     try:
         value=interface._iid_
-        return (C.sizeof(value)==16 and C.string_at(C.addressof(value),16)
-                ==uuid.UUID(_IIDS.get(expected,expected)).bytes_le)
+        if C.sizeof(value)!=16:return False
+        actual=C.string_at(C.addressof(value),16)
+        text=_IIDS.get(expected,expected)
+        if parsed is None or type(text) is not str:return actual==uuid.UUID(text).bytes_le
+        if text not in parsed:parsed[text]=uuid.UUID(text).bytes_le
+        return actual==parsed[text]
     except (AttributeError,TypeError,ValueError):
         return False
 
@@ -40,8 +44,8 @@ def _pointer(kind, predicate):
     return isinstance(kind,type) and issubclass(kind,C._Pointer) and predicate(kind._type_)
 
 
-def _com(kind, iid):
-    try:return issubclass(kind,C.c_void_p) and _iid(kind.__com_interface__,iid)
+def _com(kind, iid, parsed=None):
+    try:return issubclass(kind,C.c_void_p) and _iid(kind.__com_interface__,iid,parsed)
     except (TypeError,AttributeError):return False
 
 
@@ -66,11 +70,14 @@ class SdkAbi:
     def __init__(self, *, client_interface, element_interface, legacy_interface,
             accessible_interface, guid_type, hresult_type, variant_type,
             function_factory):
+        # Scope conversion of expected GUID text to this one validation.
+        # Each interface and inherited declaration still reads live IID bytes.
+        parsed={}
         interfaces=dict(client=client_interface,element=element_interface,
             legacy=legacy_interface,accessible=accessible_interface)
         if (C.sizeof(C.c_void_p)!=8 or C.sizeof(guid_type)!=16
                 or not _scalar(hresult_type,4,True)
-                or any(not _iid(value,key) for key,value in interfaces.items())):
+                or any(not _iid(value,key,parsed) for key,value in interfaces.items())):
             raise ValueError('Unsupported COM interface ABI')
         try:
             class RawVariant(C.Structure):
@@ -88,7 +95,7 @@ class SdkAbi:
         guid=lambda kind:kind is guid_type
         void=lambda kind:kind is C.c_void_p
         variant=lambda kind:kind is variant_type
-        com=lambda name:lambda kind:_com(kind,name)
+        com=lambda name:lambda kind:_com(kind,name,parsed)
         out=lambda test:lambda kind:_pointer(kind,test)
         self._use('query',element_interface,'QueryInterface',
             (out(guid),out(void)),None)
@@ -113,9 +120,9 @@ class SdkAbi:
         accessible_methods=_methods(accessible_interface)
         if ([item.name for item in accessible_methods[:7]]!=[
                 'QueryInterface','AddRef','Release','GetTypeInfoCount','GetTypeInfo',
-                'GetIDsOfNames','Invoke'] or not any(_iid(base,'dispatch')
+                'GetIDsOfNames','Invoke'] or not any(_iid(base,'dispatch',parsed)
                     for base in accessible_interface.__mro__)
-                or any(not any(_iid(base,'unknown') for base in value.__mro__)
+                or any(not any(_iid(base,'unknown',parsed) for base in value.__mro__)
                     for value in interfaces.values())):
             raise ValueError('COM base interface differs')
 

@@ -177,6 +177,50 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(abi.slots['pattern'],3)
         self.assertEqual(abi.slots['child_id'],3)
 
+    def test_expected_iids_are_parsed_once_per_build_and_never_shared(self):
+        parsed=[]
+        def parse(text):
+            parsed.append(text)
+            return uuid.UUID(text)
+        self.helper.uuid=NS(UUID=parse)
+        expected=tuple(self.helper._IIDS.values())
+        first=self.build()
+        self.assertCountEqual(parsed,expected)
+        parsed.clear()
+        self.sdk['client_interface']._methods_.reverse()
+        second=self.build()
+        self.assertCountEqual(parsed,expected)
+        self.assertEqual((first.slots['compare'],second.slots['compare']),(4,3))
+        self.assertEqual(second.signatures,first.signatures)
+
+    def test_current_expected_text_live_iid_and_inherited_slots_are_rechecked(self):
+        from unittest.mock import patch
+        for change in ('expected','live','mro'):
+            with self.subTest(change=change):
+                sdk=sdk_fixture();expected=self.helper._IIDS
+                class Changing(self.helper.SdkAbi):
+                    def _use(inner,key,*args,**kwargs):
+                        super()._use(key,*args,**kwargs)
+                        if key!='query':return
+                        if change=='expected':expected['element']=expected['legacy']
+                        elif change=='live':sdk['element_interface']._iid_.bytes[0]^=1
+                        else:
+                            element=sdk['element_interface']
+                            shadow=type('Shadow',element.__bases__,{'_methods_':[element._methods_[0]]})
+                            element.__bases__=(shadow,)
+                with patch.dict(expected,{}),self.assertRaises(ValueError):
+                    Changing(**sdk)
+
+    def test_comparison_signature_rejects_duplicate_introduced_during_validation(self):
+        client = self.sdk['client_interface']
+        class Changing(self.helper.SdkAbi):
+            def _use(inner, key, *args, **kwargs):
+                super()._use(key, *args, **kwargs)
+                if key == 'from_accessible':
+                    client._methods_.append(client._methods_[-1])
+        with self.assertRaises(ValueError):
+            Changing(**self.sdk)
+
     def test_iunknown_list_arguments_and_none_paramflags_are_supported(self):
         abi=self.build()
         self.assertEqual(abi.slots['release'],2)
