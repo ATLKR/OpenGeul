@@ -361,4 +361,78 @@ class EntryPoint(unittest.TestCase):
             self.assertFalse((Path(folder)/FIXED).exists())
 
 
+
+class InitialProbe(unittest.TestCase):
+    name='ime-initial-probe-failure.numeric.json'
+
+    def verify(self,folder,known,native):
+        path=Path(folder)/self.name
+        self.assertTrue(path.is_file())
+        raw=path.read_bytes()
+        self.assertLessEqual(len(raw),512)
+        value=json.loads(raw)
+        self.assertTrue(all(type(v)is int for v in value.values()))
+        self.assertEqual(value,dict(schemaVersion=1,diagnosticOnly=1,acceptanceEligible=0,sourceQualified=0,
+            cachedOnly=1,failureInstantObservation=0,stageCode=2,initialProbeVerified=known,initialProbeNative=native))
+
+    def test_verified_probe_precedes_and_is_independent_of_the_current_mode(self):
+        for native in (False,True,None):
+            with self.subTest(native=native),tempfile.TemporaryDirectory() as folder:
+                reads=[];sent=[]
+                def configure(h,keyboard,ime,current,label,*args):
+                    rows=([event('compositionstart'),event('compositionupdate','한'),event('compositionend','한',native is not None)]
+                          if native is not False else [dict(event('input','gks'),inputType='insertText')])
+                    observer=SimpleNamespace(read=lambda:reads.append(1)or rows,close=lambda:None)
+                    source=SimpleNamespace(entries=[],prerequisites=lambda:{},ready=lambda **kw:dict(FOCUS),
+                                           send=lambda keys,**kw:sent.append(len(keys)))
+                    driver=ModuleType('driver');driver.until=lambda predicate,**kw:predicate()
+                    policy=ModuleType('native_document_policy')
+                    def markers(path,expected,excluded,*,exact_text):
+                        body='한' if native is not False else 'gks'
+                        if exact_text!=body or expected!=[body] or excluded:raise AssertionError()
+                        return {'bodyText':body}
+                    policy.assert_body_markers=markers
+                    protocol=ModuleType('native_tsf_profile.protocol')
+                    protocol.require_current_mode=lambda unused:not native
+                    h._ime_profile_call=lambda *a,**kw:{'profile':{},'mode':{}}
+                    h._ime_save_as=lambda *a:None
+                    with patch.dict(sys.modules,{'driver':driver,'native_document_policy':policy,
+                            'native_tsf_profile.protocol':protocol}),patch.object(CASES,'CompositionObserver',return_value=observer),\
+                            patch.object(CASES,'require_korean_prerequisites',return_value=True):
+                        return CASES.NativeImeCases._ime_configure(h,source,ime,current,label,*args)
+                with patch.object(Harness,'_ime_configure',configure):result=execute(folder)
+                if native is None:
+                    self.assertIs(type(result.actual),AssertionError)
+                    self.assertEqual(result.actual.args,('IME event trust was not verified',))
+                    self.assertEqual((sent,reads,result.order.count('read'),result.until_calls),([3,1],[1],0,[]))
+                    self.assertFalse((Path(folder)/self.name).exists())
+                    continue
+                self.assertIs(result.actual,result.primary)
+                self.assertEqual((sent,reads,result.order.count('read'),result.until_calls),([3,1],[1,1],2,[10]))
+                self.verify(folder,1,int(native))
+
+    def test_missing_probe_and_stale_or_untyped_caches_are_unknown(self):
+        with tempfile.TemporaryDirectory() as folder:
+            result=execute(folder)
+            self.assertIs(result.actual,result.primary)
+            self.verify(folder,0,0)
+        token=object()
+        for cached in ([object(),True],[token,1],[token,Opaque()],Opaque(),[token,True,False],None):
+            with tempfile.TemporaryDirectory() as folder:
+                h=CASES.NativeImeCases();h.folder=Path(folder)
+                h._ime_initial_probe_failure(token,cached,2)
+                self.verify(folder,0,0)
+
+    def test_no_success_output_or_replacement_of_previous_evidence(self):
+        with tempfile.TemporaryDirectory() as folder:
+            result=execute(folder,failure='success')
+            self.assertIs(result.actual,result.success_stop)
+            path=Path(folder)/self.name
+            self.assertFalse(path.exists())
+            path.write_bytes(b'prior')
+            result=execute(folder)
+            self.assertIs(result.actual,result.primary)
+            self.assertEqual(path.read_bytes(),b'prior')
+
+
 if __name__=='__main__':unittest.main()

@@ -20,6 +20,20 @@ IME_CHECKS=('actual-Microsoft-profile','physical-ascii-korean-switch','trusted-c
 
 
 class NativeImeCases:
+    def _ime_initial_probe_failure(self,token,cache,stage):
+        # Only the scratch probe. Native=0 means ASCII only when Verified=1.
+        try:
+            if type(stage)is not int or not 1<=stage<=5:return
+            verified=(type(token)is object and type(cache)is list and len(cache)==2
+                      and cache[0] is token and type(cache[1])is bool)
+            row=dict(schemaVersion=1,diagnosticOnly=1,acceptanceEligible=0,sourceQualified=0,
+                     cachedOnly=1,failureInstantObservation=0,stageCode=stage,
+                     initialProbeVerified=int(verified),initialProbeNative=int(verified and cache[1]))
+            data=json.dumps(row,allow_nan=False,separators=(',',':')).encode('ascii')
+            if not 0<len(data)<=512:return
+            with (self.folder/'ime-initial-probe-failure.numeric.json').open('xb')as stream:stream.write(data)
+        except BaseException:pass
+
     def _ime_untrusted_end_stack_failure(self,observer):
         # No new DOM read at failure: keep only the last read's admitted numbers.
         try:
@@ -129,7 +143,7 @@ class NativeImeCases:
             current.page.wait_for_timeout(100)
         return {'requestedNative':wanted,'resultVerifiedByFollowingCase':False}
 
-    def _ime_configure(self,keyboard,ime,current,label,*,restore=None):
+    def _ime_configure(self,keyboard,ime,current,label,probe_cache=None,*,restore=None):
         from driver import until
         from native_document_policy import assert_body_markers
         ime.last_requested_native=None
@@ -162,6 +176,12 @@ class NativeImeCases:
                 except AssertionError:pass
             if body is None:raise AssertionError('Saved physical keyboard mode probe is neither exact Korean nor ASCII')
             observed=inspect_mode_probe(observer.read(),body)
+            try:
+                if (type(probe_cache)is list and len(probe_cache)==1 and type(probe_cache[0])is object
+                        and label=='new-body' and restore is None and type(observed)is dict
+                        and type(observed.get('native'))is bool):
+                    probe_cache.append(observed['native'])
+            except BaseException:pass
             self._ime_receipt(label+'-actual-mode-probe.json',{
                 'probe':observed,'events':observer.read(),'OSKeys':keyboard.entries,
                 'profile':active,'sourceQualified':False})
@@ -211,7 +231,8 @@ class NativeImeCases:
         first_path=None
         with self._ime_keyboard(owner,current) as keyboard:
             ime=MicrosoftKoreanTsfIme(keyboard)
-            self._ime_configure(keyboard,ime,current,'new-body')
+            probe_token=object();probe_cache=[probe_token]
+            self._ime_configure(keyboard,ime,current,'new-body',probe_cache)
             self.checked('actual-Microsoft-profile')
             self._ime_set_mode_by_key(ime,False,current)
             keyboard.send(['A','S','C','I','I','SPACE','B','A','S','E','SPACE'],language=0x0412)
@@ -257,6 +278,7 @@ class NativeImeCases:
                                                     cached_focus=keyboard.last_observation,stage_code=stage)
                     with (self.folder/'ime-composition-failure.numeric.json').open('xb') as stream:stream.write(data)
                 except BaseException:pass
+                self._ime_initial_probe_failure(probe_token,probe_cache,stage)
                 raise
             finally:observer.close()
             self.checked('trusted-composition-commit')
