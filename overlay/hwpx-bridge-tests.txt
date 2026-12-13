@@ -392,7 +392,10 @@
     expect(passwordLoad).toHaveBeenCalledTimes(1);
   });
 
-  function editorFor(bridge: TauriBridge, deactivate: () => void) {
+  function editorFor(
+    bridge: TauriBridge, deactivate: () => void,
+    input: import('@/upstream/editor').InputHandler | null = null,
+  ) {
     let generation = 1;
     let handle = {};
     Object.defineProperties(bridge, {
@@ -401,7 +404,7 @@
     });
     const notify = vi.fn();
     bridge.onFileNameChanged = notify;
-    const binding = bindDocumentEditor(bridge, deactivate);
+    const binding = bindDocumentEditor(bridge, deactivate, () => input);
     return {
       binding, notify,
       replace: (reuse = false) => {
@@ -435,6 +438,62 @@
     expect(editor.binding.begin().publish(vi.fn())).toBe(true);
     expect(editor.binding.current()).toBe(true);
     expect(deactivate).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])('retires the old table drag before publication, reused handle=%s', async reuse => {
+    const s = await replacementSetup();
+    const { onMouseMove, onMouseUp } = await import('@upstream/engine/input-handler-mouse');
+    const target = new EventTarget();
+    const frames = new Map<number, FrameRequestCallback>();
+    let frame = 0;
+    const cancelled = vi.fn((id: number) => frames.delete(id));
+    vi.stubGlobal('document', target);
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      frames.set(++frame, callback);
+      return frame;
+    });
+    vi.stubGlobal('cancelAnimationFrame', cancelled);
+    try {
+      const input = {
+        isMoveDragging: true, moveDragState: { totalDeltaH: -900 }, dragRafId: 0,
+        container: { style: { cursor: 'move' } },
+        updateMoveDrag: vi.fn(), finishMoveDrag: vi.fn(),
+        onMouseUpBound: vi.fn((e: Event) => onMouseUp.call(input, e as MouseEvent)),
+      };
+      const start = () => {
+        target.addEventListener('mouseup', input.onMouseUpBound, { once: true });
+        onMouseMove.call(input, { clientX: 24, clientY: 36 } as MouseEvent);
+      };
+      const retire = vi.fn();
+      const editor = editorFor(s.bridge, retire, input as unknown as import('@/upstream/editor').InputHandler);
+      start();
+      expect(frames.size).toBe(1);
+      s.bridge.onFileNameChanged?.('only-a-rename.hwp');
+      expect(cancelled).not.toHaveBeenCalled();
+      expect(input.isMoveDragging).toBe(true);
+      editor.replace(reuse);
+      expect(editor.binding.current()).toBe(false);
+      expect(retire).toHaveBeenCalledOnce();
+      expect(cancelled).toHaveBeenCalledExactlyOnceWith(1);
+      expect(input.dragRafId).toBe(0);
+      expect(input.isMoveDragging).toBe(false);
+      expect(input.moveDragState).toBeNull();
+      expect(input.container.style.cursor).toBe('');
+      target.dispatchEvent(new Event('mouseup'));
+      expect(input.onMouseUpBound).not.toHaveBeenCalled();
+      expect(editor.binding.begin().publish(vi.fn())).toBe(true);
+      input.moveDragState = { totalDeltaH: 240 };
+      input.isMoveDragging = true;
+      start();
+      expect(input.dragRafId).toBe(2);
+      for (const callback of frames.values()) callback(0);
+      target.dispatchEvent(new Event('mouseup'));
+      expect(input.updateMoveDrag).toHaveBeenCalledOnce();
+      expect(input.onMouseUpBound).toHaveBeenCalledOnce();
+      expect(input.finishMoveDrag).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('keeps history on save rename, parse failure and password cancellation', async () => {

@@ -156,11 +156,26 @@ def patch_document_cancellation(host: Path) -> None:
 def patch_document_editor(host: Path) -> None:
     core = host/'src/core/document-open.ts'
     anchor = "// Upstream's open orchestration is private to its main.ts."
-    replace(core, anchor, """// WASM commits before desktop cleanup, recent-file IPC and font loading finish.
+    replace(core, anchor, """// The pinned editor has no public table-drag cancellation API. Keep its
+// private fields type-checked here. Finishing the drag would record A in B.
+function retireTableMove(input: import('@/upstream/editor').InputHandler | null): void {
+  if (!input || !input['isMoveDragging']) return;
+  input['isMoveDragging'] = false;
+  input['moveDragState'] = null;
+  document.removeEventListener('mouseup', input['onMouseUpBound']);
+  if (input['dragRafId']) {
+    cancelAnimationFrame(input['dragRafId']);
+    input['dragRafId'] = 0;
+  }
+  input['container'].style.cursor = '';
+}
+
+// WASM commits before desktop cleanup, recent-file IPC and font loading finish.
 // A blank document can reuse the handle. Save As can notify without replacing it.
 export function bindDocumentEditor(
   wasm: Pick<WasmBridge, 'documentGeneration' | 'borrowDocumentHandle' | 'onFileNameChanged'>,
   retire: () => void,
+  getInput: () => import('@/upstream/editor').InputHandler | null,
 ) {
   function capture() {
     const generation = wasm.documentGeneration;
@@ -176,8 +191,10 @@ export function bindDocumentEditor(
     failure = undefined;
     const next = capture();
     owner = next;
-    try { retire(); }
-    catch (error) {
+    try {
+      retireTableMove(getInput());
+      retire();
+    } catch (error) {
       // Propagate through initialization, outside the native candidate rollback.
       if (owner === next) failure = { error };
     }
@@ -222,7 +239,7 @@ const documentEditor = bindDocumentEditor(wasm, () => {
   eventBus.emit('document-swapped');
   canvasView?.prepareDocumentLoad();
   inputHandler?.deactivate();
-});
+}, () => inputHandler);
 const commandRuntime = createCommandRuntime({""")
     anchor = 'const { dispatcher, registry, services: commandServices } = commandRuntime;'
     replace(main, anchor, anchor + """
