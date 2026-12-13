@@ -770,7 +770,9 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
                         # loop before the independent pre-write checks.
                         previous,exposed=exposed,None
                         if hit==row:return False
-                        if hit!=child:raise RuntimeError('Unexpected window covers the filename control')
+                        if hit!=child:
+                            if scoped_save:self._record_picker_hit_failure(hit,combo,cancel)
+                            raise RuntimeError('Unexpected window covers the filename control')
                         exposed=bounds
                         if previous!=exposed:return False
                         return edit
@@ -806,6 +808,24 @@ ConvertTo-Json -InputObject $rows -Depth 4 -Compress'''
             raise
         if owner_scope is not None:
             owner_scope.finish_dialog(hwnd)
+
+    def _record_picker_hit_failure(self, hit, combo, cancel):
+        """Classify only the failed sample against its already validated Edit parent."""
+        try:
+            if type(cancel) is not bool:return
+            matched=(type(hit) is dict and type(combo) is dict and hit==combo
+                     and all(type(hit[k]) is type(v) for k,v in combo.items())
+                     and all(type(h) is int for h in hit['owners']))
+            value=dict(schemaVersion=1,diagnosticOnly=1,sourceQualified=0,acceptanceEligible=0,
+                       scopedSave=1,cancelRequested=int(cancel),hitRoleCode=int(matched))
+            data=json.dumps(value,separators=(',',':')).encode('ascii')
+            if len(data)>256:return
+            target=self.folder/'native-picker-hit.numeric.json'
+            for part in (target,*target.parents):
+                if part.is_symlink() or getattr(part,'is_junction',lambda:False)():return
+                if part.exists() and getattr(part.stat(),'st_file_attributes',0)&0x400:return
+            with target.open('xb') as stream:stream.write(data)
+        except Exception:pass  # Preserve the original readiness failure.
 
     def _record_picker_closure_failure(self, dialog, hwnd, button, expected_thread):
         """Observe a failed exact-HWND closure; never retry input or read filenames."""

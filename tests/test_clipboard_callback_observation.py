@@ -1746,6 +1746,21 @@ NATIVE_ERROR_RECENT_LOCALE_INVERSE = {'driver.py': {'beforeBytes': 48642,
 def without_owned_save_edit_readiness(raw):
     begin=b'                # BEGIN OWNED_SAVE_EDIT_READINESS\n'
     end=b'                # END OWNED_SAVE_EDIT_READINESS\n'
+    # Remove only the reviewed failure observation. The actual rejected
+    # point and both historical readiness guards remain pinned below.
+    if (type(raw)is not bytes or len(raw)!=57459
+            or hashlib.sha256(raw).hexdigest()!='a4d260f3a41454f7eefa2df10afa70518638e6f26b19a6bb992bd2168039468e'):
+        raise ValueError('Owned picker hit diagnostic differs')
+    after=(b'                        if hit!=child:\n'
+           b'                            if scoped_save:self._record_picker_hit_failure(hit,combo,cancel)\n'
+           b"                            raise RuntimeError('Unexpected window covers the filename control')\n")
+    before=b"                        if hit!=child:raise RuntimeError('Unexpected window covers the filename control')\n"
+    start=b'    def _record_picker_hit_failure(self, hit, combo, cancel):\n'
+    stop=b'    def _record_picker_closure_failure(self, dialog, hwnd, button, expected_thread):\n'
+    if any(raw.count(part)!=1 for part in (after,start,stop)):
+        raise ValueError('Owned picker hit diagnostic boundaries differ')
+    raw=raw.replace(after,before,1)
+    raw=raw[:raw.index(start)]+raw[raw.index(stop,raw.index(start)):]
     if (type(raw)is bytes and len(raw)==56169
             and hashlib.sha256(raw).hexdigest()=='81d58ea170743c5e3d3a7d5cf80cc84b1bfb986b73e61567030149206be1f31b'):
         # Reverse only the reviewed PDF picker route. The complete Save As

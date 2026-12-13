@@ -714,6 +714,9 @@ class ReviewedNativeErrorRecentInverseTests(unittest.TestCase):
         for variant in (old,raw.replace(b'pdf_export=True',b'pdf_export=False',1),
                         raw.replace(b"row['tid']!=bound_thread",b"False",1),
                         raw.replace(b'if hit!=child:',b'if False:',1),
+                        raw.replace(b'if scoped_save:self._record_picker_hit_failure',b'if True:self._record_picker_hit_failure',1),
+                        raw.replace(b'hitRoleCode=int(matched)',b'hitRoleCode=int(True)',1),
+                        raw.replace(b'native-picker-hit.numeric.json',b'native-picker-hit.numeric.JSON',1),
                         raw.replace(b'ready_for_input,timeout=20',b'ready_for_input,timeout=21',1),
                         raw.replace(b'if hit==row:return False',b'if hit==row:return edit',1),raw+b'\n'):
             with self.assertRaises(ValueError):contracts.without_owned_save_edit_readiness(variant)

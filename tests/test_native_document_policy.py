@@ -2,6 +2,8 @@
 import copy
 from contextlib import nullcontext
 import io
+import json
+import tempfile
 import sys
 from pathlib import Path
 import unittest
@@ -214,7 +216,8 @@ class UnexpectedWebDialogTests(unittest.TestCase):
 
 class FilenameInputBoundaryTests(unittest.TestCase):
     def picker(self, *, second_child=None, second_bounds=None, second_hit=None, second_foreground=None,
-               preparing_hits=(), drift=None, bounds=None, pdf=False):
+               preparing_hits=(), drift=None, bounds=None, pdf=False,
+               folder=None, cancel=False, cover=None):
         """Exercise Session's real scoped filename dispatch with read-only Win32 fakes."""
         import driver
         from native_document_windows import BoundDocumentWindow
@@ -237,6 +240,7 @@ class FilenameInputBoundaryTests(unittest.TestCase):
             if hwnd == 20: return copy.deepcopy(parent)
             if hwnd == 66: return copy.deepcopy(dialog_row)
             if hwnd == 68: return copy.deepcopy(combo)
+            if hwnd == 69 and cover is not None: return {**combo, **cover}
             if hwnd == 67:
                 if not state['writing']:return copy.deepcopy(child)
                 if state['hit_read']:
@@ -297,6 +301,7 @@ class FilenameInputBoundaryTests(unittest.TestCase):
             'pywinauto.controls': SimpleNamespace(), 'pywinauto.controls.hwndwrapper': SimpleNamespace(
                 InvalidWindowHandle=type('InvalidWindowHandle', (Exception,), {}))}
         session = driver.Session.__new__(driver.Session); session.proc = SimpleNamespace(pid=321)
+        if folder is not None: session.folder=folder
         self.preflight=preflight;self.clock=clock;self.state=state
         session._record_picker_readiness_failure=lambda *args:None
         with patch.dict(sys.modules, modules), patch.object(driver.ctypes, 'windll', SimpleNamespace(user32=user), create=True), \
@@ -309,11 +314,67 @@ class FilenameInputBoundaryTests(unittest.TestCase):
                         session.export_pdf(ROOT/'owned-target.pdf',cancel=True)
                         menu.assert_called_once_with(session.page,'file:export-pdf')
                 else:
-                    session.native_dialog(ROOT/'owned-target.hwpx', owner_scope=bound)
+                    session.native_dialog(ROOT/'owned-target.hwpx', owner_scope=bound, cancel=cancel)
             except AssertionError as error:
                 error.input_events = [event for event in events if isinstance(event, tuple) and event[0] == 'filename']
                 raise
         return events
+
+    def test_owned_save_covered_edit_records_only_the_failed_hit_role(self):
+        cases = [(68, None, 1), (20, None, 0)]
+        for key, value in dict(hwnd=69, pid=300, tid=110, cls='other', root=65,
+                               enabled=1, visible=False, owners=[21]).items():
+            cases.append((69, {key: value}, 0))
+        for hit, cover, role in cases:
+            with self.subTest(hit=hit, cover=cover), tempfile.TemporaryDirectory() as temp:
+                cancel = hit != 20
+                folder = Path(temp)
+                with self.assertRaisesRegex(RuntimeError, '^Unexpected window covers the filename control$'):
+                    self.picker(preparing_hits=(hit,), cancel=cancel, folder=folder, cover=cover)
+                self.assertEqual(self.preflight, [(60, 20)])
+                self.assertTrue(self.state['visible'])
+                self.assertFalse(self.state['writing'])
+                self.assertIsNone(self.state['typed'])
+                path = folder/'native-picker-hit.numeric.json'
+                self.assertTrue(path.is_file())
+                data = path.read_bytes()
+                self.assertLessEqual(len(data), 256)
+                record = json.loads(data.decode('ascii'))
+                self.assertTrue(all(type(n) is int for n in record.values()))
+                self.assertEqual(record, dict(schemaVersion=1, diagnosticOnly=1, sourceQualified=0,
+                    acceptanceEligible=0, scopedSave=1, cancelRequested=int(cancel), hitRoleCode=role))
+
+    def test_owned_save_hit_record_never_replaces_or_masks_the_failure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            path = folder/'native-picker-hit.numeric.json'
+            path.write_bytes(b'previous')
+            with self.assertRaisesRegex(RuntimeError, '^Unexpected window covers the filename control$'):
+                self.picker(preparing_hits=(68,), folder=folder)
+            self.assertEqual(path.read_bytes(), b'previous')
+            self.assertFalse(self.state['writing'])
+            self.assertTrue(self.state['visible'])
+
+    def test_owned_save_hit_record_rejects_linked_output_ancestor(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)/'session'
+            folder.mkdir()
+            with patch.object(Path, 'is_symlink', lambda p: p == folder.parent), \
+                    self.assertRaisesRegex(RuntimeError, '^Unexpected window covers the filename control$'):
+                self.picker(preparing_hits=(68,), folder=folder)
+            self.assertFalse(any(folder.iterdir()))
+            self.assertFalse(self.state['writing'])
+
+    def test_owned_save_hit_record_excludes_pdf_other_errors_and_success(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            with self.assertRaisesRegex(RuntimeError, 'Unexpected window covers'):
+                self.picker(preparing_hits=(68,), pdf=True, folder=folder)
+            with self.assertRaisesRegex(RuntimeError, 'foreground'):
+                self.picker(preparing_hits=(67, 68), drift='foreground', folder=folder)
+            self.picker(preparing_hits=(66, 67, 67), folder=folder)
+            self.assertEqual(self.preflight, [(60, 20)]*3)
+            self.assertFalse(any(folder.iterdir()))
 
     def test_pdf_export_waits_for_the_same_exposed_edit_even_when_cancelling(self):
         events=self.picker(pdf=True,preparing_hits=(67,66,67,67))
