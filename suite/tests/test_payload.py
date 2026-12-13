@@ -49,6 +49,30 @@ def pe(machine=0x8664, *, managed=False, flags=1, dll=False):
     return bytes(data)
 
 
+class PayloadPathScanTests(unittest.TestCase):
+    def test_path_character_scan_keeps_the_windows_exclusions_and_unicode(self):
+        # Keep the Windows character contract independent of the fast scanner.
+        for code in (*range(256), 0x2028, 0xAC00, 0x1F4C4, 0x10FFFF):
+            name = 'Office/share/가' + chr(code) + 'X.xcd'
+            with self.subTest(code=code):
+                if code < 32 or code == 127 or chr(code) in '\\:<>"|?*':
+                    with self.assertRaises(ValueError):
+                        payload._name(name)
+                else:
+                    self.assertEqual(payload._name(name), name)
+        for part in ('', '.', '..', 'name.', 'name ', 'con', 'CoM¹.ini', 'LPT2.xcd'):
+            with self.subTest(part=part), self.assertRaises(ValueError):
+                payload._name('Office/' + part + '/test.xcd')
+
+    def test_epoch_name_check_does_not_call_python_ord_for_every_character(self):
+        name = 'Office/share/' + 'registry/' * 30 + '한글.xcd'
+        with patch.object(payload, 'ord', wraps=ord, create=True) as calls:
+            self.assertEqual(payload._name(name), name)
+            with self.assertRaises(ValueError):
+                payload._name(name + '\x7f')
+            self.assertEqual(calls.call_count, 0)
+
+
 class PayloadFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

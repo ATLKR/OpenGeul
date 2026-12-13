@@ -41,6 +41,8 @@ SHA = re.compile(r'[0-9a-f]{64}\Z')
 COMMIT = re.compile(r'[0-9a-f]{40}\Z')
 VERSION = re.compile(r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?\Z')
 RESERVED = re.compile(r'(?i)(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\..*)?\Z')
+# A source-menu action validates every path twice within its original deadline.
+_INVALID_NAME_CHAR = re.compile(r'[\x00-\x1f\x7f:<>"|?*]')
 CULTURE = re.compile(r'[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*\Z')
 MAX_FILES = 100_000
 MAX_METADATA = 8 * 1024 * 1024
@@ -234,7 +236,7 @@ def _name(name: str) -> str:
     parts = name.split('/')
     if (not parts or '\\' in name or any(p in ('', '.', '..') or p.rstrip(' .') != p
             or RESERVED.fullmatch(p) for p in parts)
-            or any(ord(c) < 32 or ord(c) == 127 or c in ':<>"|?*' for c in name)):
+            or _INVALID_NAME_CHAR.search(name)):
         raise ValueError(f'Unsafe Windows payload path: {name!r}')
     return name
 
