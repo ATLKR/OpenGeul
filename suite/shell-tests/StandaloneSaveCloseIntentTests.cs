@@ -25,6 +25,57 @@ internal static class StandaloneSaveCloseIntentTests
 
     internal static IEnumerable<(string Name, Func<Task> Run)> Cases()
     {
+        yield return ("Native close received before a save reply is consumed once without a UI queue", async () =>
+        {
+            var policy = new StandaloneSaveCloseIntent();
+            var worker = new object(); var pending = Pending(); var closes = 0;
+            var run = policy.RunAsync(worker, false, () => pending.Task, () => worker, () => true, () =>
+            {
+                closes++;
+                Check(!policy.RequestClose(worker), "The completed operation could be rearmed");
+                Check(policy.TryConsumeNativeClose(worker), "Duplicate close escaped during the save-to-close handoff");
+                return Task.CompletedTask;
+            });
+            Check(!await Task.Run(() => policy.TryConsumeNativeClose(new object())), "Foreign sender accepted");
+            Check(await Task.Run(() => policy.TryConsumeNativeClose(worker)), "Native close was queued late");
+            Check(policy.RequestClose(worker) && await Task.Run(() => policy.TryConsumeNativeClose(worker)),
+                "Duplicate native and window requests did not share the active save");
+            Check(closes == 0, "Reader interrupted an incomplete save");
+            pending.SetResult(true);
+            Check(await run && closes == 1, "Native and window requests did not coalesce");
+            Check(!policy.TryConsumeNativeClose(worker), "Idle close did not return to ordinary routing");
+        });
+        yield return ("Received native close never reaches a later save after cancellation or worker replacement", async () =>
+        {
+            foreach (var replace in new[] { false, true })
+            {
+                var policy = new StandaloneSaveCloseIntent(); var worker = new object(); object current = worker;
+                var pending = Pending(); var closes = 0;
+                Task Close() { closes++; return Task.CompletedTask; }
+                var run = policy.RunAsync(worker, false, () => pending.Task, () => current, () => true, Close);
+                Check(await Task.Run(() => policy.TryConsumeNativeClose(worker)), "Close was left in the callback queue");
+                if (replace) current = new object();
+                pending.SetResult(replace);
+                Check(await run == replace && closes == 0, "Cancelled or replaced worker was closed");
+                await policy.RunAsync(current, false, () => Task.FromResult(true), () => current, () => true, Close);
+                Check(closes == 0, "Next save inherited a stale close");
+            }
+        });
+        yield return ("Native close reentry during close choice and its save never reappears after cancellation", async () =>
+        {
+            var policy = new StandaloneSaveCloseIntent(); var worker = new object();
+            policy.SetClosingWorker(worker);
+            Check(!policy.TryConsumeNativeClose(new object()), "Foreign close consumed by closing document");
+            Check(policy.TryConsumeNativeClose(worker), "Repeated prompt close was left in the callback queue");
+            var saved = await policy.RunAsync(worker, true, async () =>
+            {
+                Check(await Task.Run(() => policy.TryConsumeNativeClose(worker)), "Closing save deferred a second close");
+                Check(!policy.RequestClose(worker), "Closing save accidentally gained standalone authority");
+                return false;
+            }, () => worker, () => true, () => throw new Exception("Nested close ran"));
+            policy.SetClosingWorker(null);
+            Check(!saved && !policy.TryConsumeNativeClose(worker), "Cancelled choice suppressed a new normal close");
+        });
         yield return ("Close during the same incomplete standalone save drains once after success", async () =>
         {
             var policy = new Policy(); var worker = new object(); var pending = Pending(); var closes = 0;

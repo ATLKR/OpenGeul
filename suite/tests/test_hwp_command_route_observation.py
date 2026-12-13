@@ -332,6 +332,31 @@ class RouteSourceBoundaryTests(unittest.TestCase):
         for token in ('lock (', 'while (', 'Thread.Sleep', 'SpinWait', 'Environment.', 'Process.', 'DateTime', 'Console.', 'Native.'):
             self.assertNotIn(token, source)
 
+    def original_worker(self, data):
+        # Undo exactly the worker-local save policy and its synchronous close
+        # receipt, with their original placement fixed by both neighbors.
+        for before, insertion, after in (
+            (b'    public event Action<WorkerCommand>? CommandReceived;\n',
+             b'    public StandaloneSaveCloseIntent SaveCloseIntent { get; } = new();\n',
+             b'    private readonly Process process;\n'),
+            (b'                            if (traceSave) TraceSave("command.received", new { commandSequence, command });\n',
+             b'                            if (handler is not null && command == "close" && SaveCloseIntent.TryConsumeNativeClose(this)) continue;\n',
+             b'                            if (handler is not null)\n                                _ = Task.Run(() =>\n')):
+            self.assertEqual(data.count(insertion), 1)
+            self.assertEqual(data.count(before + insertion + after), 1)
+            data = data.replace(before + insertion + after, before + after, 1)
+        return data
+
+    def test_native_close_must_be_sender_bound_and_consumed_before_worker_callback_scheduling(self):
+        data = (self.root / 'shell/Core/WorkerClient.cs').read_bytes()
+        branch = next((line for line in data.splitlines(keepends=True) if b'TryConsumeNativeClose(' in line), None)
+        self.assertIsNotNone(branch)
+        for changed in (data.replace(branch, b''), data.replace(branch, branch + branch),
+                        data.replace(branch, b'') + branch, data.replace(b'NativeClose(this)', b'NativeClose(handler)'),
+                        data.replace(b'command == "close"', b'command != "close"')):
+            with self.assertRaises(AssertionError):
+                self.original_worker(changed)
+
     def test_original_workers_launch_logger_and_focus_parser_are_byte_identical(self):
         for path, digest in (
             ('shell/Core/WorkerClient.cs', 'e03d7cfb055f0bb92159fdf45121f2f278c372f89a0f84e24929038cec523190'),
@@ -340,7 +365,10 @@ class RouteSourceBoundaryTests(unittest.TestCase):
             ('shell/Core/OwnedEditorFocus.cs', '92c782419aa76412327b728df05496ac913aeb2eb2b0d7a7d3a82a6083bd3004'),
             ('shell/Core/SaveDiagnosticsTrace.cs', 'a6260cfe63ca89762dff49237f4d07b1030a92022aff8ce5cc3cf8ce16232af2'),
             ('e2e/initial_focus_final_counters.py', '6f5a664f0950d974d1e4d5e29b2a94bb7ef10622fc24aebef441670b3eb64e77')):
-            self.assertEqual(hashlib.sha256((self.root / path).read_bytes()).hexdigest(), digest)
+            data = (self.root / path).read_bytes()
+            if path == 'shell/Core/WorkerClient.cs':
+                data = self.original_worker(data)
+            self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
 
     def test_csharp_synthetic_cases_are_registered_with_no_added_dependency(self):
         tests = (self.root / 'shell-tests/HwpCommandRouteObservationTests.cs').read_text()

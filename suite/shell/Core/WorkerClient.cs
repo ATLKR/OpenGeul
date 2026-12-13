@@ -11,6 +11,7 @@ public sealed record WorkerCommand(string Command, string? Module, long Diagnost
 public sealed class WorkerClient : IAsyncDisposable
 {
     public event Action<WorkerCommand>? CommandReceived;
+    public StandaloneSaveCloseIntent SaveCloseIntent { get; } = new();
     private readonly Process process;
     private readonly TimeSpan timeout;
     private readonly SemaphoreSlim writeLock = new(1, 1);
@@ -149,6 +150,7 @@ public sealed class WorkerClient : IAsyncDisposable
                             var commandSequence = Interlocked.Increment(ref nextCommandSequence);
                             var traceSave = command is "save" or "saveAs";
                             if (traceSave) TraceSave("command.received", new { commandSequence, command });
+                            if (handler is not null && command == "close" && SaveCloseIntent.TryConsumeNativeClose(this)) continue;
                             if (handler is not null)
                                 _ = Task.Run(() =>
                                 {

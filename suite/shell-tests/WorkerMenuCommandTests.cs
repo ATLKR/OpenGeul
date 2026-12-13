@@ -6,6 +6,12 @@ public static class WorkerMenuCommandTests
 {
     public static IEnumerable<(string Name, Func<Task> Run)> Cases()
     {
+        yield return ("Native close read before the save reply drains once with UI delivery held", () =>
+            CheckNativeSaveCloseAsync(picker: false, saved: true));
+        yield return ("Native close during a simulated picker drains once when the subsequent save succeeds", () =>
+            CheckNativeSaveCloseAsync(picker: true, saved: true));
+        yield return ("Native close during a simulated picker does not survive cancellation", () =>
+            CheckNativeSaveCloseAsync(picker: true, saved: false));
         yield return ("Worker forwards native Home Exit and HWP creation to the owning application", async () =>
         {
             await WithWorker(async client =>
@@ -38,6 +44,52 @@ public static class WorkerMenuCommandTests
         });
     }
 
+    private static Task CheckNativeSaveCloseAsync(bool picker, bool saved) => WithWorker(async client =>
+    {
+        var ui = new ConcurrentQueue<WorkerCommand>();
+        var home = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var idle = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var marker = new WorkerCommand("home", "calc", 2);
+        var normalClose = new WorkerCommand("close", "calc", 3);
+        client.CommandReceived += command =>
+        {
+            // Hold UI delivery. The handler never requests or consumes a close.
+            ui.Enqueue(command);
+            if (command == marker) home.TrySetResult(true);
+            if (command == normalClose) idle.TrySetResult(true);
+        };
+
+        var checks = 0;
+        var closes = 0;
+        bool CanClose() { checks++; return true; }
+        Task Close() { closes++; return Task.CompletedTask; }
+        var policy = client.SaveCloseIntent;
+        var result = await policy.RunAsync(client, false, async () =>
+        {
+            // The single stdout reader must process close #1 and home #2 before
+            // this reply. Both picker outcomes use the same synthetic fence.
+            await client.SendAsync(picker ? "status" : "save", new { holdUi = true });
+            await home.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            if (checks != 0 || closes != 0 || !ui.ToArray().SequenceEqual(new[] { marker }))
+                throw new Exception("Close interrupted the pending save or escaped into the UI queue");
+            if (picker && saved) await client.SendAsync("save", new { }); // no second event
+            return saved;
+        }, () => client, CanClose, Close);
+        var expected = saved ? 1 : 0;
+        if (result != saved || checks != expected || closes != expected)
+            throw new Exception("Wrong close handoff after save or cancellation");
+        if (!await policy.RunAsync(client, false, () => Task.FromResult(true), () => client, CanClose, Close)
+            || checks != expected || closes != expected)
+            throw new Exception("A later save inherited the previous close");
+
+        // The reader fence is not a Task.Run barrier. Wait for the positive
+        // idle delivery as well, then inspect the events actually queued.
+        await client.SendAsync("status", new { });
+        await idle.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        if (!ui.ToArray().SequenceEqual(new[] { marker, normalClose }))
+            throw new Exception("Only home and the new idle close should reach the UI queue");
+    });
+
     public static async Task<int> RunAsync()
     {
         var errors = new List<Exception>(); var count = 0;
@@ -62,6 +114,10 @@ public static class WorkerMenuCommandTests
                 import json,sys
                 for line in sys.stdin:
                     request=json.loads(line)
+                    if request['command']=='status' or (request['command']=='save' and request['args'].get('holdUi')):
+                        print(json.dumps(dict(event='command',command='close',module='calc')),flush=True)
+                        if request['args'].get('holdUi'):
+                            print(json.dumps(dict(event='command',command='home',module='calc')),flush=True)
                     if request['command']=='menu-events':
                         for command,module in [('new','hwp'),('home','writer'),('exit','writer')]:
                             print(json.dumps(dict(event='command',command=command,module=module)),flush=True)

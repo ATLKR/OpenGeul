@@ -26,7 +26,6 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
     private InitialFocusCounters? initialFocusCounters;
     private readonly int[] initialFocusPreOwnerCounts = new int[3];
     private int initialFocusPreOwnerOverflow, initialFocusOwnerGeneration;
-    private readonly StandaloneSaveCloseIntent saveCloseIntent = new();
     private OwnedEditorFocus? editorFocus;
     private DocumentMenuSurface? menuSurface;
     private nint editorFocusFormHwnd, editorFocusPanelHwnd;
@@ -385,6 +384,7 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
             return false;
         }
         var saveWorker = worker;
+        var saveCloseIntent = saveWorker.SaveCloseIntent;
         var saveHwnd = IsHandleCreated ? Handle : 0;
         try
         {
@@ -528,14 +528,16 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
         if (closing) { TraceClose("requestClose.guarded", new { guard = "closing" }); return false; }
         if (loading) { TraceClose("requestClose.guarded", new { guard = "loadingOrBusy" }); SetStatus("진행 중인 문서 작업이 끝난 후 다시 닫아 주세요."); return false; }
         if (Disposing) { TraceClose("requestClose.guarded", new { guard = "disposing" }); return false; }
+        var saveCloseIntent = worker?.SaveCloseIntent;
         if (busy)
         {
             var deferred = Environment.CurrentManagedThreadId == uiThreadId && IsHandleCreated &&
-                worker is not null && saveCloseIntent.RequestClose(worker);
+                worker is not null && saveCloseIntent is not null && saveCloseIntent.RequestClose(worker);
             TraceClose("requestClose.guarded", new { guard = deferred ? "standaloneSaveDeferred" : "loadingOrBusy" });
             if (!deferred) SetStatus("진행 중인 문서 작업이 끝난 후 다시 닫아 주세요.");
             return false;
         }
+        saveCloseIntent?.SetClosingWorker(worker);
         closing = true;
         resizeTimer.Stop(); statusTimer.Stop();
         try
@@ -573,6 +575,7 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
         finally
         {
             closing = false;
+            saveCloseIntent?.SetClosingWorker(null);
             if (!closeApproved && attached)
             {
                 if (!menuFailureReported && pendingMenuFailure is null) statusTimer.Start();
@@ -1132,7 +1135,11 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { saveCloseIntent.Invalidate(); ReleaseEditorFocus(); }
+        if (disposing)
+        {
+            if (worker?.SaveCloseIntent is { } saveCloseIntent) saveCloseIntent.Invalidate();
+            ReleaseEditorFocus();
+        }
         base.Dispose(disposing);
     }
 
@@ -1187,7 +1194,7 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
 
     private async Task ReleaseWorkerAsync()
     {
-        saveCloseIntent.Invalidate();
+        if (worker?.SaveCloseIntent is { } saveCloseIntent) saveCloseIntent.Invalidate();
         ReleaseEditorFocus();
         pendingMenuFailure = null; pendingMenuFailureWorker = null;
         menuSurface = null;
