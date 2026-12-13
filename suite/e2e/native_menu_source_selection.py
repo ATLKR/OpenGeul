@@ -134,13 +134,19 @@ def _payload_epoch(suite, deadline):
                     names = []
                     for entry in entries:
                         _deadline(deadline)
-                        names.append(entry.name)
+                        leaf = entry.name
+                        if leaf in ('', '.', '..') or ':' in leaf or '/' in leaf or '\\' in leaf:
+                            raise ValueError('Source menu payload epoch has an unsafe path')
+                        names.append(leaf)
                         if len(names)+entry_count > _MAX_ENTRIES:
                             raise ValueError('Source menu payload directory exceeds its entry bound')
             except OSError:
                 raise ValueError('Source menu payload directory scan failed') from None
             pending.append((path, depth, identity, name))
-            pending.extend((path/child_name, depth+1, None,
+            # Parse a directory once for its siblings. The template never
+            # reaches disk. Each child still gets its own live _ordinary check.
+            child = (path/'_').with_name if len(names) > 1 else path.joinpath
+            pending.extend((child(child_name), depth+1, None,
                 name+'/'+child_name if name else child_name) for child_name in reversed(sorted(names)))
         else:
             file_count += 1

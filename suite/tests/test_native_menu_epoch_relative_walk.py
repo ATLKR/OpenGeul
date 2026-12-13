@@ -138,6 +138,54 @@ class RelativeEpochWalkTests(unittest.TestCase):
             expected.append((str(path), tuple(getattr(info, field) for field in fields)))
         self.assertEqual([(row.path, row.identity) for row in result], expected)
 
+    def test_sibling_paths_share_parsing_but_repeat_every_metadata_observation(self):
+        root, folder = self.small_payload()
+        leaves = [folder/('item-' + str(i) + '.xcd') for i in range(20)]
+        for path in leaves:
+            path.write_bytes(b'')
+        join, lstat = Path.__truediv__, Path.lstat
+        joined, observed = [], []
+        def joining(path, *parts):
+            if path == folder:
+                joined.append(parts)
+            return join(path, *parts)
+        def current(path):
+            if path in leaves:
+                observed.append(str(path))
+            return lstat(path)
+        with patch.object(Path, '__truediv__', joining), patch.object(Path, 'lstat', current):
+            first = self.selection._payload_epoch(root, self.selection.time.monotonic()+150)
+            leaves[-1].write_bytes(b'changed')
+            second = self.selection._payload_epoch(root, self.selection.time.monotonic()+150)
+        self.assertEqual([b.path for a, b in zip(first, second) if a != b], [str(leaves[-1])])
+        self.assertEqual(observed, sorted(map(str, leaves))*2)
+        self.assertLessEqual(len(joined), 2, 'Rejoined the entire directory once per sibling')
+
+    def test_directory_entries_must_be_single_leaf_names_before_any_child_lookup(self):
+        root, directory = self.small_payload()
+        scandir, ordinary = os.scandir, self.selection._ordinary
+
+        @contextmanager
+        def entries(path):
+            if path == directory:
+                yield iter([SimpleNamespace(name=leaf)])
+                checked.after_scan = True
+            else:
+                with scandir(path) as real:
+                    yield real
+
+        def checked(path, *args, **kwargs):
+            if checked.after_scan:
+                self.fail('Attempted metadata lookup for an invalid directory entry')
+            return ordinary(path, *args, **kwargs)
+
+        for leaf in ('', '.', '..', 'C:fake', 'a/b', 'a\\b'):
+            with self.subTest(leaf=leaf), patch.object(os, 'scandir', entries), \
+                    patch.object(self.selection, '_ordinary', checked):
+                checked.after_scan = False
+                with self.assertRaisesRegex(ValueError, 'unsafe path'):
+                    self.selection._payload_epoch(root, self.selection.time.monotonic()+150)
+
     def test_epoch_uses_walk_depth_without_comparing_every_entry_to_the_root(self):
         root, directory = self.small_payload()
         original = type(root).__eq__

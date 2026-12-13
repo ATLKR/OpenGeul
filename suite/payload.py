@@ -40,7 +40,9 @@ DIRECTORIES = frozenset({'Office', 'worker', 'Notices', 'HWP', 'Sources'})
 SHA = re.compile(r'[0-9a-f]{64}\Z')
 COMMIT = re.compile(r'[0-9a-f]{40}\Z')
 VERSION = re.compile(r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?\Z')
-RESERVED = re.compile(r'(?i)(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\..*)?\Z')
+_RESERVED_STEM = r'(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])'
+RESERVED = re.compile(r'(?i)' + _RESERVED_STEM + r'(?:\..*)?\Z')
+_RESERVED_COMPONENT = re.compile(r'(?i)/' + _RESERVED_STEM + r'(?=[./])')
 # A source-menu action validates every path twice within its original deadline.
 _INVALID_NAME_CHAR = re.compile(r'[\x00-\x1f\x7f:<>"|?*]')
 CULTURE = re.compile(r'[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*\Z')
@@ -233,10 +235,18 @@ def _source_python_template_admissions(runtime: dict, architecture: str) -> dict
 def _name(name: str) -> str:
     if not isinstance(name, str):
         raise ValueError('Payload path must be a string')
-    parts = name.split('/')
-    if (not parts or '\\' in name or any(p in ('', '.', '..') or p.rstrip(' .') != p
-            or RESERVED.fullmatch(p) for p in parts)
-            or _INVALID_NAME_CHAR.search(name)):
+    if type(name) is str:
+        # Give first and last components the same boundaries as interior ones.
+        # Empty parts produce //, and ./ also rejects single and double dots.
+        bounded = f'/{name}/'
+        unsafe = ('\\' in name or '//' in bounded or './' in bounded or ' /' in bounded
+                  or _RESERVED_COMPONENT.search(bounded))
+    else:
+        # Preserve custom split and containment behavior for str subclasses.
+        parts = name.split('/')
+        unsafe = (not parts or '\\' in name or any(p in ('', '.', '..') or p.rstrip(' .') != p
+                  or RESERVED.fullmatch(p) for p in parts))
+    if unsafe or _INVALID_NAME_CHAR.search(name):
         raise ValueError(f'Unsafe Windows payload path: {name!r}')
     return name
 

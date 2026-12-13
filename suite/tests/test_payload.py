@@ -64,6 +64,34 @@ class PayloadPathScanTests(unittest.TestCase):
             with self.subTest(part=part), self.assertRaises(ValueError):
                 payload._name('Office/' + part + '/test.xcd')
 
+    def test_windows_component_rules_apply_at_both_edges_and_between_slashes(self):
+        for prefix, suffix in (('', ''), ('', '/end'), ('root/', ''), ('root/', '/end')):
+            for part in ('', '.', '..', 'x.', 'x ', 'CoN', 'pRn.toml', 'AUX.a.b', 'NuL',
+                         'COM1', 'LPT9', 'CoM¹.bin', 'lPt².txt', 'com³.a.b'):
+                with self.subTest(prefix=prefix, part=part, suffix=suffix), self.assertRaises(ValueError):
+                    payload._name(prefix + part + suffix)
+            for part in ('.hidden', '..x', 'a. b', 'con-x', 'x.nul', 'com0', 'LPT10',
+                         'com⁴', 'auxiliary', 'open\u00a0', '가.나', '한글😀'):
+                name = prefix + part + suffix
+                with self.subTest(name=name):
+                    self.assertIs(payload._name(name), name)
+
+    def test_path_subclass_keeps_its_split_and_containment_order(self):
+        calls = []
+
+        class LogicalPath(str):
+            def split(self, sep):
+                calls.append(('split', sep))
+                return ['Office', 'NUL.xcd']
+
+            def __contains__(self, value):
+                calls.append(('in', value))
+                return super().__contains__(value)
+
+        with self.assertRaises(ValueError):
+            payload._name(LogicalPath('Office/safe.xcd'))
+        self.assertEqual(calls, [('split', '/'), ('in', '\\')])
+
     def test_epoch_name_check_does_not_call_python_ord_for_every_character(self):
         name = 'Office/share/' + 'registry/' * 30 + '한글.xcd'
         with patch.object(payload, 'ord', wraps=ord, create=True) as calls:
