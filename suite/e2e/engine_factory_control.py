@@ -140,6 +140,7 @@ class SourceContext:
         engine=next(n for n in tree.body if isinstance(n,ast.ClassDef)and n.name=='Engine')
         method=next(n for n in engine.body if isinstance(n,ast.FunctionDef)and n.name=='load')
         require(ast_hash(method)==self.baseline['factoryContract']['originalMethodAstSha256'],15)
+        self._verified_factory_node = method
         return method
 
     def binding_proof(self,binding):
@@ -528,13 +529,51 @@ def writer_file_rpc(engine, entered):
     return method(engine, url)
 
 
+def _writer_load_site(error):
+    """Pinned Python statement only. Even 3 does not prove a server-side call."""
+    try:
+        cls, method, body, _ = _context.factory_callables['engine_smoke']
+        node = _context._verified_factory_node
+        pin = _context.baseline['factoryContract']
+        if not (_context.active and _context.loaded['engine_smoke'].Engine is cls
+                and cls.load is method and method.__code__ is body
+                and node.lineno == body.co_firstlineno == pin['sourceFirstLine']
+                and node.end_lineno == pin['sourceLastLine'] and ast_hash(node) == pin['originalMethodAstSha256']):
+            return 0
+        props, getter, attempt = node.body[1:4]
+        call, = attempt.body
+        if not (props.end_lineno < getter.lineno == getter.end_lineno < call.lineno == call.end_lineno
+                and ast_hash(props.value.args[0].generators[0].iter) == pin['propsAstSha256']
+                and ast_hash(call.value) == pin['rpcAstSha256']):
+            return 0
+        # No exception formatting, traceback text, locals, arguments or other frames' lines.
+        tb = BaseException.__traceback__.__get__(error, BaseException)
+        for code in (writer_file_trial.__code__, writer_file_rpc.__code__, body):
+            if tb is None or tb.tb_frame.f_code is not code:
+                return 0
+            if code is body:
+                line = tb.tb_lineno
+            tb = tb.tb_next
+        for _ in range(13):  # At most 16 frames, including the required prefix.
+            if tb is None: break
+            if tb.tb_frame.f_code is body: return 0
+            tb = tb.tb_next
+        if tb is not None: return 0
+        if props.lineno <= line <= props.end_lineno: return 1
+        if line == getter.lineno: return 2
+        if line == call.lineno: return 3
+    except BaseException:
+        pass
+    return 0
+
+
 def _trial_row():
     return dict(schemaVersion=1, kindCode=35, diagnosticOnly=1, authority=0,
                 acceptanceEligible=0, observationComplete=0, contained=0, fileVerified=0,
                 ownerBefore=0, rpcAttempted=0, documentReturned=0, rpcErrorCode=0,
                 ownerAfter=0, contentMatched=0, closed=0, errorCode=0, closeErrorCode=0,
                 cleanupErrorCode=0, engineRetired=0, engineGraceful=0, engineErrorsKnown=0,
-                engineErrorCount=0, inputUnchanged=0)
+                engineErrorCount=0, inputUnchanged=0, loadSiteCode=0)
 
 
 def _trial_complete(row):
@@ -556,6 +595,8 @@ def _validate_trial(row):
         require(type(value) is int)
         if key in ('schemaVersion','kindCode','diagnosticOnly','authority','acceptanceEligible'):
             require(value == template[key])
+        elif key == 'loadSiteCode':
+            require(value in (0, 1, 2, 3))
         elif key == 'engineErrorCount':
             require(0 <= value <= 64 and (not value or row['engineErrorsKnown'] == 1))
         elif key.endswith('ErrorCode') or key == 'errorCode':
@@ -566,6 +607,8 @@ def _validate_trial(row):
             row['rpcAttempted'] <= row['ownerBefore'] <= row['fileVerified'] <= row['contained'])
     require(row['closed'] <= row['documentReturned'] and row['inputUnchanged'] <= row['fileVerified'])
     require(not row['rpcErrorCode'] or (row['rpcAttempted'] and not row['documentReturned']))
+    require(not row['loadSiteCode'] or (row['rpcErrorCode'] in (1, 2, 3, 4)
+            and row['inputUnchanged'] and row['engineRetired'] and not row['errorCode']))
     require(row['observationComplete'] == int(_trial_complete(row)))
     return row
 
@@ -573,6 +616,7 @@ def _validate_trial(row):
 def writer_file_trial(engine, backend, *, check, containment):
     """One separate actor using the original load contract and a fixed file URI."""
     row = _trial_row()
+    site = 0
     document = None
     path = _writer_input()
     try:
@@ -603,6 +647,8 @@ def writer_file_trial(engine, backend, *, check, containment):
             if not row['rpcAttempted']:
                 raise
             row['rpcErrorCode'] = error_code(backend, error) or 99
+            if row['rpcErrorCode'] in (1, 2, 3, 4):
+                site = _writer_load_site(error)
         else:
             require(document is not None, 11)
             row['documentReturned'] = 1
@@ -644,6 +690,8 @@ def writer_file_trial(engine, backend, *, check, containment):
             try:
                 _verify_writer_input()
                 row['inputUnchanged'] = 1
+                if row['engineRetired'] and not row['errorCode']:
+                    row['loadSiteCode'] = site
             except Exception:
                 pass
     row['observationComplete'] = int(_trial_complete(row))

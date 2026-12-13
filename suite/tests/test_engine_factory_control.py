@@ -290,6 +290,70 @@ class PortableFactoryTests(unittest.TestCase):
                 with self.assertRaises(self.m.Rejected):self.m.writer_file_rpc(engine,lambda:None)
                 self.assertEqual(len(calls),2)
 
+    def test_writer_file_load_site_on_the_exact_admitted_method(self):
+        class Synthetic(Primary):
+            def __str__(self): raise AssertionError
+            def __repr__(self): raise AssertionError
+            @property
+            def __traceback__(self): raise AssertionError
+
+        for stage, site in (('props',1), ('getter',2), ('call',3), ('recursive',0),
+                            ('deep',0), ('changed',0), ('ast',0), ('moved',0), ('not-retired',0)):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as temp, contextlib.ExitStack() as stack:
+                ctx=self.live_context(); backend=BackendFixture(); calls=[]
+                backend.exception_code=lambda exc: 1 if type(exc) is Synthetic else 99
+                stack.enter_context(uncached_sources(ctx)); stack.enter_context(ctx.imports())
+                stack.enter_context(patch.multiple(self.m, _context=ctx, OUTPUT_ROOT=Path(temp).resolve()))
+                dispatch=types.SimpleNamespace(make_interaction_handler=lambda:None)
+                stack.enter_context(patch.dict(sys.modules,dispatch=dispatch))
+                folder=self.m.OUTPUT_ROOT/'runtime-private'/'writer-file'
+                folder.mkdir(parents=True)
+                module=ctx.load_file('engine_smoke',REPO/'suite/e2e/engine_smoke.py')
+                engine=module.Engine.__new__(module.Engine)
+                fake=EngineFixture()
+                fake.cleanup_evidence.update(gracefulQualified=False,errors=[dict(type='DisposedException')])
+                engine.start=fake.start; engine.acquire_fixture_lifetime=fake.acquire_fixture_lifetime
+                engine.cleanup=fake.cleanup; engine.cleanup_evidence=fake.cleanup_evidence
+                backend.retired_engine=lambda _: int(fake.cleaned and stage!='not-retired')
+                def fault(n=0):
+                    if n: return fault(n-1)
+                    raise Synthetic()
+                def rpc(*args):
+                    calls.append(1)
+                    if stage=='recursive' and len(calls)==1: return engine.load(args[0])
+                    if stage=='changed': module.Engine.load=lambda *_:None
+                    if stage=='ast': ctx._verified_factory_node = ast.parse('pass')
+                    if stage=='moved': (folder/'probe.odt').write_bytes(b'SYNTHETIC')
+                    fault(20 if stage=='deep' else 0)
+                class Desktop:
+                    @property
+                    def loadComponentFromURL(self):
+                        if stage=='getter': fault()
+                        return rpc
+                engine.desktop=Desktop()
+                engine.prop=lambda *_: fault() if stage=='props' else None
+                row=self.m.writer_file_trial(engine,backend,check=lambda:None,containment=lambda:True)
+                self.assertEqual(row['loadSiteCode'],site)
+                self.assertEqual((row['rpcErrorCode'],row['cleanupErrorCode'],row['documentReturned'],
+                                  row['observationComplete'],row['authority'],row['acceptanceEligible']),(1,1,0,0,0,0))
+                self.assertEqual(fake.calls,['start','lease','cleanup'])
+                self.assertEqual(backend.owner_calls,2)
+                self.assertEqual(len(calls),0 if site in (1,2) else 2 if stage=='recursive' else 1)
+
+    def test_writer_load_site_cannot_qualify_an_observation_or_bypass_ownership(self):
+        m=self.m
+        self.assertEqual(m._trial_row()['loadSiteCode'],0)
+        row=dict(m._trial_row(),contained=1,fileVerified=1,ownerBefore=1,rpcAttempted=1,
+                 rpcErrorCode=1,inputUnchanged=1,engineRetired=1,cleanupErrorCode=1)
+        for site in (0,1,2,3):
+            self.assertEqual(m._validate_trial(dict(row,loadSiteCode=site))['observationComplete'],0)
+        for value in (True, 1.0, -1, 4, '3', None):
+            with self.assertRaises(m.Rejected):m._validate_trial(dict(row,loadSiteCode=value))
+        for change in (dict(rpcErrorCode=0),dict(rpcErrorCode=99),dict(inputUnchanged=0),
+                       dict(engineRetired=0),dict(errorCode=15),dict(ownerBefore=0),
+                       dict(documentReturned=1,rpcErrorCode=0)):
+            with self.assertRaises(m.Rejected):m._validate_trial(dict(row,loadSiteCode=3,**change))
+
     def test_file_trial_retains_engine_guard_and_refuses_unknown_or_dirty_retirement(self):
         for state in ('complete','disposed','identity','close','cleanup','moved','content','ungraceful','setup'):
             with self.subTest(state=state),tempfile.TemporaryDirectory()as temp,patch.object(self.m,'OUTPUT_ROOT',Path(temp).resolve()):
