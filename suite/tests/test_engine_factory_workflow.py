@@ -26,6 +26,8 @@ ORIGINAL_ORACLE_SHA = 'af42f45cd2930ffa6d7f322a7b1e561bd199c1c8374897f33598785d1
 ORACLE_FIXTURE_SHA = '191eb38642ecdc5d885815cea9567c70cdd49c7950d325403e143db113b62e2c'
 WRITER_FILE = '.work/suite-engine-factory-direct/runtime-public/writer-file.numeric.json'
 WRITER_LINE = '          ' + WRITER_FILE + '\n'
+MODEL_FILE = '.work/suite-engine-factory-direct/runtime-public/writer-model.numeric.json'
+MODEL_LINE = '          ' + MODEL_FILE + '\n'
 UPLOADS = (
     '.work/suite-engine-factory-direct/runtime-public/binding.numeric.json',
     '.work/suite-engine-factory-direct/runtime-public/receipt.numeric.json',
@@ -106,11 +108,15 @@ class DirectFactoryWorkflowTests(unittest.TestCase):
 
     def test_exact_tail_restores_whole_previous_workflow_and_original_oracle(self):
         self.assertEqual(self.tail.count(WRITER_LINE), 1)
-        before_sdk = self.reviewed._without_native_sdk_reuse(self.source)
+        self.assertEqual(self.source.count(MODEL_LINE), 1)
+        self.assertIn(WRITER_LINE + MODEL_LINE, self.tail)
+        before_model = self.source.replace(MODEL_LINE, '', 1)
+        self.assertEqual(sha(before_model.encode()), 'a9a1dcebc814f68c4e8ea8e277d245f171c637db99cdcb84b3ccb544d6801d29')
+        before_sdk = self.reviewed._without_native_sdk_reuse(before_model)
         self.assertEqual(sha(before_sdk.encode()), 'e671817e279280db99a60d7f321570da3b2c2eb30f06ea1b7c9e1f4eab759fe1')
         self.assertEqual(sha(before_sdk.replace(WRITER_LINE, '', 1).encode()),
                          '37d48966519843902721d552c534470c7dd63ccc4bfb97841c89561940f885fd')
-        self.assertEqual(sha(self.tail.replace(WRITER_LINE, '', 1).encode()), TAIL_SHA)
+        self.assertEqual(sha(self.tail.replace(MODEL_LINE, '', 1).replace(WRITER_LINE, '', 1).encode()), TAIL_SHA)
         previous = self.inverse()(self.normal)
         self.assertEqual(previous, self.prefix[:-1])
         restored = self.source.replace(self.normal, previous, 1)
@@ -119,6 +125,16 @@ class DirectFactoryWorkflowTests(unittest.TestCase):
         self.assertEqual(sha(ORACLE.read_bytes()), ORACLE_FIXTURE_SHA)
         self.assertEqual(self.reviewed.FACTORY_MENU_OBSERVATION_SHA256,
             '2572ffc3a3c579b8c6eb76e89ce547055b583e54172ccedd491b19a79141cc3b')
+
+    def test_model_receipt_must_be_the_exact_one_new_numeric_path_after_writer_file(self):
+        for replacement in ('', MODEL_LINE * 2, MODEL_LINE.replace('public', 'private'),
+                            MODEL_LINE.replace('writer-model.numeric.json', '*'),
+                            MODEL_LINE.replace('writer-model', 'writer-file')):
+            changed = self.normal.replace(MODEL_LINE, replacement, 1)
+            with self.subTest(path=replacement), self.assertRaises(ValueError):
+                self.inverse()(changed)
+        with self.assertRaises(ValueError):
+            self.inverse()(self.normal.replace(WRITER_LINE + MODEL_LINE, MODEL_LINE + WRITER_LINE, 1))
 
     def test_exact_inverse_rejects_scope_source_output_order_and_extra_edits(self):
         inverse = self.inverse()
@@ -166,7 +182,12 @@ class DirectFactoryWorkflowTests(unittest.TestCase):
         self.assertEqual(source.count(marker), 1)
         prefix, addition = source.split(marker, 1)
         addition = 'DIRECT_FACTORY_CONTROL_START = ' + addition
+        start_model = addition.index('    # Undo only the adjacent Writer model path')
         begin = addition.index('    # The single supplemental path')
+        self.assertLess(start_model, begin)
+        self.assertEqual(sha(addition[start_model:begin].encode()), '081cef711318f212612eb2638fc8893059f8ed7dd814bc30c30d3cc2f50ba68c')
+        addition = addition[:start_model]+addition[begin:]
+        begin = start_model
         end = addition.index('    if (not prefix.endswith', begin)
         self.assertEqual(sha(addition[begin:end].encode()), '5372082c2ab6eec0edb9999cbc41cf05b29b21f38e92f80641c454a8336759b6')
         self.assertEqual(sha((addition[:begin]+addition[end:]).encode()), ADAPTER_SHA)
@@ -277,7 +298,7 @@ class DirectFactoryWorkflowTests(unittest.TestCase):
         upload = self.tail.split('      id: arm-direct-factory-control-evidence\n', 1)[1]
         actual = upload.split('        path: |\n', 1)[1].split('        retention-days:', 1)[0]
         self.assertEqual(tuple(line.strip() for line in actual.splitlines()),
-                         (*UPLOADS[:2], WRITER_FILE, *UPLOADS[2:]))
+                         (*UPLOADS[:2], WRITER_FILE, MODEL_FILE, *UPLOADS[2:]))
         self.assertNotIn('*', actual)
         self.assertNotIn('runtime-private', upload)
         self.assertNotIn('include-hidden-files', upload)

@@ -299,6 +299,12 @@ def _without_direct_factory_control(normal):
         raise ValueError('Independent direct-factory observation exact bytes differ')
     start = normal.index(DIRECT_FACTORY_CONTROL_START)
     prefix, block = normal[:start], normal[start:]
+    # Undo only the adjacent Writer model path before verifying both older tails.
+    model_line = '          .work/suite-engine-factory-direct/runtime-public/writer-model.numeric.json\n'
+    writer_line = '          .work/suite-engine-factory-direct/runtime-public/writer-file.numeric.json\n'
+    if normal.count(model_line) != 1 or writer_line + model_line not in block:
+        raise ValueError('Independent Writer model receipt path differs')
+    block = block.replace(model_line, '', 1)
     # The single supplemental path is removed before checking the complete V1 block.
     file_line = '          .work/suite-engine-factory-direct/runtime-public/writer-file.numeric.json\n'
     if block.count(file_line) != 1 or hashlib.sha256(block.encode()).hexdigest() != 'b9a57529e905a2761a6a055db7383db994cc2372f72eb5611885c4fc5ae478b7':

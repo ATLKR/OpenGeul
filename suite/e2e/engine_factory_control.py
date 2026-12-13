@@ -778,6 +778,12 @@ def publish_writer_control(report, backend, digest, launch, retire, check, final
     return row
 
 
+def _writer_model():
+    path = FILE.with_name('engine_writer_model_control.py')
+    _context.checked(path)
+    return _context.load_file('factory_writer_model', path)
+
+
 def publish_controls(report, backend, launch, retire, check, finalize):
     # Finalize V1 first. V1 authority, cases and exit status refer only to
     # those three actors. Missing writer-file evidence is always unknown.
@@ -789,13 +795,21 @@ def publish_controls(report, backend, launch, retire, check, finalize):
         return launch(code, action, end, prior_digest=digest)
 
     try:
-        publish_writer_control(report, backend, digest, launch_file, retire, check, finalize)
+        writer = publish_writer_control(report, backend, digest, launch_file, retire, check, finalize)
     except Exception:
         # A failed exclusive write must not retry or rewrite the V1 receipt.
         # The independent consumer requires a complete source-bound record.
         try:
             print('{"kindCode":35,"diagnosticOnly":1,"authority":0,"completed":0}', flush=True)
         except OSError:
+            pass
+    else:
+        try:
+            if writer is not None and writer['trial']['loadSiteCode'] == 3 and writer['trial']['rpcErrorCode'] == 1:
+                _writer_model().publish(sys.modules[__name__], backend, report, digest,
+                                        writer, launch, retire, check, finalize)
+        except Exception:
+            # Missing evidence is unknown. Never retry or replace either prior result.
             pass
     return report
 
@@ -804,11 +818,14 @@ def child(core,backend,path,digest,nonce):
     require=sys.modules[__name__].require
     require(sys.platform=='win32'and __debug__,21)
     require(path.is_absolute()and path.name=='request.json'and path.parent.parent==OUTPUT_ROOT/'runtime-private'
-        and path.parent.name in('case-1','case-4','case-5','writer-file'))
+        and path.parent.name in('case-1','case-4','case-5','writer-file','writer-model'))
     request,raw=backend.read(path)
     require(type(digest)is str and hashlib.sha256(raw).hexdigest()==digest)
-    writer_file = path.parent.name == 'writer-file'
+    model = path.parent.name == 'writer-model'
+    writer_file = model or path.parent.name == 'writer-file'
     fields = {'suite','pins','source','run','moduleCode','deadline','actionDeadline','nonce'}
+    if model:
+        fields.add('writerSha256')
     require(type(request) is dict and set(request) == (fields | {'priorSha256'} if writer_file else fields))
     code=request['moduleCode'];end=request['deadline'];action=request['actionDeadline']
     require(type(code)is int and code in CASES and (code == 1 if writer_file else path.parent.name=='case-'+str(code))
@@ -830,7 +847,9 @@ def child(core,backend,path,digest,nonce):
         require(time.monotonic()<action,13);source_pins();verify_root_files(backend.ROOT)
         require(backend.source_pins()==request['pins'],15)
     from engine_smoke import Engine
-    if writer_file:
+    if model:
+        _writer_model().child(core, backend, request, Engine(suite), check)
+    elif writer_file:
         check()
         check_prior_file(backend, request['priorSha256'], SOURCE, request['run'])
         trial = writer_file_trial(Engine(suite), backend, check=check, containment=backend.immediate_job)
@@ -855,15 +874,19 @@ def controller(core,backend,run):
     def checked():
         require(time.monotonic()<deadline,13);source_pins();verify_root_files(backend.ROOT)
         verify();require(time.monotonic()<deadline,13)
-    def launch(code,action,end,*,prior_digest=None):
+    def launch(code,action,end,*,prior_digest=None,writer_digest=None):
         writer_file = prior_digest is not None
         require(end<=deadline,13)
         require(not writer_file or code == 1, 20)
-        folder=work/('writer-file' if writer_file else 'case-'+str(code));folder.mkdir()
+        model = writer_digest is not None
+        require(not model or writer_file, 20)
+        folder=work/('writer-model' if model else 'writer-file' if writer_file else 'case-'+str(code));folder.mkdir()
         request=dict(suite=str(binding['suite']),pins=binding['pins'],source=SOURCE,run=run,
             moduleCode=code,deadline=end,actionDeadline=action,nonce=uuid.uuid4().int)
         if writer_file:
             request['priorSha256'] = prior_digest
+        if model:
+            request['writerSha256'] = writer_digest
         path=folder/'request.json';digest=backend.write(path,request)
         from calc_failure_actor import ActorProcess
         executable,program,_=binding['python']
