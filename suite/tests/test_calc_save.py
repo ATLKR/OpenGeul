@@ -170,6 +170,49 @@ class CalcSaveTests(unittest.TestCase):
         self.assertEqual(self.target,save.path)
         self.assertEqual(['.uno:SaveAs','.uno:SaveAs','.uno:Save'],[x[2] for x in self.executed()])
 
+    def test_returned_editor_requires_win32_attachment_through_save_confirmation(self):
+        from native_windows import WindowApi
+        from session import DocumentSession
+        for save_as in (False,True):
+            for fault in ('none','destroyed','reparented'):
+                with self.subTest(save_as=save_as,fault=fault):
+                    self.reset_boundary()
+                    # Keep the UNO peer and its reported HWND unchanged. Exercise the
+                    # real WindowApi validation with only the two user32 calls faked.
+                    window=NS(live=True,parent=123)
+                    api=object.__new__(WindowApi)
+                    api.is_window=lambda child:child==456 and window.live
+                    api.get_parent=lambda child:window.parent
+                    self.backend.window_api=api
+                    save=self.transaction()
+                    editor=self.returned_view()
+                    self.backend.save=save.save
+                    self.backend.status=lambda:dict(modified=False,title='Calc')
+                    session=DocumentSession(self.folder,{'calc':{'filters':save.filters}})
+                    session.state='attached';session.module='calc';session.path=self.path;session.backend=self.backend
+                    def modified():
+                        if fault=='destroyed':window.live=False
+                        if fault=='reparented':window.parent=789
+                        return False
+                    self.document.isModified=modified
+                    args={}
+                    if save_as:
+                        self.effect=lambda:setattr(self,'url',self.target.as_uri())
+                        args=dict(path=str(self.target),filter=self.filter)
+                    if fault=='none':
+                        reply=session.dispatch('save',args)
+                        self.assertEqual(str(self.target if save_as else self.path),reply['path'])
+                    else:
+                        with self.assertRaises(self.api.WorkerError) as caught:
+                            session.dispatch('save',args)
+                        self.assertEqual('save_failed',caught.exception.code)
+                        self.assertEqual('embedding_failed',caught.exception.__cause__.code)
+                        self.assertEqual((self.path,self.path),(session.path,save.path))
+                    self.assertEqual('attached',session.state)
+                    self.assertFalse(save.saving)
+                    self.assertEqual(1,len(self.executed()))
+                    self.assertIs(self.executed()[0][1],editor)
+
     def test_fixture_paths_follow_validated_canonical_directory_contract(self):
         canonical=Path(self.temp.name)/'canonical-directory'
         with patch.object(Path,'resolve',return_value=canonical):

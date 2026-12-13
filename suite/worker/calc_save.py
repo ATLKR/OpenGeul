@@ -196,6 +196,9 @@ class CalcSaveTransaction:
             self._current_filter(expected)
             if self.document.isModified():
                 raise _failed()
+            # The model reads above cross UNO. Recheck the same editor and
+            # native parent before acknowledging the save or adopting its path.
+            self._owned(controller)
             self.path = destination
             self.source_filter = expected
             trace_calc_save('end', command, state=result.State, result=result.Result)
