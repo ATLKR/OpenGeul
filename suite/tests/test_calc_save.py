@@ -68,6 +68,7 @@ class CalcSaveTests(unittest.TestCase):
         self.desktop=NS(getFrames=lambda:NS(getCount=lambda:1,getByIndex=lambda i:self.frame))
         self.frame.getCreator=lambda:self.desktop
         self.backend = NS(desktop=self.desktop,document=self.document, frame=self.frame, peer=self.peer, context=self.context,
+            interceptor=object(),
             uno=self.uno, process=NS(poll=lambda:None),
             window_api=NS(validate_child=lambda c,p:self.calls.append(('validate-child',c,p))),
             _property=lambda n,v:NS(Name=n,Value=v))
@@ -79,6 +80,95 @@ class CalcSaveTests(unittest.TestCase):
         return self.api.CalcSaveTransaction(self.backend, {'xlsx':self.filter,'ods':'calc8'}, self.path, 123, 456)
 
     def executed(self): return [c for c in self.calls if c[0]=='execute']
+
+    def returned_view(self):
+        previous = self.controller
+        self.controller = NS(getFrame=lambda:self.frame, getModel=lambda:self.document,
+            supportsService=lambda name:name == 'com.sun.star.sheet.SpreadsheetView',
+            getImplementationName=lambda:'ScTabViewObj', queryDispatch=previous.queryDispatch)
+        return self.controller
+
+    def test_save_and_save_as_after_native_view_return_use_the_new_sheet_view_only(self):
+        for save_as in (False, True):
+            with self.subTest(save_as=save_as):
+                self.reset_boundary()
+                save = self.transaction()
+                original = self.controller
+                editor = self.returned_view()
+                original.queryDispatch = lambda *a:self.fail('Disposed view was reused')
+                if save_as:
+                    self.effect = lambda:setattr(self, 'url', self.target.as_uri())
+                    save.save(self.target, self.filter)
+                else:
+                    save.save(None, None)
+                self.assertEqual(self.target if save_as else self.path, save.path)
+                self.assertEqual(1, len(self.executed()))
+                self.assertIs(self.executed()[0][1], editor)
+                self.assertEqual(1, self.calls.count(('config-commit',)))
+
+    def test_changed_view_requires_the_original_attachment_and_a_calc_editor(self):
+        for fault in ('preview','service','foreignFrame','foreignModel','container','process',
+                      'desktop','interceptor','child','policy','changeDuringCheck','changedLocation','filter'):
+            with self.subTest(fault=fault):
+                self.reset_boundary()
+                save = self.transaction()
+                editor = self.returned_view()
+                if fault=='preview':editor.getImplementationName=lambda:'Preview'
+                if fault=='service':editor.supportsService=lambda n:False
+                if fault=='foreignFrame':editor.getFrame=lambda:object()
+                if fault=='foreignModel':editor.getModel=lambda:object()
+                if fault=='container':self.frame.getContainerWindow=lambda:object()
+                if fault=='process':self.backend.process=NS(poll=lambda:None)
+                if fault=='desktop':self.backend.desktop=NS(getFrames=self.desktop.getFrames)
+                if fault=='interceptor':self.backend.interceptor=object()
+                if fault=='child':self.peer.getWindowHandle=lambda *a:789
+                if fault=='policy':self.values['AlwaysSaveAs']=True
+                if fault=='changeDuringCheck':editor.supportsService=lambda n:bool(self.returned_view())
+                if fault=='changedLocation':self.url=self.target.as_uri()
+                if fault=='filter':self.filter='different'
+                with self.assertRaises(self.api.WorkerError):save.save(self.target,'Calc MS Excel 2007 XML')
+                self.assertEqual([],self.executed())
+                self.assertEqual(1,self.calls.count(('config-commit',)))
+                self.assertEqual(self.path,save.path)
+
+    def test_command_pins_one_returned_editor_across_activation_query_and_dispatch(self):
+        for phase in ('activate','query','dispatch'):
+            with self.subTest(phase=phase):
+                self.reset_boundary()
+                save=self.transaction()
+                editor=self.returned_view()
+                if phase=='activate':self.frame.activate=self.returned_view
+                if phase=='query':editor.queryDispatch=lambda *a:self.returned_view() and self.dispatch
+                if phase=='dispatch':self.effect=self.returned_view
+                with self.assertRaises(self.api.WorkerError):save.save(None,None)
+                self.assertEqual(int(phase=='dispatch'),len(self.executed()))
+                self.assertEqual(self.path,save.path)
+
+    def test_returned_editor_keeps_autodetected_input_filter_until_verified_save_as(self):
+        input_filter = 'Calc Office Open XML'
+        export_filter = self.filter
+        self.filter = input_filter
+        save = self.api.CalcSaveTransaction(self.backend, {'xlsx':export_filter}, self.path, 123, 456)
+        self.returned_view()
+        with self.assertRaises(self.api.WorkerError):
+            save.save(None, None)
+        self.assertEqual([],self.executed())
+        self.result = NS(State=0,Result=False)
+        with self.assertRaises(self.api.WorkerError):
+            save.save(self.target, export_filter)
+        self.assertEqual(1,len(self.executed()))
+        self.assertEqual(self.path,save.path)
+        self.result = NS(State=1,Result=True)
+        def complete():
+            self.url = self.target.as_uri()
+            self.filter = export_filter
+        self.effect = complete
+        save.save(self.target, export_filter)
+        self.effect = None
+        self.returned_view()
+        save.save(None, None)
+        self.assertEqual(self.target,save.path)
+        self.assertEqual(['.uno:SaveAs','.uno:SaveAs','.uno:Save'],[x[2] for x in self.executed()])
 
     def test_fixture_paths_follow_validated_canonical_directory_contract(self):
         canonical=Path(self.temp.name)/'canonical-directory'

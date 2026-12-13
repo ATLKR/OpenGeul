@@ -11,6 +11,7 @@ from session import WorkerError, local_path
 from save_diagnostics import trace_calc_save
 
 CALC_SERVICE = 'com.sun.star.sheet.SpreadsheetDocument'
+CALC_EDITOR = 'com.sun.star.sheet.SpreadsheetView'
 CONFIG_PATH = '/org.openoffice.Office.Common/Save/Document'
 SAVE_POLICY = {'WarnAlienFormat': False, 'AlwaysSaveAs': False}
 
@@ -23,6 +24,7 @@ class CalcSaveTransaction:
     def __init__(self, backend, filters, path, parent_hwnd, child_hwnd):
         self.backend = backend
         self.document, self.frame, self.peer = backend.document, backend.frame, backend.peer
+        self.desktop, self.process, self.interceptor = backend.desktop, backend.process, backend.interceptor
         self.controller = self.document.getCurrentController()
         self.filters, self.path = dict(filters), path
         self.parent_hwnd, self.child_hwnd = parent_hwnd, child_hwnd
@@ -38,7 +40,10 @@ class CalcSaveTransaction:
             config.setPropertyValue(name, value)
         config.commitChanges()
         self._policy()
-        self._owned()
+        self._owned(self.controller)
+        # LibreOffice can import one extension through more than one filter.
+        # Capture the actual input, independently of the allowed export filter.
+        self.source_filter = self._model_filter() if path is not None else None
 
     def _service(self, name):
         context = self.backend.context
@@ -54,15 +59,17 @@ class CalcSaveTransaction:
             if type(value) is not bool or value is not False:
                 raise _failed()
 
-    def _owned(self):
+    def _owned(self, controller):
         b = self.backend
-        if (b.document != self.document or b.frame != self.frame or b.peer != self.peer
-                or self.controller is None or b.process is None or b.process.poll() is not None
+        if (b.document is not self.document or b.frame is not self.frame or b.peer is not self.peer
+                or b.desktop is not self.desktop or b.process is not self.process
+                or self.interceptor is None or b.interceptor is not self.interceptor
+                or controller is None or b.process is None or b.process.poll() is not None
                 or not self.document.supportsService(CALC_SERVICE)
-                or self.document.getCurrentController() != self.controller
-                or self.controller.getModel() != self.document
-                or self.controller.getFrame() != self.frame
-                or self.frame.getController() != self.controller
+                or self.document.getCurrentController() != controller
+                or controller.getModel() != self.document
+                or controller.getFrame() != self.frame
+                or self.frame.getController() != controller
                 or self.frame.getContainerWindow() != self.peer
                 or self.frame.getCreator() != b.desktop
                 or int(self.peer.getWindowHandle((), 1)) != self.child_hwnd):
@@ -71,6 +78,29 @@ class CalcSaveTransaction:
         if frames.getCount() != 1 or frames.getByIndex(0) != self.frame:
             raise _failed()
         b.window_api.validate_child(self.child_hwnd, self.parent_hwnd)
+
+    def _command_controller(self):
+        # Exiting preview creates a new ScTabViewObj on the same frame. Pin one
+        # editor for this command only. Never rebind on activation or dispatch.
+        controller = self.document.getCurrentController()
+        if controller == self.controller:
+            self._owned(self.controller)
+            return self.controller
+        self._owned(controller)
+        if (controller.getImplementationName() != 'ScTabViewObj'
+                or controller.supportsService(CALC_EDITOR) is not True):
+            raise _failed()
+        self._policy()
+        if self.path is None:
+            if self.document.hasLocation() or self.document.getURL():
+                raise _failed()
+        else:
+            if not self.document.hasLocation():
+                raise _failed()
+            self._same_location(self.path)
+            self._current_filter(self.source_filter)
+        self._owned(controller)
+        return controller
 
     def _same_location(self, path):
         url = self.document.getURL()
@@ -84,9 +114,12 @@ class CalcSaveTransaction:
         if actual != path:
             raise _failed()
 
-    def _current_filter(self, expected):
+    def _model_filter(self):
         filters = [p.Value for p in self.document.getArgs() if p.Name == 'FilterName']
-        if filters != [expected]:
+        return filters[0] if len(filters) == 1 and type(filters[0]) is str else None
+
+    def _current_filter(self, expected):
+        if not expected or self._model_filter() != expected:
             raise _failed()
 
     def _export_filter(self, filter_name):
@@ -96,11 +129,11 @@ class CalcSaveTransaction:
             raise _failed()
 
     def save(self, path, filter_name):
-        if self.saving:
+        if self.saving or getattr(self, '_preparing_close', False):
             raise _failed()
         self.saving = True
         try:
-            self._owned()
+            controller = self._command_controller()
             self._policy()
             if path is None:
                 if self.path is None or filter_name is not None:
@@ -127,7 +160,7 @@ class CalcSaveTransaction:
                 destination, command = path, '.uno:SaveAs'
                 args = [('URL', path.as_uri()), ('FilterName', expected), ('Overwrite', True)]
             self.frame.activate()
-            self._owned()
+            self._owned(controller)
             if not self.frame.isActive():
                 raise _failed()
             url = self.backend.uno.createUnoStruct('com.sun.star.util.URL')
@@ -135,22 +168,23 @@ class CalcSaveTransaction:
             url.Protocol, url.Path = '.uno:', command[len('.uno:'):]
             # Controller .uno resolution returns its retained view's native slot
             # (sfxbasecontroller.cxx:716-747), bypassing frame interception.
-            dispatch = self.controller.queryDispatch(url, '_self', 0)
+            dispatch = controller.queryDispatch(url, '_self', 0)
             if dispatch is None or not callable(getattr(dispatch, 'dispatchWithNotification', None)):
                 raise _failed()
             args.extend((('InteractionHandler', make_interaction_handler()), ('OnMainThread', True)))
             helper = self._service('com.sun.star.frame.DispatchHelper')
+            props = tuple(self.backend._property(name, value) for name, value in args)
+            self._owned(controller)
             # DispatchHelper marshals the complete operation to VCL's main
             # thread and returns its notifying-dispatch result. Direct notifying
             # dispatch ignores OnMainThread in this pinned engine.
             trace_calc_save('begin', command)
             try:
-                result = helper.executeDispatch(self.controller, command, '_self', 0,
-                    tuple(self.backend._property(name, value) for name, value in args))
+                result = helper.executeDispatch(controller, command, '_self', 0, props)
             except Exception as exc:
                 trace_calc_save('error', command, exception_type=type(exc).__name__)
                 raise
-            self._owned()
+            self._owned(controller)
             self._policy()
             if not self.frame.isActive():
                 raise _failed()
@@ -163,6 +197,7 @@ class CalcSaveTransaction:
             if self.document.isModified():
                 raise _failed()
             self.path = destination
+            self.source_filter = expected
             trace_calc_save('end', command, state=result.State, result=result.Result)
         finally:
             self.saving = False

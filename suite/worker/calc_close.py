@@ -21,15 +21,15 @@ def prepare_calc_close(transaction):
         raise _failed()
     transaction._preparing_close = True
     try:
-        transaction._owned()
+        controller = transaction._command_controller()
         backend = transaction.backend
-        document, frame, controller = transaction.document, transaction.frame, transaction.controller
+        document, frame = transaction.document, transaction.frame
         original_url = document.getURL()
         before = document.isModified()
         if type(before) is not bool:
             raise _failed()
         frame.activate()
-        transaction._owned()
+        transaction._owned(controller)
         if not frame.isActive():
             raise _failed()
         url = backend.uno.createUnoStruct('com.sun.star.util.URL')
@@ -40,9 +40,10 @@ def prepare_calc_close(transaction):
         if dispatch is None or not callable(getattr(dispatch, 'dispatchWithNotification', None)):
             raise _failed()
         helper = transaction._service('com.sun.star.frame.DispatchHelper')
-        result = helper.executeDispatch(controller, COMMAND, '_self', 0,
-                                        (backend._property('OnMainThread', True),))
-        transaction._owned()
+        props = (backend._property('OnMainThread', True),)
+        transaction._owned(controller)
+        result = helper.executeDispatch(controller, COMMAND, '_self', 0, props)
+        transaction._owned(controller)
         if not frame.isActive() or document.getURL() != original_url:
             raise _failed()
         # This void slot does not supply Done()/a semantic result item. A native

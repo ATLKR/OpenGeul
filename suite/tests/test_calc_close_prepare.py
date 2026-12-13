@@ -47,6 +47,45 @@ class CalcClosePreparationTests(unittest.TestCase):
         self.assertTrue(result['closePreparation']['requiresExplicitChoice'])
         self.assertFalse(result['closePreparation']['pendingInputAbsenceVerified'])
 
+    def test_returned_editor_prepares_once_without_losing_unsaved_untitled_input(self):
+        f=self.fixture
+        f.url=''
+        transaction=f.api.CalcSaveTransaction(f.backend,{'xlsx':f.filter},None,123,456)
+        editor=f.returned_view()
+        result=self.api.prepare_calc_close(transaction)
+        self.assertTrue(result['modified'])
+        self.assertTrue(result['closePreparation']['requiresExplicitChoice'])
+        self.assertEqual(1,len(f.executed()))
+        self.assertIs(f.executed()[0][1],editor)
+        self.assertEqual('.uno:AcceptFormula',f.executed()[0][2])
+        self.assertIsNone(transaction.path)
+
+    def test_close_after_view_return_checks_original_import_filter_independently_of_export(self):
+        f=self.fixture
+        export_filter=f.filter
+        f.filter='Calc Office Open XML'
+        transaction=f.api.CalcSaveTransaction(f.backend,{'xlsx':export_filter},f.path,123,456)
+        f.returned_view()
+        result=self.api.prepare_calc_close(transaction)
+        self.assertTrue(result['closePreparation']['requiresExplicitChoice'])
+        f.filter=export_filter
+        with self.assertRaises(self.api.WorkerError):self.api.prepare_calc_close(transaction)
+        self.assertEqual(1,len(f.executed()))
+
+    def test_close_preparation_cannot_change_views_or_launch_a_nested_save(self):
+        f=self.fixture
+        editor=f.returned_view()
+        nested=[]
+        def effect():
+            with self.assertRaises(f.api.WorkerError):self.transaction.save(None,None)
+            nested.append(True)
+            f.returned_view()
+        f.effect=effect
+        with self.assertRaises(self.api.WorkerError):self.api.prepare_calc_close(self.transaction)
+        self.assertEqual([True],nested)
+        self.assertEqual(1,len(f.executed()))
+        self.assertIs(f.executed()[0][1],editor)
+
     def test_untitled_readonly_and_owned_path_do_not_open_picker_or_store(self):
         f=self.fixture; f.url='';f.document.isReadonly=lambda:True
         result=self.api.prepare_calc_close(self.transaction)
