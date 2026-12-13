@@ -102,10 +102,23 @@ class SourceQualifiedMenuArchiveTests(unittest.TestCase):
             module.main(args+['--source-qualified-menu','auto'])
 
     def local_action(self,legacy,admission,*,row_index=-1,ledger_index=-2,operation='save'):
-        from test_native_menu_point_profile import source_qualified_action_fixture
+        from test_native_menu_point_profile import _source_qualified_action_context
         row=legacy.report['tests'][row_index];origin=row['nativeMenuActions'][ledger_index]
-        _,action=source_qualified_action_fixture(self,admission,legacy.source_selection,
-            operation=operation,started_at=origin['startedAt'])
+        context=_source_qualified_action_context(self,admission,legacy.source_selection,started_at=origin['startedAt'])
+        if operation=='core-commands':
+            # UIA identifies every item except Home. Its popup needs a real
+            # provider-local proof, retained in both fullscreen origin copies.
+            client=context.probe.uia.iuia;popup=client.ElementFromPoint
+            def from_point(point):
+                target=context.boundary.from_point(point)
+                return popup(point) if target.key=='home' else target
+            client.ElementFromPoint=from_point
+            # The open popup owns capture, as in the other no-focus-walk
+            # actions in this synthetic archive.
+            focus=context.probe.native_focus
+            context.probe.native_focus=lambda thread:dict(focus(thread),
+                captureHwnd=99 if context.boundary.native.opened else 0)
+        action=context.run(operation,origin['gesture'])
         action=legacy.remap_action(action,row)
         action['sourceMenu']=copy.deepcopy(origin['sourceMenu'])
         # Synthetic archive cases renumber the fixture's original HWNDs. Keep
@@ -118,8 +131,13 @@ class SourceQualifiedMenuArchiveTests(unittest.TestCase):
         row['nativeMenuActions'][ledger_index]=copy.deepcopy(action)
         if operation=='save':row['baseSaveMenuAction']=copy.deepcopy(action)
         else:
-            self.assertEqual((row_index,ledger_index,operation),(0,5,'printPreview'))
-            view=row['nativeViewRoundtrip'];view['previewActions'][1]=copy.deepcopy(action)
+            view=row['nativeViewRoundtrip']
+            if operation=='printPreview':
+                self.assertEqual((row_index,ledger_index),(0,5))
+                view['previewActions'][1]=copy.deepcopy(action)
+            else:
+                self.assertEqual((row_index,ledger_index,operation),(0,6,'core-commands'))
+                view['coreCommands'][0]=copy.deepcopy(action)
             for field in ('observations','fullscreenActions'):
                 for item in view[field]:
                     if item['originIndex']!=ledger_index:continue
@@ -157,17 +175,22 @@ class SourceQualifiedMenuArchiveTests(unittest.TestCase):
                 view=row['nativeViewRoundtrip']
                 for field in ('observations','fullscreenActions'):
                     for index,item in enumerate(view[field]):
-                        origin_index=4 if field=='observations' and index==0 else 5
+                        origin_index=(4,5,6,6)[index] if field=='observations' else 6
                         origin=row['nativeMenuActions'][origin_index]
                         item.update(originIndex=origin_index,binding=copy.deepcopy(origin['binding']),
                             originalProcess=copy.deepcopy(origin['originalProcess']),
                             originalEngine=copy.deepcopy(origin['originalEngine']),engineHandleValue=9,
                             sourceMenu=copy.deepcopy(origin['sourceMenu']),pointUses=[])
-                        offset=((.1,.1,3.3,6.5)[index] if field=='observations' else (3.2,6.4)[index])
-                        item['startedAt']=origin['finishedAt']+offset
+                        if field=='observations':
+                            item.update(firstTargetStartedSequence=index,lastTargetCompletedSequence=index+1)
+                        offset=((2,2,2,6)[index] if field=='observations' else (1,5)[index])
+                        item['startedAt']=origin['startedAt']+offset
                         item['deadline']=item['startedAt']+5
                         item['finishedAt']=item['startedAt']+(3 if field=='observations' else .05)
                         if field=='fullscreenActions':item['nativeMenuOrigin']=copy.deepcopy(origin)
+                # The producer appends the same receipts to both lists before JSON serialization.
+                row['nativeViewObservations']=list(view['observations'])
+                row['nativeFullscreenActions']=list(view['fullscreenActions'])
         legacy.save_report()
         return legacy,admission
 
@@ -379,9 +402,77 @@ class SourceQualifiedMenuArchiveTests(unittest.TestCase):
 
     def test_direct_fullscreen_keeps_its_exact_validated_local_menu_origin(self):
         legacy,admission=self.fixture()
-        action=self.local_action(legacy,admission,row_index=0,ledger_index=5,operation='printPreview')
-        self.assertIn('providerLocalResult',action['uiaInterop'])
+        preview=self.local_action(legacy,admission,row_index=0,ledger_index=5,operation='printPreview')
+        self.assertIn('providerLocalResult',preview['uiaInterop'])
+        action=self.local_action(legacy,admission,row_index=0,ledger_index=6,operation='core-commands')
+        proof=action['coreSnapshots']['home']['targetPointProof']['providerLocalProof']
+        self.assertEqual(action['uiaInterop']['providerLocalResult'],proof['provider'])
+        view=legacy.report['tests'][0]['nativeViewRoundtrip']
+        self.assertEqual(view['coreCommands'][0],action)
+        for item in view['fullscreenActions']:
+            self.assertEqual(item['originIndex'],6)
+            self.assertEqual(item['nativeMenuOrigin'],action)
         self.assertTrue(self.verify(legacy,admission)['success'])
+
+    def test_fullscreen_rejects_stale_preview_even_with_matching_origin_copies(self):
+        legacy,admission=self.fixture()
+        for row in legacy.report['tests'][:2]:
+            view=row['nativeViewRoundtrip']
+            for item in view['observations'][2:]+view['fullscreenActions']:
+                item['originIndex']=5
+            for item in view['fullscreenActions']:
+                item['nativeMenuOrigin']=copy.deepcopy(row['nativeMenuActions'][5])
+        legacy.save_report()
+        with self.assertRaises(ValueError):self.verify(legacy,admission)
+
+    def test_fullscreen_rejects_wrong_origin_copy_and_non_integer_slot(self):
+        legacy,admission=self.fixture()
+        verify=legacy.implementation()._source_view_receipts_v4
+        for row in legacy.report['tests'][:2]:
+            verify(row,admission)
+            for field,index in (('observations',2),('observations',3),('fullscreenActions',0),('fullscreenActions',1)):
+                item=row['nativeViewRoundtrip'][field][index]
+                changes={'stale-slot':dict(originIndex=5),'float':dict(originIndex=6.0)}
+                if field=='fullscreenActions':
+                    changes['stale-copy']=dict(nativeMenuOrigin=copy.deepcopy(row['nativeMenuActions'][5]))
+                for name,change in changes.items():
+                    with self.subTest(module=row['module'],field=field,index=index,mutation=name), \
+                            patch.dict(item,change),self.assertRaises(ValueError):
+                        verify(row,admission)
+
+    def test_source_view_requires_exact_top_level_receipts_for_both_modules(self):
+        legacy,admission=self.fixture()
+        verify=legacy.implementation()._source_view_receipts_v4
+        for row in legacy.report['tests'][:2]:
+            verify(row,admission)
+            for key in ('nativeViewObservations','nativeFullscreenActions'):
+                for mutation in ('absent','truncated','type-change'):
+                    with self.subTest(module=row['module'],key=key,mutation=mutation):
+                        changed=dict(row);changed[key]=copy.deepcopy(row[key])
+                        if mutation=='absent':del changed[key]
+                        elif mutation=='truncated':changed[key].pop()
+                        else:changed[key][0]['originIndex']=float(changed[key][0]['originIndex'])
+                        with self.assertRaises(ValueError):verify(changed,admission)
+
+    def test_source_view_rejects_replayed_or_reordered_toggles_even_when_both_copies_agree(self):
+        legacy,admission=self.fixture()
+        verify=legacy.implementation()._source_view_receipts_v4
+        for row in legacy.report['tests'][:2]:
+            verify(row,admission)
+            for mutation in ('duplicate','reverse','overlap','deadline','short-hold','status-rollback'):
+                with self.subTest(module=row['module'],mutation=mutation):
+                    changed=copy.deepcopy(row)
+                    toggles=changed['nativeViewRoundtrip']['fullscreenActions']
+                    observations=changed['nativeViewRoundtrip']['observations']
+                    if mutation=='duplicate':toggles[1]=copy.deepcopy(toggles[0])
+                    elif mutation=='reverse':toggles.reverse()
+                    elif mutation=='overlap':toggles[0]['finishedAt']=observations[2]['startedAt']+.01
+                    elif mutation=='deadline':toggles[0]['deadline']=toggles[0]['finishedAt']
+                    elif mutation=='short-hold':observations[2]['finishedAt']-=.01
+                    else:observations[3].update(firstTargetStartedSequence=2,lastTargetCompletedSequence=3)
+                    changed['nativeFullscreenActions']=copy.deepcopy(toggles)
+                    changed['nativeViewObservations']=copy.deepcopy(observations)
+                    with self.assertRaises(ValueError):verify(changed,admission)
 
     def local_profile(self,admission):
         # Obtain a new4 result through the real Task2 adapter and fake native

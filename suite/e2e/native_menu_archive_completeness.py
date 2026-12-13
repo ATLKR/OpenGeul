@@ -339,12 +339,22 @@ def _source_view_receipts_v4(row,admission):
     if row['module'] not in VIEW_MODULES:return
     view=row['nativeViewRoundtrip'];ledger=row['nativeMenuActions']
     try:
-        for field in ('observations','fullscreenActions'):
+        for field,journal in (('observations','nativeViewObservations'),('fullscreenActions','nativeFullscreenActions')):
+            originals=row.get(journal)
+            _require(type(originals) is list and len(originals)==len(view[field]),
+                'Original source view receipt list is missing or incomplete')
             for index,item in enumerate(view[field]):
                 _require_source_header(item,admission)
-                _require(len(_action_bytes(item))<=CAP and item['pointUses']==[],
+                encoded=_action_bytes(item)
+                _require(len(encoded)<=CAP and item['pointUses']==[],
                     'Source view receipt exceeds its bound or invents local point uses')
-                wanted=len(GESTURES)+(0 if field=='observations' and index==0 else 1)
+                _require(_action_bytes(originals[index])==encoded,
+                    'Source view receipt differs from the original journal')
+                _require(item['startedAt']<=item['finishedAt']<item['deadline']<=item['startedAt']+5,
+                    'Source view receipt exceeds the original operation deadline')
+                # Preview enter/leave each append a menu action. The first
+                # core-commands then remains the origin across both toggles.
+                wanted=len(GESTURES)+((0,1,2,2)[index] if field=='observations' else 2)
                 _require(type(item['originIndex']) is int and item['originIndex']==wanted,
                     'Source view receipt belongs to another original plan slot')
                 origin=ledger[wanted]
@@ -364,6 +374,18 @@ def _source_view_receipts_v4(row,admission):
                     _require(not local_fields.intersection(node)
                         and node.get('pointMethod')!=POINT_METHOD_V4 and node.get('method')!=POINT_METHOD_V4,
                         'Global-only source view receipt retained an orphan local point or worker')
+        # Both toggles share a menu origin. The measured view between them
+        # separates the two inputs even when both journals are replayed.
+        preview=view['previewActions'];core=view['coreCommands']
+        toggles=view['fullscreenActions'];observed=view['observations']
+        steps=(preview[0],observed[0],preview[1],observed[1],core[0],
+            toggles[0],observed[2],toggles[1],observed[3],core[1])
+        _require(all(first['finishedAt']<=second['startedAt'] for first,second in zip(steps,steps[1:])),
+            'Original source view operations overlap or changed order')
+        _require(all(item['finishedAt']-item['startedAt']>=3 for item in observed),
+            'Source view observation is shorter than the required hold')
+        _require(all(first['lastTargetCompletedSequence']<=second['firstTargetStartedSequence']
+            for first,second in zip(observed,observed[1:])), 'Original source view status sequence rolled back')
     except (AssertionError,KeyError,TypeError,OverflowError,RecursionError):
         raise ValueError('Source view or fullscreen receipt is incomplete, foreign or changed') from None
 
