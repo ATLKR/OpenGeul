@@ -1675,6 +1675,10 @@ class WindowsProbe:
                 pass
             require_owner(hwnd)
             self.startup_activation_guard(hwnd)
+            # A later return to an allowed HWND cannot erase an earlier
+            # unrecognized foreground observed immediately after ShowWindow.
+            require(result['foregroundAtActivation'] in self._startup_activation_guard['allowed'],
+                    'probe 표시 직후 확인되지 않은 전경 창을 관찰했습니다')
             require(time.monotonic() < deadline, 'owned foreground setter 직전 시작 시간이 초과했습니다')
             result['setForegroundReturned'] = bool(self.startup_native_call(self.user.SetForegroundWindow, hwnd, deadline=deadline))
             message = W.MSG(); deadline = time.monotonic() + 2

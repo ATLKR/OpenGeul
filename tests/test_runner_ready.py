@@ -1258,6 +1258,29 @@ class ScopedStartupEnumerationTests(unittest.TestCase):
         self.assertEqual(fixture.shows, []); self.assertEqual(fixture.calls, [])
         self.assertEqual(fixture.closed, [22])
 
+    def test_transient_unknown_foreground_after_show_never_calls_setter(self):
+        for wsl in (False, True):
+            with self.subTest(wsl=wsl):
+                fixture = MaskedStartupFixture(module(), baseline=True, expires=int(wsl))
+                if not wsl:
+                    fixture.probe.windows = lambda: {'foregroundHwnd':20, 'windows':[copy.deepcopy(fixture.desktop)], 'truncated':False}
+                after_show = []
+                def foreground():
+                    if fixture.shows and not after_show:
+                        after_show.append(777)
+                        return 777  # The very next read reverts to the verified baseline.
+                    return fixture.foreground()
+                fixture.user.GetForegroundWindow = ApiCall(foreground)
+                with self.assertRaises(ValueError):
+                    fixture.run()
+                result = fixture.probe.last_focus_probe_result
+                self.assertEqual(result['foregroundAtActivation'], 777)
+                self.assertNotIn('setForegroundReturned', result)
+                self.assertEqual(fixture.calls, [])
+                self.assertEqual(len(fixture.shows), 1)
+                self.assertTrue(result['ownedWindowRemoved'])
+                self.assertCountEqual(fixture.closed, [11, 22] if wsl else [22])
+
     def test_post_show_foreground_and_deadline_changes_never_call_setter(self):
         for change in ('foreground', 'showDeadline', 'foregroundReadDeadline'):
             fixture = MaskedStartupFixture(module(), baseline=True, expires=0)
