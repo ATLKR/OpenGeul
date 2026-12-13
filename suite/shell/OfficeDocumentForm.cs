@@ -223,6 +223,7 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
         if (traceSave) TraceSave("command.received", new { commandSequence = command.DiagnosticSequence, command = command.Command });
         if (IsDisposed || Disposing || !IsHandleCreated)
         {
+            command.RejectSave();
             if (traceSave) TraceSave("command.guarded", new { commandSequence = command.DiagnosticSequence,
                 guard = IsDisposed ? "disposed" : Disposing ? "disposing" : "handleMissing" });
             return;
@@ -235,16 +236,22 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
                 if (traceSave) TraceSave("command.execute", new { commandSequence = command.DiagnosticSequence });
                 if (!attached || busy || closing || IsDisposed)
                 {
+                    command.RejectSave();
                     if (traceSave) TraceSave("command.guarded", new { commandSequence = command.DiagnosticSequence,
                         guard = !attached ? "notAttached" : busy ? "busy" : closing ? "closing" : "disposed" });
+                    return;
+                }
+                if (command.HasForeignSaveSender(worker))
+                {
+                    command.RejectSave();
                     return;
                 }
                 switch (command.Command)
                 {
                     case "open": open(this); break;
                     case "new": ObserveHwpRoute(hwpRouteObservation, command, 3); create(command.Module ?? module.Id); break;
-                    case "save": await SaveDocumentAsync(false, command.DiagnosticSequence); break;
-                    case "saveAs": await SaveDocumentAsync(true, command.DiagnosticSequence); break;
+                    case "save": await SaveDocumentAsync(false, command.DiagnosticSequence, command); break;
+                    case "saveAs": await SaveDocumentAsync(true, command.DiagnosticSequence, command); break;
                     case "close": Close(); break;
                     case "home": await DocumentMenuSurface.CloseAndShowHomeAsync(RequestCloseAsync, home); break;
                     case "exit": exit(); break;
@@ -254,6 +261,7 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
         }
         catch (InvalidOperationException e)
         {
+            command.RejectSave();
             if (traceSave) TraceSave("command.enqueueError", new { commandSequence = command.DiagnosticSequence, exceptionType = e.GetType().FullName });
             /* Form closed between event and BeginInvoke. */
         }
@@ -374,11 +382,12 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
         SetStatus(menuFailureReported ? "통합 메뉴 연결 오류 · " + text : text);
     }
 
-    private async Task<bool> SaveDocumentAsync(bool saveAs, long? commandSequence = null)
+    private async Task<bool> SaveDocumentAsync(bool saveAs, long? commandSequence = null, WorkerCommand? delivery = null)
     {
         TraceSave("save.begin", new { commandSequence, saveAs });
         if (!attached || worker is null || loading || busy)
         {
+            delivery?.RejectSave();
             TraceSave("save.guarded", new { commandSequence,
                 guard = !attached ? "notAttached" : worker is null ? "workerMissing" : loading ? "loading" : "busy" });
             return false;
@@ -388,13 +397,14 @@ internal sealed class OfficeDocumentForm : Form, IDocumentSession
         var saveHwnd = IsHandleCreated ? Handle : 0;
         try
         {
-            return await saveCloseIntent.RunAsync(saveWorker, closing,
-                () => SaveDocumentCoreAsync(saveAs, commandSequence, saveWorker),
-                () => worker,
-                () => Environment.CurrentManagedThreadId == uiThreadId && saveHwnd != 0 &&
-                    !IsDisposed && !Disposing && IsHandleCreated && Handle == saveHwnd &&
-                    attached && !loading && !busy && !closing && !closeApproved,
-                async () => { TraceClose("requestClose.deferredSave"); await RequestCloseAsync(); });
+            Func<Task<bool>> save = () => SaveDocumentCoreAsync(saveAs, commandSequence, saveWorker);
+            Func<bool> canClose = () => Environment.CurrentManagedThreadId == uiThreadId && saveHwnd != 0 &&
+                !IsDisposed && !Disposing && IsHandleCreated && Handle == saveHwnd &&
+                attached && !loading && !busy && !closing && !closeApproved;
+            Func<Task> close = async () => { TraceClose("requestClose.deferredSave"); await RequestCloseAsync(); };
+            if (delivery is not null)
+                return await saveCloseIntent.RunWithDeliveryAsync(saveWorker, closing, save, () => worker, canClose, close, delivery);
+            return await saveCloseIntent.RunAsync(saveWorker, closing, save, () => worker, canClose, close);
         }
         finally { QueueMenuFailure(); }
     }

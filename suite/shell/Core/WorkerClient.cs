@@ -5,7 +5,13 @@ using System.Text.Json;
 
 namespace OpenGeul.Office.Core;
 
-public sealed record WorkerCommand(string Command, string? Module, long DiagnosticSequence = 0);
+public sealed record WorkerCommand(string Command, string? Module, long DiagnosticSequence = 0)
+{
+    internal WorkerClient? SaveSender { get; init; }
+    public bool HasForeignSaveSender(WorkerClient? current) =>
+        SaveSender is not null && !ReferenceEquals(SaveSender, current);
+    public void RejectSave() => SaveSender?.SaveCloseIntent.RejectSave(this);
+}
 
 /// <summary>One document, one owned worker; no global process discovery or termination.</summary>
 public sealed class WorkerClient : IAsyncDisposable
@@ -149,6 +155,9 @@ public sealed class WorkerClient : IAsyncDisposable
                             var handler = CommandReceived;
                             var commandSequence = Interlocked.Increment(ref nextCommandSequence);
                             var traceSave = command is "save" or "saveAs";
+                            var delivery = new WorkerCommand(command, module, commandSequence)
+                                { SaveSender = traceSave ? this : null };
+                            if (handler is not null) SaveCloseIntent.ObserveCommand(this, delivery);
                             if (traceSave) TraceSave("command.received", new { commandSequence, command });
                             if (handler is not null && command == "close" && SaveCloseIntent.TryConsumeNativeClose(this)) continue;
                             if (handler is not null)
@@ -157,11 +166,12 @@ public sealed class WorkerClient : IAsyncDisposable
                                     try
                                     {
                                         if (traceSave) TraceSave("command.handler.enter", new { commandSequence, command });
-                                        handler(new WorkerCommand(command, module, commandSequence));
+                                        handler(delivery);
                                         if (traceSave) TraceSave("command.handler.return", new { commandSequence, command });
                                     }
                                     catch (Exception e)
                                     {
+                                        delivery.RejectSave();
                                         if (traceSave) TraceSave("command.handler.error", new { commandSequence, command, exceptionType = e.GetType().FullName });
                                         /* UI lifetime may have ended. */
                                     }

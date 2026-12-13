@@ -282,6 +282,22 @@ class RouteSourceBoundaryTests(unittest.TestCase):
         begin = self.form.index('    private void OnWorkerCommand(')
         end = self.form.index('    private Size EditorSize()', begin)
         actual = self.form[begin:end]
+        # Undo only the exact save-owner additions, including each reject site.
+        # Existing HWP route, switch order, guards and original token pin still apply.
+        for before, after in (
+            ('            command.RejectSave();\n            if (traceSave) TraceSave("command.guarded",',
+             '            if (traceSave) TraceSave("command.guarded",'),
+            ('                    command.RejectSave();\n                    if (traceSave) TraceSave("command.guarded",',
+             '                    if (traceSave) TraceSave("command.guarded",'),
+            ('                if (command.HasForeignSaveSender(worker))\n                {\n'
+             '                    command.RejectSave();\n                    return;\n                }\n'
+             '                switch (command.Command)', '                switch (command.Command)'),
+            ('SaveDocumentAsync(false, command.DiagnosticSequence, command);', 'SaveDocumentAsync(false, command.DiagnosticSequence);'),
+            ('SaveDocumentAsync(true, command.DiagnosticSequence, command);', 'SaveDocumentAsync(true, command.DiagnosticSequence);'),
+            ('            command.RejectSave();\n            if (traceSave) TraceSave("command.enqueueError",',
+             '            if (traceSave) TraceSave("command.enqueueError",')):
+            self.assertEqual(actual.count(before), 1)
+            actual = actual.replace(before, after, 1)
         added = ('        var hwpRouteObservation = ObserveHwpRouteReceived(command);\n',
                  'ObserveHwpRoute(hwpRouteObservation, command, 3); ',
                  '            ObserveHwpRoute(hwpRouteObservation, command, 2);\n')
@@ -313,6 +329,9 @@ class RouteSourceBoundaryTests(unittest.TestCase):
         source = self.form
         for before, after in (
             ('!attached || busy || closing || IsDisposed','!attached || closing || IsDisposed'),
+            ('command.RejectSave();',''),
+            ('command.HasForeignSaveSender(worker)', 'command.HasForeignSaveSender(null)'),
+            ('command.DiagnosticSequence, command);','command.DiagnosticSequence);'),
             ('case "new": ObserveHwpRoute(hwpRouteObservation, command, 3); create(command.Module ?? module.Id); break;',
              'case "new": create(command.Module ?? module.Id); ObserveHwpRoute(hwpRouteObservation, command, 3); break;'),
             ('            });\n            ObserveHwpRoute(hwpRouteObservation, command, 2);',
@@ -333,6 +352,28 @@ class RouteSourceBoundaryTests(unittest.TestCase):
             self.assertNotIn(token, source)
 
     def original_worker(self, data):
+        # Check the queued delivery itself before restoring the older guard.
+        for before, after in (
+            (b'long DiagnosticSequence = 0)\n{\n'
+             b'    internal WorkerClient? SaveSender { get; init; }\n'
+             b'    public bool HasForeignSaveSender(WorkerClient? current) =>\n'
+             b'        SaveSender is not null && !ReferenceEquals(SaveSender, current);\n'
+             b'    public void RejectSave() => SaveSender?.SaveCloseIntent.RejectSave(this);\n}',
+             b'long DiagnosticSequence = 0);'),
+            (b'                            var traceSave = command is "save" or "saveAs";\n'
+             b'                            var delivery = new WorkerCommand(command, module, commandSequence)\n'
+             b'                                { SaveSender = traceSave ? this : null };\n'
+             b'                            if (handler is not null) SaveCloseIntent.ObserveCommand(this, delivery);\n'
+             b'                            if (traceSave) TraceSave("command.received",',
+             b'                            var traceSave = command is "save" or "saveAs";\n'
+             b'                            if (traceSave) TraceSave("command.received",'),
+            (b'                                        handler(delivery);',
+             b'                                        handler(new WorkerCommand(command, module, commandSequence));'),
+            (b'                                        delivery.RejectSave();\n'
+             b'                                        if (traceSave) TraceSave("command.handler.error",',
+             b'                                        if (traceSave) TraceSave("command.handler.error",')):
+            self.assertEqual(data.count(before), 1)
+            data = data.replace(before, after, 1)
         # Undo exactly the worker-local save policy and its synchronous close
         # receipt, with their original placement fixed by both neighbors.
         for before, insertion, after in (
@@ -353,7 +394,10 @@ class RouteSourceBoundaryTests(unittest.TestCase):
         self.assertIsNotNone(branch)
         for changed in (data.replace(branch, b''), data.replace(branch, branch + branch),
                         data.replace(branch, b'') + branch, data.replace(b'NativeClose(this)', b'NativeClose(handler)'),
-                        data.replace(b'command == "close"', b'command != "close"')):
+                        data.replace(b'command == "close"', b'command != "close"'),
+                        data.replace(b'ObserveCommand(this, delivery)', b'ObserveCommand(handler, delivery)'),
+                        data.replace(b'handler(delivery);', b'handler(delivery with {});'),
+                        data.replace(b'delivery.RejectSave();', b'')):
             with self.assertRaises(AssertionError):
                 self.original_worker(changed)
 
