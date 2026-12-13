@@ -467,18 +467,25 @@ def source_git(root, operation, source, deadline):
                 'content':(('cat-file','commit',source),MAX_JSON)}
     require(operation in operations,'고정 source Git read가 아닙니다')
     arguments,limit=operations[operation];git=shutil.which('git')
-    require(git is not None and Path(git).is_absolute() and time.monotonic()<deadline,'설치된 source Git read 시간이 없습니다')
+    def read_budget():return deadline-time.monotonic()-.25  # reserve cleanup before launch and wait
+    require(git is not None and Path(git).is_absolute() and read_budget()>0,'설치된 source Git read 시간이 없습니다')
     command=[git,'--no-pager','--no-replace-objects','--no-lazy-fetch','-C',str(root),*arguments]
     try:
-        process=subprocess.Popen(command,env=source_git_environment(),stdin=subprocess.DEVNULL,
+        env=source_git_environment()
+        if read_budget()<=0:raise TimeoutError()
+        process=subprocess.Popen(command,env=env,stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0) if os.name=='nt' else 0)
     except Exception:raise ValueError('고정 source Git process를 시작하지 못했습니다') from None
     output=bytearray();failed=threading.Event();overflow=threading.Event()
     def read():
         try:
-            for block in iter(lambda:process.stdout.read(4096),b''):
-                left=limit-len(output);output.extend(block[:left])
+            while True:
+                # One pipe read detects a short overflow even if Git keeps stdout open.
+                left=limit-len(output)
+                block=process.stdout.read1(min(4096,left+1))
+                if not block:break
+                output.extend(block[:left])
                 if len(block)>left:
                     overflow.set()
                     try:process.kill()
@@ -491,7 +498,7 @@ def source_git(root, operation, source, deadline):
     worker=threading.Thread(target=read,name='opengeul-source-git',daemon=True);started=False
     try:
         worker.start();started=True
-        remaining=deadline-time.monotonic()-.25
+        remaining=read_budget()
         require(remaining>0,'source Git read 시간이 초과했습니다')
         process.wait(timeout=remaining)
     except Exception:failed.set()
@@ -1676,8 +1683,12 @@ class WindowsProbe:
                     if not self.user.PeekMessageW(ctypes.byref(message), hwnd, 0, 0, 1): break
                     self.user.TranslateMessage(ctypes.byref(message)); self.user.DispatchMessageW(ctypes.byref(message))
                 if int(self.user.GetForegroundWindow() or 0) == hwnd: break
-                time.sleep(0.05)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0: break
+                time.sleep(min(0.05, remaining))
+            # Keep a late HWND for diagnostics, but never qualify it as a timely match.
             result['foregroundAfter'] = int(self.user.GetForegroundWindow() or 0)
+            confirmed_in_time = time.monotonic() < deadline
             try:
                 baseline = self._startup_activation_guard['baseline']
                 observation = result['foregroundObservation']
@@ -1687,7 +1698,7 @@ class WindowsProbe:
             except Exception:
                 pass
             require_owner(hwnd)
-            result['foregroundMatched'] = result['foregroundAfter'] == hwnd
+            result['foregroundMatched'] = confirmed_in_time and result['foregroundAfter'] == hwnd
             try:
                 result['desktopInputObservation'] = focus_desktop_input_observation_empty()
                 result['desktopInputObservation'] = focus_desktop_input_observation(

@@ -796,6 +796,49 @@ class RunnerReadyTests(unittest.TestCase):
             self.assertFalse(result['setForegroundReturned'] and result['foregroundMatched'])
             self.assertEqual(len(fixture.calls), 1); self.assertTrue(result['ownedWindowRemoved'])
 
+    def test_focus_probe_final_read_cannot_qualify_a_late_first_match(self):
+        fixture = StartupFixture(module(), expires=1)
+        sleeps = []
+        def foreground():
+            if not fixture.calls: return fixture.foreground()
+            if fixture.clock >= 3: return 500
+            if not sleeps: fixture.clock = 2.96875
+            return 0
+        def sleep(seconds):
+            if fixture.calls: sleeps.append(seconds)
+            StartupFixture.sleep(fixture, seconds)
+        fixture.user.GetForegroundWindow = ApiCall(foreground)
+        fixture.sleep = sleep
+        result = fixture.run()
+        self.assertEqual(fixture.calls, [('SetForegroundWindow', 500, 1)])
+        self.assertTrue(result['setForegroundReturned'])
+        self.assertEqual(result['foregroundAfter'], 500)
+        self.assertFalse(result['foregroundMatched'])
+        self.assertEqual(sleeps, [.03125])
+        self.assertTrue(result['ownedWindowRemoved'])
+        self.assertEqual(fixture.closed, [11])
+
+    def test_focus_probe_final_read_must_return_before_deadline_and_still_match(self):
+        for end, final, expected in ((2.96875, 500, True), (3, 500, False),
+                                     (3.125, 500, False), (2.96875, 777, False)):
+            with self.subTest(end=end, final=final):
+                fixture = StartupFixture(module(), expires=1)
+                reads = []
+                def foreground():
+                    if not fixture.calls: return fixture.foreground()
+                    reads.append(fixture.clock)
+                    if len(reads) == 1: return 500
+                    fixture.clock = end
+                    return final
+                fixture.user.GetForegroundWindow = ApiCall(foreground)
+                result = fixture.run()
+                self.assertEqual(fixture.calls, [('SetForegroundWindow', 500, 1)])
+                self.assertTrue(result['setForegroundReturned'])
+                self.assertEqual(result['foregroundAfter'], final)
+                self.assertIs(result['foregroundMatched'], expected)
+                self.assertTrue(result['ownedWindowRemoved'])
+                self.assertEqual(fixture.closed, [11])
+
     def test_unknown_foreground_at_natural_exit_never_activates_probe(self):
         fixture = StartupFixture(module(), expires=1, change='foreignRetirement')
         with self.assertRaises(ValueError): fixture.run()

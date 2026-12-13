@@ -150,15 +150,43 @@ class SourceBindingTests(unittest.TestCase):
             self.assertIn(tuple(command[6:]),allowed)
             self.assertIs(options['stderr'],subprocess.DEVNULL);self.assertIs(options['stdin'],subprocess.DEVNULL)
             self.assertNotIn('shell',options)
+    def test_cleanup_reserve_cannot_be_spent_on_launch(self):
+        clock=mock.Mock();clock.monotonic.return_value=1.
+        with mock.patch.object(self.m,'time',clock),mock.patch.object(self.m.subprocess,'Popen',side_effect=OSError)as spawn:
+            for duration in(.2,.25):
+                with self.assertRaises(ValueError):self.m.source_git(self.repo,'type',self.merge,1.+duration)
+            self.assertEqual(spawn.call_count,0)
+            def prepare():
+                clock.monotonic.return_value=1.75
+                return {}
+            with mock.patch.object(self.m,'source_git_environment',side_effect=prepare):
+                with self.assertRaises(ValueError):self.m.source_git(self.repo,'type',self.merge,2.)
+            self.assertEqual(spawn.call_count,0)
     def test_real_owned_overflow_and_wait_budget_fail_without_output_or_live_child(self):
-        original=subprocess.Popen;owned=[]
+        # Both children share the original two-second upper bound, including cleanup.
+        original=subprocess.Popen;deadline=time.monotonic()+2
         for mode in('overflow','deadline'):
+            owned=[];waits=[];entered=self.root/mode
             def launch(command,**options):
-                script="import sys,time;sys.stdout.write('x'*100);sys.stdout.flush();time.sleep(10)"if mode=='overflow'else'import time;time.sleep(10)'
-                process=original([sys.executable,'-I','-B','-c',script],**options);owned.append(process);return process
+                size=100 if mode=='overflow' else 1
+                script=("import sys,time;open(sys.argv[1],'xb').close();"
+                        f"sys.stdout.buffer.write(b'x'*{size});sys.stdout.buffer.flush();time.sleep(10)")
+                process=original([sys.executable,'-I','-B','-S','-c',script,str(entered)],**options)
+                wait=process.wait
+                def observe_wait(timeout):
+                    try:code=wait(timeout=timeout)
+                    except subprocess.TimeoutExpired:
+                        waits.append('timeout');raise
+                    waits.append('exit');return code
+                process.wait=observe_wait;owned.append(process);return process
             with mock.patch.object(self.m.subprocess,'Popen',side_effect=launch):
-                with self.assertRaises(ValueError):self.m.source_git(self.repo,'type',self.merge,time.monotonic()+(2 if mode=='overflow'else .2))
-        self.assertTrue(all(process.poll()is not None for process in owned))
+                with self.assertRaisesRegex(ValueError,'^고정 source Git read가 완료되지 않았습니다$'):
+                    self.m.source_git(self.repo,'type',self.merge,deadline)
+            self.assertEqual(len(owned),1)
+            self.assertTrue(entered.is_file())
+            self.assertIsNotNone(owned[0].poll());self.assertNotEqual(owned[0].returncode,0)
+            self.assertTrue(owned[0].stdout.closed)
+            self.assertEqual(waits,['exit']if mode=='overflow'else['timeout','exit'])
     def test_mutating_checkout_head_before_final_identity_rejected(self):
         original=self.m.source_git;seen=[]
         def read(root,operation,source,deadline):
